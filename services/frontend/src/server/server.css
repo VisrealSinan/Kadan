@@ -224,7 +224,7 @@
 /* Abilities on Home */
 :root .srv-app .srv-ability-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin: 0;
   padding: 0;
@@ -232,18 +232,19 @@
 }
 :root .srv-app .srv-ability {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: var(--r);
   background: var(--bg);
 }
-:root .srv-app .srv-ability-top {
+:root .srv-app .srv-ability-text {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 :root .srv-app .srv-ability p {
   margin: 0;
@@ -252,8 +253,14 @@
   line-height: 1.45;
 }
 :root .srv-app .srv-ability-action {
-  align-self: flex-start;
-  margin-top: 4px;
+  flex-shrink: 0;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+@media (max-width: 720px) {
+  :root .srv-app .srv-ability-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Memory meters */

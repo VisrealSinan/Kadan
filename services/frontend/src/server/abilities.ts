@@ -77,10 +77,10 @@ export function overallStatus(abilities: Ability[], storageReady: boolean): { to
   const ready = abilities.filter((ability) => ability.state === "ready").length;
   const busy = abilities.some((ability) => ability.state === "downloading" || ability.state === "waiting");
   if (!storageReady) {
-    return { tone: "error", title: "Kadan can’t reach its storage", detail: "Your agent can’t save or load anything right now. Restart Kadan Server; if it keeps happening, check Logs in the Kadan Server window." };
+    return { tone: "error", title: "Kadan can’t reach its storage", detail: "Your agent can’t save or load anything right now. Restart Kadan from Settings; if it keeps happening, check Logs there." };
   }
   if (abilities.length && ready === abilities.length) {
-    return { tone: "ok", title: "Everything is ready", detail: "Your agent can chat, create images, take calls and listen." };
+    return { tone: "ok", title: "Everything is ready", detail: "Your agent can chat, create images, listen and read aloud." };
   }
   if (busy) {
     return { tone: "busy", title: "Getting ready", detail: `${ready} of ${abilities.length} abilities are ready. Downloads continue in the background.` };

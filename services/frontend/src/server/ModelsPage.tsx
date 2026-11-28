@@ -150,8 +150,8 @@ export default function ModelsPage() {
                   )}
                   {ability.state === "not_running" && (
                     <p className="field-hint srv-model-note">
-                      This part of Kadan Server isn’t running, so Kadan can’t check this model. Restart Kadan Server; if it
-                      keeps happening, open Logs in the Kadan Server window.
+                      This part of Kadan isn’t running, so it can’t check this model. Restart Kadan from Settings; if it
+                      keeps happening, check Logs there.
                     </p>
                   )}
                   {ability.error && <p className="error srv-model-note" role="alert">{ability.error}</p>}

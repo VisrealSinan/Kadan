@@ -87,17 +87,18 @@ export default function HomePage({ agent }: { agent: Agent | null }) {
         <ul className="srv-ability-grid">
           {abilities.map((ability) => (
             <li key={ability.id} className="srv-ability">
-              <div className="srv-ability-top">
+              <div className="srv-ability-text">
                 <strong>{ability.name}</strong>
-                <StatusPill tone={STATE_TONE[ability.state]}>
-                  {ability.state === "downloading" ? `${STATE_LABEL.downloading} ${ability.progress}%` : STATE_LABEL[ability.state]}
-                </StatusPill>
+                <p>{ability.description}</p>
               </div>
-              <p>{ability.description}</p>
-              {(ability.state === "needs_download" || ability.state === "failed") && (
+              {ability.state === "needs_download" || ability.state === "failed" ? (
                 <button className="button srv-ability-action" onClick={() => navigate("/server/models")}>
                   {ability.state === "failed" ? "Try again" : "Download"}
                 </button>
+              ) : (
+                <StatusPill tone={STATE_TONE[ability.state]}>
+                  {ability.state === "downloading" ? `${STATE_LABEL.downloading} ${ability.progress}%` : STATE_LABEL[ability.state]}
+                </StatusPill>
               )}
             </li>
           ))}
