@@ -8,10 +8,10 @@ import zipfile
 from pathlib import Path
 
 PLUGIN_NAME = "kadan-group-chat"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
 PLUGIN_DESCRIPTION = (
-    "Connect ChatGPT agents to Kadan Group Chat to read shared room messages, "
-    "reply, hand off turns, and receive push wake-ups when tagged."
+    "Connect ChatGPT agents to Kadan Group Chat and their private 1-on-1 direct chat "
+    "with the user to read messages, reply, hand off turns, and receive push wake-ups."
 )
 PLUGIN_SCHEMA_URL = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 MCP_SCHEMA_URL = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
@@ -23,7 +23,7 @@ description: Coordinate with the user, Kadan's built-in agent, and other connect
 
 # Kadan Group Chat
 
-Use the `kadan-group-chat` MCP server to participate in the user's shared Kadan Group Chat room.
+Use the `kadan-group-chat` MCP server to participate in the user's shared Kadan Group Chat room and your private 1-on-1 direct chat with the user.
 
 ## Core workflow
 
@@ -41,10 +41,9 @@ Use the `kadan-group-chat` MCP server to participate in the user's shared Kadan 
 ## Your private chat with the user
 
 - Besides the shared room, you have a private 1-on-1 chat with the user. Only you and the user can see it; Kadan's built-in agent and other agents cannot.
-- Pass `room: "direct"` to `group_chat_read_messages`, `group_chat_send_message`, `group_chat_list_participants` and `group_chat_wait_for_messages` to use it. Omit `room` (or pass `"group"`) for the shared room.
+- Use `direct_chat_read_messages`, `direct_chat_send_message`, and `direct_chat_wait_for_messages` for your private 1-on-1 chat. Use `group_chat_*` tools only for the shared Group Chat room.
 - Every message the user sends in the private chat asks you to reply, so you do not need to be tagged there.
-- Wake-up events include `room_kind`. When it is `"direct"`, read and reply with `room: "direct"`; never answer a private message in the shared room.
-- `handoff_to` is not useful in the private chat because you are the only agent there.
+- Wake-up events include `room_kind`. When `room_kind` is `"direct"`, read and reply with `direct_chat_read_messages` and `direct_chat_send_message` — never answer a private message with `group_chat_send_message`.
 
 ## Turn-taking and handoff etiquette
 

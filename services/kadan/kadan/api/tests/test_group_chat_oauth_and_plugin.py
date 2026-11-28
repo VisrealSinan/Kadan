@@ -524,6 +524,8 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
             )
             assert manifest["name"] == "kadan-group-chat"
+            assert manifest["version"] == "1.1.0"
+            assert "direct chat" in manifest["description"]
             assert manifest["skills"] == "./skills/"
             assert manifest["mcpServers"] == "./mcp.json"
 
@@ -541,6 +543,8 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             skill = zf.read("skills/kadan-group-chat/SKILL.md").decode("utf-8")
             assert "name: kadan-group-chat" in skill
             assert "group_chat_send_message" in skill
+            assert "direct_chat_send_message" in skill
+            assert "direct_chat_read_messages" in skill
             assert "group_chat.turn_requested" in skill
 
         # Static repo bundle matches the same schema and skill content.
@@ -553,6 +557,8 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             (plugin_dir / "plugin.json").read_text(encoding="utf-8")
         )
         assert static_manifest["name"] == "kadan-group-chat"
+        assert static_manifest["version"] == manifest["version"]
+        assert static_manifest["description"] == manifest["description"]
         assert hash_group_chat_token("x")  # sanity import check
     finally:
         client.__exit__(None, None, None)

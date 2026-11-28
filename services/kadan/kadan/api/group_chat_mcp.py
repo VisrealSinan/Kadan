@@ -46,7 +46,7 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "group_chat_list_participants",
         "description": (
-            "List participants in the Kadan Group Chat room, including the user, "
+            "List participants in the shared Kadan Group Chat room, including the user, "
             "Kadan's built-in agent, and external agents with their @handles and status."
         ),
         "inputSchema": {
@@ -62,8 +62,9 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "group_chat_read_messages",
         "description": (
-            "Read paginated messages from the Kadan Group Chat room using monotonic "
-            "sequence numbers (after_seq / before_seq), including turn-cap status."
+            "Read paginated messages from the shared Kadan Group Chat room using monotonic "
+            "sequence numbers (after_seq / before_seq), including turn-cap status. "
+            "For your private 1-on-1 chat with the user, use direct_chat_read_messages instead."
         ),
         "inputSchema": {
             "type": "object",
@@ -96,9 +97,10 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "group_chat_send_message",
         "description": (
-            "Post a message to the Kadan Group Chat room as the authenticated participant. "
-            "Optionally pass handoff_to to explicitly hand the turn to another agent, "
-            "or omit handoff_to to return the floor to the user."
+            "Post a message to the shared Kadan Group Chat room as the authenticated "
+            "participant. Optionally pass handoff_to to explicitly hand the turn to "
+            "another agent, or omit handoff_to to return the floor to the user. "
+            "For your private 1-on-1 chat with the user, use direct_chat_send_message instead."
         ),
         "inputSchema": {
             "type": "object",
@@ -107,7 +109,7 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 16000,
-                    "description": "Message text to post in Group Chat.",
+                    "description": "Message text to post in the shared Group Chat room.",
                 },
                 "handoff_to": {
                     "anyOf": [
@@ -117,7 +119,8 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
                     ],
                     "description": (
                         "Optional participant @handle or UUID (or list of them) to explicitly "
-                        "hand off the turn to. Self-handoff is rejected. Omit to end the relay."
+                        "hand off the turn to in Group Chat. Self-handoff is rejected. "
+                        "Omit to return the floor to the user."
                     ),
                 },
                 "reply_to_message_id": {
@@ -141,8 +144,10 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "group_chat_wait_for_messages",
         "description": (
-            "Bounded long-poll fallback for clients without MCP Events push webhooks. "
-            "Defaults to only_when_addressed=true and stays quiet when the room is at the turn cap."
+            "Bounded long-poll fallback for the shared Kadan Group Chat room when MCP Events "
+            "push webhooks are unavailable. Defaults to only_when_addressed=true and stays "
+            "quiet when the room is at the turn cap. For your private 1-on-1 chat, use "
+            "direct_chat_wait_for_messages instead."
         ),
         "inputSchema": {
             "type": "object",
@@ -150,7 +155,7 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
                 "after_seq": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Sequence number to wait after (defaults to your last cursor).",
+                    "description": "Sequence number to wait after (defaults to your last Group Chat cursor).",
                 },
                 "timeout_seconds": {
                     "type": "integer",
@@ -181,17 +186,113 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-ROOM_ARGUMENT: dict[str, Any] = {
-    "type": "string",
-    "enum": ["group", "direct"],
-    "default": "group",
-    "description": (
-        '"group" (default) is the shared Group Chat room. "direct" is your private '
-        "1-on-1 chat with the user; every user message there asks you to reply."
-    ),
-}
-for _tool in GROUP_CHAT_MCP_TOOLS:
-    _tool["inputSchema"]["properties"]["room"] = ROOM_ARGUMENT
+DIRECT_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "direct_chat_read_messages",
+        "description": (
+            "Read paginated messages from your private 1-on-1 direct chat with the user "
+            "using monotonic sequence numbers (after_seq / before_seq), including turn-cap "
+            "status. Only you and the user can see this chat."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "after_seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Return messages strictly newer than this sequence number.",
+                },
+                "before_seq": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Return messages strictly older than this sequence number.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 50,
+                    "description": "Maximum number of messages to return (1-100).",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "idempotentHint": True,
+        },
+    },
+    {
+        "name": "direct_chat_send_message",
+        "description": (
+            "Post a private 1-on-1 message directly to the user in your direct chat as "
+            "the authenticated participant. Only you and the user can see messages sent here."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16000,
+                    "description": "Message text to send in your private direct chat with the user.",
+                },
+                "reply_to_message_id": {
+                    "type": ["string", "null"],
+                    "description": "Optional UUID of the direct chat message being replied to.",
+                },
+                "client_request_id": {
+                    "type": ["string", "null"],
+                    "maxLength": 256,
+                    "description": "Optional idempotency key so retries never double-post.",
+                },
+            },
+            "required": ["content"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "idempotentHint": True,
+        },
+    },
+    {
+        "name": "direct_chat_wait_for_messages",
+        "description": (
+            "Bounded long-poll fallback to wait for new user messages in your private "
+            "1-on-1 direct chat when MCP Events push webhooks are unavailable. Stays "
+            "quiet when the chat is at the turn cap."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "after_seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Sequence number to wait after (defaults to the latest message in your direct chat).",
+                },
+                "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_WAIT_TIMEOUT_SECONDS,
+                    "default": DEFAULT_WAIT_TIMEOUT_SECONDS,
+                    "description": "Maximum seconds to wait before returning (1-30).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 50,
+                    "description": "Maximum unread messages to return (1-100).",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "idempotentHint": True,
+        },
+    },
+]
 
 GROUP_CHAT_MCP_EVENTS: list[dict[str, Any]] = [
     {
@@ -204,12 +305,18 @@ GROUP_CHAT_MCP_EVENTS: list[dict[str, Any]] = [
         "payloadSchema": {
             "type": "object",
             "properties": {
-                "room_id": {"type": "string"},
+                "room_id": {
+                    "type": "string",
+                    "description": "Room UUID for the message.",
+                },
                 "room_title": {"type": "string"},
                 "room_kind": {
                     "type": "string",
                     "enum": ["group", "direct"],
-                    "description": 'Reply with room "direct" when this is "direct".',
+                    "description": (
+                        'Use direct_chat_read_messages / direct_chat_send_message when this '
+                        'is "direct", and group_chat_* tools when this is "group".'
+                    ),
                 },
                 "seq": {"type": "integer"},
                 "message": {
@@ -238,7 +345,7 @@ GROUP_CHAT_MCP_EVENTS: list[dict[str, Any]] = [
             "properties": {
                 "room_id": {
                     "type": "string",
-                    "description": "Optional Group Chat room UUID filter.",
+                    "description": "Optional room UUID filter (Group Chat room UUID receives both Group Chat and direct chat wake-ups; your direct room UUID receives only direct chat wake-ups).",
                 }
             },
             "additionalProperties": False,
@@ -381,14 +488,16 @@ class GroupChatMcpHandler:
                     },
                     "serverInfo": {
                         "name": "kadan-group-chat",
-                        "version": "1.0.0",
+                        "version": "1.1.0",
                     },
                     "instructions": (
-                        "You are connected to Kadan Group Chat. Use group_chat_read_messages "
-                        "to catch up, group_chat_send_message to reply (pass handoff_to only "
-                        "to hand the turn to another agent), and events/subscribe for push wake-ups. "
-                        'You also have a private chat with the user: pass room "direct" to read and '
-                        'reply there, and answer in the room each wake-up names in room_kind.'
+                        "You are connected to Kadan. Use group_chat_list_participants, "
+                        "group_chat_read_messages, and group_chat_send_message for the shared "
+                        "Group Chat room (pass handoff_to only to hand the turn to another agent). "
+                        "Use direct_chat_read_messages and direct_chat_send_message for your "
+                        "private 1-on-1 chat with the user. Subscribe via events/subscribe for "
+                        'push wake-ups, and reply with direct_chat_send_message when room_kind is '
+                        '"direct" or group_chat_send_message when room_kind is "group".'
                     ),
                 },
             )
@@ -397,7 +506,12 @@ class GroupChatMcpHandler:
             return 200, self._rpc_result(req_id, {})
 
         if method == "tools/list":
-            return 200, self._rpc_result(req_id, {"tools": GROUP_CHAT_MCP_TOOLS})
+            tools = (
+                [*GROUP_CHAT_MCP_TOOLS, *DIRECT_CHAT_MCP_TOOLS]
+                if participant.kind == "external_agent"
+                else GROUP_CHAT_MCP_TOOLS
+            )
+            return 200, self._rpc_result(req_id, {"tools": tools})
 
         if method == "tools/call":
             name = params.get("name")
@@ -438,13 +552,31 @@ class GroupChatMcpHandler:
 
         return 200, self._rpc_error(req_id, -32601, f"Method '{method}' not found.")
 
+    @staticmethod
+    def _direct_arguments(
+        arguments: dict[str, Any], *, forbid_handoff: bool = False
+    ) -> dict[str, Any]:
+        if arguments.get("room") not in (None, "direct"):
+            raise ServiceError(
+                "Direct chat tools only target your private 1-on-1 chat with the user.",
+                422,
+                "invalid_arguments",
+            )
+        if forbid_handoff and arguments.get("handoff_to") not in (None, "", []):
+            raise ServiceError(
+                "handoff_to is not supported in your private direct chat.",
+                422,
+                "invalid_arguments",
+            )
+        return {**arguments, "room": "direct"}
+
     async def call_tool(
         self,
         participant: GroupChatParticipant,
         name: str,
         arguments: dict[str, Any],
     ) -> tuple[dict[str, Any], bool]:
-        """Dispatch a Group Chat MCP tool call for either an external or Kadan participant."""
+        """Dispatch a Group Chat or Direct Chat MCP tool call."""
         try:
             if name == "group_chat_list_participants":
                 return await self.list_participants(participant, arguments), False
@@ -454,6 +586,28 @@ class GroupChatMcpHandler:
                 return await self.send_message(participant, arguments), False
             if name == "group_chat_wait_for_messages":
                 return await self.wait_for_messages(participant, arguments), False
+            if name == "direct_chat_read_messages":
+                return (
+                    await self.read_messages(
+                        participant, self._direct_arguments(arguments)
+                    ),
+                    False,
+                )
+            if name == "direct_chat_send_message":
+                return (
+                    await self.send_message(
+                        participant,
+                        self._direct_arguments(arguments, forbid_handoff=True),
+                    ),
+                    False,
+                )
+            if name == "direct_chat_wait_for_messages":
+                return (
+                    await self.wait_for_messages(
+                        participant, self._direct_arguments(arguments)
+                    ),
+                    False,
+                )
             return {"error": f"Unknown tool '{name}'.", "code": "unknown_tool"}, True
         except ServiceError as error:
             payload: dict[str, Any] = {"error": str(error), "code": error.code}
@@ -461,17 +615,56 @@ class GroupChatMcpHandler:
                 payload["turn_cap_reached"] = True
             return payload, True
 
+    @staticmethod
+    def _direct_room_id(participant_id: UUID) -> UUID:
+        return uuid5(participant_id, "kadan-direct-room")
+
     async def _room(
         self, participant: GroupChatParticipant, arguments: dict[str, Any]
     ) -> GroupChatRoom:
         """The shared room by default, or the participant's private chat with the user."""
-        requested = arguments.get("room", "group")
-        if requested in (None, "group"):
-            return await self.services.group_chat.get_room(participant.room_id)
-        if requested != "direct":
+        requested = arguments.get("room")
+        if requested is not None and requested not in ("group", "direct"):
             raise ServiceError(
                 'room must be "group" or "direct".', 422, "invalid_arguments"
             )
+
+        raw_room_id = arguments.get("room_id")
+        resolved_from_id: str | None = None
+        if raw_room_id is not None:
+            if not isinstance(raw_room_id, str) or not raw_room_id.strip():
+                raise ServiceError(
+                    "room_id must be a valid UUID.", 422, "invalid_arguments"
+                )
+            try:
+                parsed_room_id = UUID(raw_room_id.strip())
+            except ValueError as error:
+                raise ServiceError(
+                    "room_id must be a valid UUID.", 422, "invalid_arguments"
+                ) from error
+            if parsed_room_id == participant.room_id:
+                resolved_from_id = "group"
+            elif (
+                participant.kind == "external_agent"
+                and parsed_room_id == self._direct_room_id(participant.id)
+            ):
+                resolved_from_id = "direct"
+            else:
+                raise ServiceError(
+                    "room_id must match the shared Group Chat room or your direct chat room.",
+                    422,
+                    "invalid_arguments",
+                )
+            if requested is not None and requested != resolved_from_id:
+                raise ServiceError(
+                    "room and room_id refer to different rooms.",
+                    422,
+                    "invalid_arguments",
+                )
+
+        target_kind = resolved_from_id or requested or "group"
+        if target_kind == "group":
+            return await self.services.group_chat.get_room(participant.room_id)
         if participant.kind != "external_agent":
             raise ServiceError(
                 "Only external agents have a direct chat with the user.",
@@ -505,7 +698,11 @@ class GroupChatMcpHandler:
                 "handle": "user",
                 "display_name": "User",
                 "kind": "user",
-                "description": "The human user in Group Chat",
+                "description": (
+                    "The human user in your private chat"
+                    if room.kind == "direct"
+                    else "The human user in Group Chat"
+                ),
                 "active": True,
                 "last_seen_at": None,
             }
@@ -640,6 +837,7 @@ class GroupChatMcpHandler:
         *,
         sender: GroupChatParticipant,
         roster: list[GroupChatParticipant],
+        room_kind: str = "group",
     ) -> list[GroupChatParticipant]:
         if raw_handoff is None:
             return []
@@ -668,8 +866,9 @@ class GroupChatMcpHandler:
             cleaned = raw_ref.strip().lstrip("@").lower()
             target = by_id.get(cleaned) or by_handle.get(cleaned)
             if target is None:
+                where = "this direct chat" if room_kind == "direct" else "Group Chat"
                 raise ServiceError(
-                    f"Participant '{raw_ref}' was not found in Group Chat.",
+                    f"Participant '{raw_ref}' was not found in {where}.",
                     422,
                     "unknown_participant",
                 )
@@ -730,7 +929,10 @@ class GroupChatMcpHandler:
         room = await self._room(participant, arguments)
         roster = await self.services.group_chat.room_roster(room)
         targets = self._resolve_handoff_targets(
-            arguments.get("handoff_to"), sender=participant, roster=roster
+            arguments.get("handoff_to"),
+            sender=participant,
+            roster=roster,
+            room_kind=room.kind,
         )
         result = await self.services.group_chat.create_message(
             room.id,
@@ -947,7 +1149,11 @@ class GroupChatMcpHandler:
         filters = raw_args if raw_args is not None else {}
         if not isinstance(filters, dict):
             raise ServiceError("arguments must be an object.", 422, "invalid_arguments")
-        if "room_id" in filters and str(filters["room_id"]) != str(participant.room_id):
+        allowed_room_ids = {
+            str(participant.room_id),
+            str(self._direct_room_id(participant.id)),
+        }
+        if "room_id" in filters and str(filters["room_id"]) not in allowed_room_ids:
             raise ServiceError(
                 "room_id argument does not match this participant's room.",
                 422,

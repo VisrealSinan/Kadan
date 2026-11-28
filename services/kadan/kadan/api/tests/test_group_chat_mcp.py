@@ -556,7 +556,7 @@ def test_mcp_streamable_http_auth_identity_handoff_and_turn_cap():
         )
         assert notif.status_code == 202
 
-        # tools/list exposes all 4 Group Chat tools.
+        # tools/list exposes all 4 Group Chat tools and 3 dedicated Direct Chat tools for external agents.
         tools = client.post(
             "/mcp/group-chat",
             headers=headers,
@@ -567,6 +567,9 @@ def test_mcp_streamable_http_auth_identity_handoff_and_turn_cap():
             "group_chat_read_messages",
             "group_chat_send_message",
             "group_chat_wait_for_messages",
+            "direct_chat_read_messages",
+            "direct_chat_send_message",
+            "direct_chat_wait_for_messages",
         }
 
         # Self-handoff is rejected.
