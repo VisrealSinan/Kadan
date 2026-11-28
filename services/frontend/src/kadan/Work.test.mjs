@@ -610,3 +610,96 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
   const levels = elements(readyTree).filter(n => n.props?.className === "model-picker-effort-item");
   assert.deepEqual(levels.map(n => textOf(n)), ["LowDefault", "Ultra"]);
 });
+
+test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView expands live thinking", () => {
+  const coalesced = work.coalesceWorkActivity([
+    { id: "r1", run_id: "run-1", kind: "reasoning", text: "First thought. ", data: { streaming: true } },
+    { id: "r2", run_id: "run-1", kind: "reasoning", text: "Second thought.", data: { streaming: true } },
+    { id: "t1", run_id: "run-1", kind: "tool_call", text: "", data: { tool_name: "Read" } },
+    { id: "r3", run_id: "run-1", kind: "reasoning", text: "\nNext step\nMore details", data: {} },
+  ]);
+  assert.equal(coalesced.length, 3);
+  assert.equal(coalesced[0].text, "First thought. Second thought.");
+  assert.equal(coalesced[0].data.streaming, true);
+  assert.equal(work.reasoningPreview(coalesced[2].text), "Next step");
+
+  const jsx = (type, props) => ({ type, props });
+  const makeView = (runStatus, activity) => {
+    const detail = {
+      thread: {
+        id: "thr-claude",
+        project_id: "proj-1",
+        title: "Debug thinking",
+        harness: "claude",
+        model: "claude-opus-4-6",
+        run_status: runStatus,
+        bucket: runStatus === "running" ? "working" : "default",
+        snoozed_until: null,
+        pending_requests: [],
+        version: 1,
+      },
+      project: { id: "proj-1", title: "Kadan", root_path: "/repo", version: 1 },
+      runs: [],
+      activity,
+    };
+    const harnesses = [
+      {
+        id: "claude",
+        display_name: "Claude Code",
+        installed: true,
+        supports_steer: false,
+        default_model: "claude-opus-4-6",
+        models: [{ id: "claude-opus-4-6", label: "Opus 4.6" }],
+        auth: { status: "ready" },
+      },
+    ];
+    const states = [detail, harnesses, [], "", "", false, false, "", "", false, "", false, [], false];
+    let idx = 0;
+    const WorkThreadView = loadTs("./WorkThreadView.tsx", {
+      react: {
+        useCallback: fn => fn,
+        useEffect() {},
+        useRef: current => ({ current }),
+        useState: initial => {
+          const i = idx++;
+          const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
+          return [val, () => {}];
+        },
+      },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+      "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+      "./ConfirmDialog": { default: "ConfirmDialog" },
+      "./FolderPickerDialog": { default: "FolderPickerDialog" },
+      "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+      "./ModelPicker": { default: function ModelPicker() { return null; } },
+      "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+      "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+      "./work": work,
+    }).default;
+    return WorkThreadView({ threadId: "thr-claude", onChanged() {}, onDeleted() {} });
+  };
+
+  // While running, active reasoning renders expanded with "Thinking…".
+  const runningTree = makeView("running", [
+    { id: "r-live", run_id: "run-1", kind: "reasoning", text: "Checking adapter flags", data: { streaming: true } },
+  ]);
+  const runningRow = elements(runningTree).find(n => typeof n.type === "function" && n.type.name === "ActivityRow");
+  assert.equal(runningRow.props.isLive, true);
+  const runningReasoning = runningRow.type(runningRow.props);
+  const runningDetails = runningReasoning.type(runningReasoning.props);
+  assert.equal(runningDetails.props.open, true);
+  assert.ok(textOf(runningDetails).includes("Thinking…"));
+  assert.ok(textOf(runningDetails).includes("Checking adapter flags"));
+
+  // Once completed, reasoning collapses and shows a one-line preview in the summary.
+  const doneTree = makeView("completed", [
+    { id: "r-done", run_id: "run-1", kind: "reasoning", text: "Checked adapter flags\nAll good", data: {} },
+    { id: "a-done", run_id: "run-1", kind: "assistant_message", text: "Updated.", data: {} },
+  ]);
+  const doneRows = elements(doneTree).filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
+  assert.equal(doneRows[0].props.isLive, false);
+  const doneReasoning = doneRows[0].type(doneRows[0].props);
+  const doneDetails = doneReasoning.type(doneReasoning.props);
+  assert.equal(doneDetails.props.open, false);
+  assert.ok(textOf(doneDetails).includes("Thinking — Checked adapter flags"));
+});

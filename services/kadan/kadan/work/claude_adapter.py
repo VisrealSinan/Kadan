@@ -164,6 +164,8 @@ class ClaudeHarnessSession(HarnessSession):
             "stream-json",
             "--verbose",
             "--include-partial-messages",
+            "--thinking-display",
+            "summarized",
             "--permission-prompt-tool",
             "stdio",
             "--permission-mode",
@@ -207,6 +209,7 @@ class ClaudeHarnessSession(HarnessSession):
 
         final_text = ""
         announced_session = False
+        streamed_thinking = False
 
         while True:
             event = await transport.read_json()
@@ -314,7 +317,9 @@ class ClaudeHarnessSession(HarnessSession):
                 delta = (
                     inner.get("delta") if isinstance(inner.get("delta"), dict) else {}
                 )
-                if inner_type == "content_block_delta":
+                if inner_type == "message_start":
+                    streamed_thinking = False
+                elif inner_type == "content_block_delta":
                     delta_type = str(delta.get("type") or "")
                     if delta_type == "text_delta":
                         chunk = str(delta.get("text") or "")
@@ -324,6 +329,7 @@ class ClaudeHarnessSession(HarnessSession):
                     elif delta_type == "thinking_delta":
                         chunk = str(delta.get("thinking") or "")
                         if chunk:
+                            streamed_thinking = True
                             yield NormalizedEvent(kind="reasoning_delta", text=chunk)
                 continue
 
@@ -339,7 +345,13 @@ class ClaudeHarnessSession(HarnessSession):
                         if not isinstance(part, dict):
                             continue
                         ptype = part.get("type")
-                        if ptype == "text" and isinstance(part.get("text"), str):
+                        if ptype == "thinking" and not streamed_thinking:
+                            thinking_text = part.get("thinking")
+                            if isinstance(thinking_text, str) and thinking_text:
+                                yield NormalizedEvent(
+                                    kind="reasoning_delta", text=thinking_text
+                                )
+                        elif ptype == "text" and isinstance(part.get("text"), str):
                             final_text = part["text"]
                             yield NormalizedEvent(
                                 kind="assistant_message", text=part["text"]
@@ -368,6 +380,7 @@ class ClaudeHarnessSession(HarnessSession):
                                         if name == "Write"
                                         else "edit",
                                     )
+                streamed_thinking = False
                 continue
 
             if ev_type == "user":

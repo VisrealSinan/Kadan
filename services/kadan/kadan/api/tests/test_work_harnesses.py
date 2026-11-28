@@ -547,6 +547,83 @@ async def test_claude_session_forwards_effort_flag(tmp_path):
     assert captured_cmd[captured_cmd.index("--model") + 1] == "claude-opus-5-5"
     assert "--effort" in captured_cmd
     assert captured_cmd[captured_cmd.index("--effort") + 1] == "xhigh"
+    assert "--thinking-display" in captured_cmd
+    assert captured_cmd[captured_cmd.index("--thinking-display") + 1] == "summarized"
+    assert events[-1].terminal_status == "completed"
+
+
+@pytest.mark.anyio
+async def test_claude_streams_thinking_without_duplicating_and_falls_back_to_assistant_block(
+    tmp_path,
+):
+    def handle_write(frame: dict[str, Any], transport: FakeStdioTransport) -> None:
+        if frame.get("type") == "user":
+            # Step 1: thinking streamed via thinking_delta, then repeated in finalized assistant message.
+            transport.push({"type": "stream_event", "event": {"type": "message_start"}})
+            transport.push(
+                {
+                    "type": "stream_event",
+                    "event": {
+                        "type": "content_block_delta",
+                        "delta": {
+                            "type": "thinking_delta",
+                            "thinking": "Checking files.",
+                        },
+                    },
+                }
+            )
+            transport.push(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "thinking", "thinking": "Checking files."},
+                            {
+                                "type": "tool_use",
+                                "id": "tu-1",
+                                "name": "Read",
+                                "input": {"file_path": "app.py"},
+                            },
+                        ]
+                    },
+                }
+            )
+            # Step 2: assistant frame carries a thinking block with no preceding thinking_delta.
+            transport.push(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "thinking", "thinking": "Ready to answer."},
+                            {"type": "text", "text": "All set."},
+                        ]
+                    },
+                }
+            )
+            transport.push(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "All set.",
+                    "session_id": "claude-think-1",
+                }
+            )
+
+    transport = FakeStdioTransport(handle_write)
+
+    async def factory(cmd, cwd, env):
+        return transport
+
+    session = ClaudeHarnessSession(
+        SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+        binary="claude",
+        process_factory=factory,
+    )
+    events = [ev async for ev in session.start_turn("Inspect")]
+    await session.close()
+    reasoning = [ev.text for ev in events if ev.kind == "reasoning_delta"]
+    assert reasoning == ["Checking files.", "Ready to answer."]
     assert events[-1].terminal_status == "completed"
 
 

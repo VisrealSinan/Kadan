@@ -171,6 +171,39 @@ export function pendingRequestsFor(thread: WorkThread): WorkPendingRequest[] {
   return thread.pending_requests.filter((req) => req.status === "pending");
 }
 
+/** Merge adjacent reasoning items from the same run into one thinking block. */
+export function coalesceWorkActivity(items: WorkActivityItem[]): WorkActivityItem[] {
+  const result: WorkActivityItem[] = [];
+  for (const item of items) {
+    const prev = result[result.length - 1];
+    if (
+      item.kind === "reasoning" &&
+      prev &&
+      prev.kind === "reasoning" &&
+      prev.run_id === item.run_id
+    ) {
+      const streaming = Boolean(item.data?.streaming);
+      result[result.length - 1] = {
+        ...prev,
+        text: prev.text + item.text,
+        data: streaming ? { ...prev.data, streaming: true } : { ...prev.data, streaming: false },
+      };
+      continue;
+    }
+    result.push(item);
+  }
+  return result;
+}
+
+/** First non-empty line of a reasoning block, trimmed for collapsed summaries. */
+export function reasoningPreview(text: string): string {
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line) return line;
+  }
+  return "";
+}
+
 export function workStatusLabel(status: WorkRunStatus): string {
   switch (status) {
     case "preparing":

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -45,6 +46,8 @@ LEASE_SECONDS = 90
 LEASE_HEARTBEAT_SECONDS = 30.0
 PENDING_POLL_SECONDS = 0.5
 DELTA_FLUSH_CHARS = 240
+REASONING_FLUSH_CHARS = 120
+REASONING_FLUSH_INTERVAL_SECONDS = 0.35
 MAX_WAKEUP_SUMMARY_CHARS = 8000
 
 
@@ -269,16 +272,19 @@ class WorkRunner:
 
     async def _append_activity(
         self, thread_id: UUID, items: list[dict[str, Any]]
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         if not items:
-            return
+            return []
         with suppress(ServiceError):
-            await self.services.json_request(
+            raw = await self.services.json_request(
                 "Tsuchi",
                 "POST",
                 f"/api/work/threads/{thread_id}/activity",
                 json=items,
             )
+            if isinstance(raw, list):
+                return raw
+        return []
 
     async def _emit_chat_wakeup(
         self,
@@ -362,6 +368,7 @@ class WorkRunner:
         final_text = ""
         error_msg: str | None = None
         heartbeat = asyncio.create_task(self._lease_heartbeat(active))
+        reasoning_flush_task: asyncio.Task[None] | None = None
         try:
             thread = await self.services.work.get_thread(run.thread_id)
             project: WorkProject = await self.services.work.get_project(
@@ -410,37 +417,130 @@ class WorkRunner:
 
             seq = 0
             text_buf: list[str] = []
-            reasoning_buf: list[str] = []
+            reasoning_id: str | None = None
+            reasoning_text = ""
+            reasoning_flushed_len = 0
+            reasoning_dirty = False
+            reasoning_last_flush = 0.0
+            flush_lock = asyncio.Lock()
 
-            async def flush_buffers() -> None:
-                nonlocal seq
-                items: list[dict[str, Any]] = []
-                if reasoning_buf:
-                    seq += 1
-                    items.append(
-                        {
-                            "id": f"run-{run.id}-ev-{seq}",
-                            "run_id": str(run.id),
-                            "kind": "reasoning",
-                            "text": "".join(reasoning_buf),
-                            "data": {},
-                        }
+            def cancel_reasoning_timer() -> None:
+                nonlocal reasoning_flush_task
+                if reasoning_flush_task is not None and not reasoning_flush_task.done():
+                    reasoning_flush_task.cancel()
+                reasoning_flush_task = None
+
+            async def flush_reasoning(*, finalize: bool = False) -> None:
+                nonlocal seq, reasoning_id, reasoning_text, reasoning_flushed_len
+                nonlocal reasoning_dirty, reasoning_last_flush
+                async with flush_lock:
+                    if not reasoning_text:
+                        if finalize:
+                            reasoning_id = None
+                            reasoning_flushed_len = 0
+                            reasoning_dirty = False
+                        return
+                    if not reasoning_dirty and not (
+                        finalize and reasoning_id is not None
+                    ):
+                        return
+                    is_first = reasoning_id is None
+                    if is_first:
+                        seq += 1
+                        reasoning_id = f"run-{run.id}-ev-{seq}"
+                    target_text = reasoning_text
+                    data: dict[str, Any] = {} if finalize else {"streaming": True}
+                    saved = await self._append_activity(
+                        thread.id,
+                        [
+                            {
+                                "id": reasoning_id,
+                                "run_id": str(run.id),
+                                "kind": "reasoning",
+                                "text": target_text,
+                                "data": data,
+                            }
+                        ],
                     )
-                    reasoning_buf.clear()
+                    if (
+                        not is_first
+                        and saved
+                        and isinstance(saved[0], dict)
+                        and saved[0].get("text") != target_text
+                    ):
+                        suffix = target_text[reasoning_flushed_len:]
+                        if suffix:
+                            seq += 1
+                            reasoning_id = f"run-{run.id}-ev-{seq}"
+                            await self._append_activity(
+                                thread.id,
+                                [
+                                    {
+                                        "id": reasoning_id,
+                                        "run_id": str(run.id),
+                                        "kind": "reasoning",
+                                        "text": suffix,
+                                        "data": data,
+                                    }
+                                ],
+                            )
+                            reasoning_text = suffix
+                    reasoning_flushed_len = len(reasoning_text)
+                    reasoning_dirty = False
+                    reasoning_last_flush = time.monotonic()
+                    if finalize:
+                        reasoning_id = None
+                        reasoning_text = ""
+                        reasoning_flushed_len = 0
+
+            async def _delayed_reasoning_flush() -> None:
+                try:
+                    await asyncio.sleep(REASONING_FLUSH_INTERVAL_SECONDS)
+                    await flush_reasoning(finalize=False)
+                except asyncio.CancelledError:
+                    return
+
+            def schedule_reasoning_timer() -> None:
+                nonlocal reasoning_flush_task
+                if reasoning_flush_task is None or reasoning_flush_task.done():
+                    reasoning_flush_task = asyncio.create_task(
+                        _delayed_reasoning_flush()
+                    )
+
+            async def append_reasoning(chunk: str) -> None:
+                nonlocal reasoning_text, reasoning_dirty
+                async with flush_lock:
+                    is_first = reasoning_id is None and not reasoning_text
+                    reasoning_text += chunk
+                    reasoning_dirty = True
+                    pending_chars = len(reasoning_text) - reasoning_flushed_len
+                    elapsed = time.monotonic() - reasoning_last_flush
+                    should_flush = (
+                        is_first
+                        or pending_chars >= REASONING_FLUSH_CHARS
+                        or elapsed >= REASONING_FLUSH_INTERVAL_SECONDS
+                    )
+                if should_flush:
+                    cancel_reasoning_timer()
+                    await flush_reasoning(finalize=False)
+                else:
+                    schedule_reasoning_timer()
+
+            async def flush_buffers(*, finalize_reasoning: bool = True) -> None:
+                nonlocal seq
+                cancel_reasoning_timer()
+                await flush_reasoning(finalize=finalize_reasoning)
                 if text_buf:
                     seq += 1
-                    items.append(
-                        {
-                            "id": f"run-{run.id}-ev-{seq}",
-                            "run_id": str(run.id),
-                            "kind": "assistant_message",
-                            "text": "".join(text_buf),
-                            "data": {"streaming": True},
-                        }
-                    )
+                    item = {
+                        "id": f"run-{run.id}-ev-{seq}",
+                        "run_id": str(run.id),
+                        "kind": "assistant_message",
+                        "text": "".join(text_buf),
+                        "data": {"streaming": True},
+                    }
                     text_buf.clear()
-                if items:
-                    await self._append_activity(thread.id, items)
+                    await self._append_activity(thread.id, [item])
 
             if run.images and getattr(session, "supports_images", False):
                 turn_stream = session.start_turn(run.prompt, images=run.images)  # type: ignore[call-arg]
@@ -464,14 +564,15 @@ class WorkRunner:
                                 )
                             )
                 elif event.kind == "text_delta":
+                    if reasoning_text or reasoning_id is not None:
+                        cancel_reasoning_timer()
+                        await flush_reasoning(finalize=True)
                     text_buf.append(event.text)
                     final_text += event.text
                     if sum(len(p) for p in text_buf) >= DELTA_FLUSH_CHARS:
                         await flush_buffers()
                 elif event.kind == "reasoning_delta":
-                    reasoning_buf.append(event.text)
-                    if sum(len(p) for p in reasoning_buf) >= DELTA_FLUSH_CHARS:
-                        await flush_buffers()
+                    await append_reasoning(event.text)
                 elif event.kind == "assistant_message":
                     text_buf.clear()
                     await flush_buffers()
@@ -633,6 +734,9 @@ class WorkRunner:
             final_status = "failed"
             error_msg = str(exc) or "Unexpected harness error."
         finally:
+            if reasoning_flush_task is not None:
+                reasoning_flush_task.cancel()
+                await asyncio.gather(reasoning_flush_task, return_exceptions=True)
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
 

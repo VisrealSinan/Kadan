@@ -24,6 +24,7 @@ import ModelPicker from "./ModelPicker";
 import ProjectPicker from "./ProjectPicker";
 import { isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
+  coalesceWorkActivity,
   createWorkProject,
   createWorkThread,
   decodeModelSelection,
@@ -37,6 +38,7 @@ import {
   listWorkProjects,
   organizeWorkThread,
   pendingRequestsFor,
+  reasoningPreview,
   respondWorkPendingRequest,
   sendWorkMessage,
   updateWorkThread,
@@ -208,7 +210,34 @@ function PendingCard({
   );
 }
 
-function ActivityRow({ item }: { item: WorkActivityItem }) {
+function ReasoningRow({ item, live }: { item: WorkActivityItem; live: boolean }) {
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const isOpen = userOpen ?? live;
+  const preview = reasoningPreview(item.text);
+
+  return (
+    <details
+      className={`work-item work-item-step work-item-reasoning ${live ? "is-live" : ""}`}
+      open={isOpen}
+      onToggle={(event) => {
+        const next = (event.currentTarget as HTMLDetailsElement).open;
+        setUserOpen(next === live ? null : next);
+      }}
+    >
+      <summary>
+        <Brain size={13} aria-hidden="true" />
+        <span className="work-step-label">
+          {live ? "Thinking…" : "Thinking"}
+          {!isOpen && preview && <span className="work-step-preview"> — {preview}</span>}
+        </span>
+        <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />
+      </summary>
+      <p>{item.text}</p>
+    </details>
+  );
+}
+
+function ActivityRow({ item, isLive = false }: { item: WorkActivityItem; isLive?: boolean }) {
   if (item.kind === "user_message") {
     const steered = item.data?.mode === "steer";
     const imageCount = Number(item.data?.image_count ?? 0);
@@ -236,16 +265,7 @@ function ActivityRow({ item }: { item: WorkActivityItem }) {
     );
   }
   if (item.kind === "reasoning") {
-    return (
-      <details className="work-item work-item-step work-item-reasoning">
-        <summary>
-          <Brain size={13} aria-hidden="true" />
-          <span className="work-step-label">Thinking</span>
-          <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />
-        </summary>
-        <p>{item.text}</p>
-      </details>
-    );
+    return <ReasoningRow item={item} live={isLive} />;
   }
   if (item.kind === "tool_call" || item.kind === "tool_result") {
     const toolName = String(item.data?.tool_name ?? "Action");
@@ -375,14 +395,17 @@ export default function WorkThreadView({
 
   useEffect(() => {
     if (isNew) return;
-    const intervalMs = active ? 1200 : 6000;
+    const intervalMs = active ? 700 : 6000;
     const timer = setInterval(() => void load(false), intervalMs);
     return () => clearInterval(timer);
   }, [isNew, active, load]);
 
+  const activityCount = detail?.activity.length ?? 0;
+  const lastActivityTextLength = detail?.activity[activityCount - 1]?.text.length ?? 0;
+
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [detail?.activity.length]);
+  }, [activityCount, lastActivityTextLength]);
 
   function handleSelectImages(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -620,8 +643,9 @@ export default function WorkThreadView({
 
   const thread = detail?.thread ?? null;
   const project = detail?.project ?? projects.find((p) => p.id === selectedProjectId) ?? null;
-  const activity = detail?.activity ?? [];
+  const activity = coalesceWorkActivity(detail?.activity ?? []);
   const pending = thread ? pendingRequestsFor(thread) : [];
+  const isRunning = active && thread?.run_status !== "waiting";
 
   const decodedSelection = decodeModelSelection(selectedModelKey);
   const activeHarnessId = thread ? thread.harness : decodedSelection.harness;
@@ -992,7 +1016,13 @@ export default function WorkThreadView({
           {activity.length === 0 ? (
             <p className="work-empty-feed">Send a message below to get started.</p>
           ) : (
-            activity.map((item) => <ActivityRow key={item.id} item={item} />)
+            activity.map((item, idx) => {
+              const isLiveReasoning =
+                isRunning &&
+                item.kind === "reasoning" &&
+                (item.data?.streaming === true || idx === activity.length - 1);
+              return <ActivityRow key={item.id} item={item} isLive={isLiveReasoning} />;
+            })
           )}
           {active && thread?.run_status !== "waiting" && (
             <div className="work-working-row" role="status">

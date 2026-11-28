@@ -5022,6 +5022,18 @@ class Repository:
                         raise StorageError(
                             "Activity item ID belongs to another Work thread", 409
                         )
+                    if (
+                        record.kind == item.kind
+                        and record.data.get("streaming") is True
+                        and (record.text != item.text or record.data != item.data)
+                    ):
+                        record = record.model_copy(
+                            update={"text": item.text, "data": item.data}
+                        )
+                        db.execute(
+                            "UPDATE work_activity SET data = ? WHERE id = ?",
+                            (record.model_dump_json(), record.id),
+                        )
                     saved.append(record)
                     continue
                 record = WorkActivityItem(

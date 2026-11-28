@@ -23,7 +23,10 @@ from tsuchi.config import Settings as TsuchiSettings  # noqa: E402
 from tsuchi.main import create_app as create_tsuchi_app  # noqa: E402
 
 from kadan.api.config import Settings as KadanSettings  # noqa: E402
-from kadan.api.pydantic_models.work import WorkProjectCreate  # noqa: E402
+from kadan.api.pydantic_models.work import (  # noqa: E402
+    WorkProjectCreate,
+    WorkThreadCreate,
+)
 from kadan.api.server import create_app as create_kadan_app  # noqa: E402
 from kadan.api.services import LocalServices  # noqa: E402
 from kadan.runner.tools import work as work_tools  # noqa: E402
@@ -365,3 +368,108 @@ async def test_kadan_work_http_routes_end_to_end_with_mock_tsuchi(tmp_path):
 
             deleted = await api.delete(f"/api/work/threads/{thr_id}")
             assert deleted.status_code == 204
+
+
+class ReasoningHarnessSession(HarnessSession):
+    def __init__(self, release_finish: asyncio.Event):
+        self._release_finish = release_finish
+
+    @property
+    def session_id(self) -> str | None:
+        return "reasoning-sess-1"
+
+    async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
+        yield NormalizedEvent(kind="session_started", session_id="reasoning-sess-1")
+        yield NormalizedEvent(kind="reasoning_delta", text="Inspecting ")
+        yield NormalizedEvent(kind="reasoning_delta", text="claude_adapter.py.")
+        await self._release_finish.wait()
+        yield NormalizedEvent(kind="text_delta", text="Done.")
+        yield NormalizedEvent(
+            kind="turn_completed", text="Done.", terminal_status="completed"
+        )
+
+    async def interrupt(self) -> None:
+        self._release_finish.set()
+
+    async def respond_pending(self, request_id: str, response: dict) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class ReasoningHarnessAdapter(ScriptedHarnessAdapter):
+    harness_id = "claude"
+    display_name = "Claude Code"
+
+    def __init__(self, release_finish: asyncio.Event):
+        super().__init__()
+        self._release_finish = release_finish
+
+    async def open_session(
+        self, config: SessionConfig, services: LocalServices
+    ) -> HarnessSession:
+        return ReasoningHarnessSession(self._release_finish)
+
+
+@pytest.mark.anyio
+async def test_work_runner_streams_reasoning_in_place_and_finalizes_on_answer(tmp_path):
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    transport = httpx.ASGITransport(app=tsuchi_app)
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    release_finish = asyncio.Event()
+
+    adapter = ReasoningHarnessAdapter(release_finish)
+    registry = HarnessRegistry([adapter])
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=transport, base_url="http://tsuchi") as client,
+    ):
+        services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
+        services.work = WorkClient(services, registry=registry)
+        project = await services.work.create_project(
+            WorkProjectCreate(title="Repo", root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                title="Check reasoning",
+                harness="claude",
+                prompt="Inspect adapter",
+            )
+        )
+
+        runner = WorkRunner(services)
+        await runner.reconcile_once()
+
+        # Even before 240 chars accumulate, reasoning should flush live into a single streaming row.
+        live_reasoning = []
+        for _ in range(60):
+            detail = await services.work.get_thread_detail(thread.id)
+            live_reasoning = [
+                item for item in detail.activity if item.kind == "reasoning"
+            ]
+            if live_reasoning and "claude_adapter.py." in live_reasoning[0].text:
+                break
+            await asyncio.sleep(0.05)
+
+        assert len(live_reasoning) == 1
+        assert live_reasoning[0].text == "Inspecting claude_adapter.py."
+        assert live_reasoning[0].data.get("streaming") is True
+
+        release_finish.set()
+        for _ in range(60):
+            detail = await services.work.get_thread_detail(thread.id)
+            if detail.thread.run_status == "completed":
+                break
+            await asyncio.sleep(0.05)
+
+        assert detail.thread.run_status == "completed"
+        final_reasoning = [item for item in detail.activity if item.kind == "reasoning"]
+        assert len(final_reasoning) == 1
+        assert final_reasoning[0].text == "Inspecting claude_adapter.py."
+        assert final_reasoning[0].data == {}
+
+        await runner.close()

@@ -288,6 +288,54 @@ def test_work_runs_activity_and_pending_requests(client):
         == 1
     )
 
+    # Streaming activity items update in place until finalized, then remain immutable.
+    stream_first = client.post(
+        f"/api/work/threads/{thread_id}/activity",
+        json=[
+            {
+                "id": "reason-1",
+                "run_id": run1.json()["id"],
+                "kind": "reasoning",
+                "text": "Checking files",
+                "data": {"streaming": True},
+            }
+        ],
+    )
+    assert stream_first.status_code == 201
+    assert stream_first.json()[0]["position"] == 2
+    stream_next = client.post(
+        f"/api/work/threads/{thread_id}/activity",
+        json=[
+            {
+                "id": "reason-1",
+                "run_id": run1.json()["id"],
+                "kind": "reasoning",
+                "text": "Checking files and running tests.",
+                "data": {},
+            }
+        ],
+    )
+    assert stream_next.status_code == 201
+    assert stream_next.json()[0]["position"] == 2
+    assert stream_next.json()[0]["text"] == "Checking files and running tests."
+    assert stream_next.json()[0]["data"] == {}
+    # Once finalized (streaming cleared), a replay does not overwrite it.
+    stream_replay = client.post(
+        f"/api/work/threads/{thread_id}/activity",
+        json=[
+            {
+                "id": "reason-1",
+                "run_id": run1.json()["id"],
+                "kind": "reasoning",
+                "text": "Stale overwrite attempt",
+                "data": {},
+            }
+        ],
+    )
+    assert stream_replay.status_code == 201
+    assert stream_replay.json()[0]["text"] == "Checking files and running tests."
+    assert len(client.get(f"/api/work/threads/{thread_id}/activity").json()) == 3
+
     # Cancel active run.
     cancelled = client.post(f"/api/work/runs/{run1.json()['id']}/cancel")
     assert cancelled.status_code == 200

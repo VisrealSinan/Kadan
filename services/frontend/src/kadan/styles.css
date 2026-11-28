@@ -4316,6 +4316,15 @@ dialog.persona-modal {
   color: var(--muted);
   white-space: pre-wrap;
 }
+.work-item-reasoning.is-live > summary {
+  color: var(--text);
+}
+.work-item-reasoning.is-live p {
+  border-left-color: var(--accent-line);
+}
+.work-step-preview {
+  color: var(--faint);
+}
 .work-item-tool.is-error > summary {
   color: var(--error);
 }
