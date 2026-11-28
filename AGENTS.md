@@ -6,18 +6,26 @@ Work on `master` unless asked to work on a branch. Do not create feature branche
 
 ## Users are not technical
 
-Assume Kadan's users have no technical background. Every user-facing flow must be completable entirely in the web UI.
+Assume Kadan's users have no technical background. Kadan is a native desktop application (`apps/kadan/`, Tauri v2), not a standalone web app. Every user-facing flow must be completable entirely inside the Kadan desktop app UI.
 
 - Never ask users to run terminal commands, edit or copy files, find paths such as `~/.codex`, or set environment variables.
 - Never expect users to understand Docker, containers, images, volumes, ports or rebuilds, and never mention them in UI text or user expectations.
 - Sign-ins use a link or button in the UI. When a capability only exists behind a CLI, the service drives that CLI and the UI shows only what the user must do, such as opening a link or entering a code.
 - Use plain language in UI text and error messages. Explain what to do next, not how the system works.
 
+## Desktop app
+
+Kadan ships as one Tauri v2 desktop application in `apps/kadan/` (Rust backend in `apps/kadan/src-tauri/` + embedded UI built from `services/frontend/`).
+
+- In `host` mode ("This computer", the default), the desktop app supervises the Combined API (`services/api/`), agent runner (`python -m kadan.runner`), local Work sidecar (`work_sidecar.rs`), and native `kadan-worker` processes, and stays running in the system tray when closed.
+- In `connect` mode ("Another computer"), the desktop app proxies to another computer running Kadan without starting heavy local services.
+- Do not treat Kadan as a standalone browser-only web app or direct users to launch backend services manually. `services/frontend/` is the embedded UI compiled into the desktop app (and optionally served at `/server` on a host for browser access to Kadan Server management pages).
+
 ## Documentation
 
 Use documentation sparingly. Do not narrate code paths or document routine coding patterns.
 
-- `README.md` gives a brief summary of Kadan with a screenshot and a subsection describing its services and their roles.
+- `README.md` gives a brief summary of Kadan as a desktop app, how to install and run it, and a subsection describing its services and their roles.
 - `docs/user-expectations/` is the canonical home for current Kadan product expectations. Keep each feature's expectations separate.
 - `docs/architecture/{service}/{topic}.md` explains how a service is designed and why. Place service-specific architecture documents inside that service's folder, including worker documents.
 
@@ -50,7 +58,7 @@ When a topic needs both kinds of documentation, keep the user-visible behavior i
 
 Current APIs: `services/hikari/`, `services/tsuchi/`, and `services/kadan/`. One application in `services/api/` serves them together under `/hikari`, `/tsuchi` and `/kadan`; keep each service's app self-contained and unaware of its prefix.
 
-Our APIs follow the a very standard framing here is an example:
+Our APIs follow a standard framing; here is an example:
 ```
 api/
 ├── __main__.py                 # Starts the server
@@ -95,7 +103,7 @@ Hikari has no hardware tiers. It runs one fixed model per capability, and users 
 | Speech to text | Qwen3-ASR 1.7B (`qwen3-asr-1.7b`, Apache 2.0) |
 
 - Every local model in Hikari is Apache 2.0 licensed. Do not reintroduce hardware tiers, per-machine model choices, `d1-2b-cpu-f32`, `qwen-image-2.1-turbo`, MiniMax H3 video generation (`h3-fl2va-int8-turbo`), LFM3 Audio (`lfm3-audio-2b-bf16`), Whisper (`whisper-medium`), S1-mini (`superwhisper-s1-mini`), or Qwen LLM checkpoints.
-- Inkling 2 Mini (text + built-in `mmproj` vision encoder + single-forward-pass logit-softmax Decisions) runs natively in Hikari's C++ Strata MoE engine (`hikari-worker-llm`) and is the sole local language/vision/decisions model. Downloads require explicit license acknowledgement; enabling a worker does not acquire a model.
+- Inkling 2 Mini (text + built-in `mmproj` vision encoder + single-forward-pass logit-softmax Decisions) runs natively in Hikari's C++ Strata MoE engine (`kadan-worker --workload=llm` / standalone target `kadan-worker-llm`) and is the sole local language/vision/decisions model. Downloads require explicit license acknowledgement; enabling a worker does not acquire a model.
 - Preserve FLUX.2 Klein 4B (`flux.2-klein-4b`), Qwen3-TTS (`qwen-tts-1.7b-custom`), Qwen3-ASR 1.7B (`qwen3-asr-1.7b`), their required encoders/tokenizers and the native runtimes.
 - Preserve physical RAM/VRAM admission, cancellation, ownership and confirmed cleanup. Requests that cannot fit fail without silent truncation, quantization or another model.
 
