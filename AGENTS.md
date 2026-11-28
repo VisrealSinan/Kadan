@@ -1,5 +1,9 @@
 # Agent Directions
 
+## Git workflow
+
+Work on `master` unless asked to work on a branch. Do not create feature branches or switch away from `master` on your own.
+
 ## Users are not technical
 
 Assume Kadan's users have no technical background. Every user-facing flow must be completable entirely in the web UI.
