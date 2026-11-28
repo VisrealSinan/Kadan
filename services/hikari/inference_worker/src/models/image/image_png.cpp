@@ -1,7 +1,11 @@
 #include <algorithm>
 #include <cmath>
 #include <fcntl.h>
+#ifndef _WIN32
 #include <unistd.h>
+#else
+#include "kadan/windows_output.hpp"
+#endif
 #include <vector>
 
 #include "kadan/image_generation.hpp"
@@ -92,6 +96,9 @@ void publish_png(
     chunk(png, "IDAT", z);
     chunk(png, "IEND", {});
     need(!cancel.load(), "image_cancelled");
+#ifdef _WIN32
+    kadan::platform::write_new_output(path, png, cancel);
+#else
     int fd =
         open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     need(fd >= 0, "image_png_create");
@@ -109,5 +116,6 @@ void publish_png(
         unlink(path.c_str());
         throw std::runtime_error("image_png_close");
     }
+#endif
 }
 }  // namespace kadan::image

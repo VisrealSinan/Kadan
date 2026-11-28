@@ -1,5 +1,7 @@
 # Install and use
 
+On Windows, Kadan runs as a native desktop app and manages its background services and native AI workers. Local AI requires a CUDA-enabled worker, a compatible NVIDIA graphics card, and separately downloaded models. Download completion confirms that the files are verified; it does not guarantee that a request fits available memory. Claude sign-in is currently unavailable on Windows and reports that limitation inside the app.
+
 Kadan is one desktop app that runs directly on your computer without a separate database. In **Settings → Kadan Server → Change**, it offers two choices:
 
 - **This computer:** Kadan runs everything here, including its AI models. Closing the window keeps it running in the system tray so your agent and other devices can still use it; choose **Quit Kadan** from the tray to stop it. This is the default for a new install.
