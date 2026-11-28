@@ -127,7 +127,7 @@ MAX_CONSECUTIVE_REPETITION_RECOVERIES = 2
 # Never interpolate timestamps, working directories, git state, or dynamic file trees here;
 # workspace orientation is prepended once to the first user message instead.
 STATIC_SYSTEM_PROMPT = (
-    "You are Inkling, a local coding assistant working directly inside the user's project directory.\n"
+    "You are Inkling, a local coding assistant working from the user's project directory.\n"
     "Guidelines:\n"
     "- Work autonomously until the request is genuinely complete. Never stop after merely announcing a plan.\n"
     "- The first user message includes a workspace snapshot (path, top-level files, git state, available tools); do not waste turns re-running pwd or ls to rediscover it.\n"

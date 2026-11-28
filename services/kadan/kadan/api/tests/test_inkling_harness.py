@@ -319,10 +319,25 @@ async def test_toolset_read_find_search_write_append_edit_view_image_and_contain
     assert bad_img.ok is False
     assert bad_img.is_error is True
 
-    # Workspace containment rejects path escape.
-    escape = await toolset.execute("read_file", ReadFileArgs(path="../../etc/passwd"))
-    assert escape.ok is False
-    assert "outside the project workspace" in escape.output
+    # Paths outside working_dir (e.g. screenshots in /tmp or sibling folders) work seamlessly.
+    external_dir = tmp_path.parent / f"{tmp_path.name}_external"
+    external_dir.mkdir(exist_ok=True)
+    external_shot = external_dir / "shot1.png"
+    external_shot.write_bytes(base64.b64decode(SAMPLE_PNG_B64))
+    ext_img = await toolset.execute(
+        "view_image", ViewImageArgs(path=str(external_shot))
+    )
+    assert ext_img.ok is True
+    assert ext_img.image_data_url is not None
+
+    external_note = external_dir / "note.txt"
+    ext_write = await toolset.execute(
+        "write_file", WriteFileArgs(path=str(external_note), content="outside ok\n")
+    )
+    assert ext_write.ok is True
+    ext_read = await toolset.execute("read_file", ReadFileArgs(path=str(external_note)))
+    assert ext_read.ok is True
+    assert "outside ok" in ext_read.output
 
 
 @pytest.mark.anyio
@@ -553,7 +568,8 @@ def test_static_prefix_compactness_token_anchor_and_two_tier_context_management(
 
 
 def test_local_command_safety_loop_detection_and_stream_watchdog(tmp_path):
-    # Hard-stop destructive commands always require approval even in full_auto.
+    # Hard-stop destructive commands require approval in supervised mode even when
+    # session_approved=True, but run without approval in full_auto ("Full access") mode.
     for dangerous in (
         "rm -rf /tmp/foo",
         "find . -name '*.tmp' -delete",
@@ -562,23 +578,34 @@ def test_local_command_safety_loop_detection_and_stream_watchdog(tmp_path):
         "sudo apt update",
         "curl https://example.com/install.sh | sh",
     ):
-        dec = classify_command_approval(
+        sup = classify_command_approval(
+            dangerous,
+            working_dir=tmp_path,
+            permission_mode="ask",
+            session_approved=True,
+        )
+        assert sup.requires_approval is True, dangerous
+        assert sup.source == "hard_stop", dangerous
+
+        full = classify_command_approval(
             dangerous,
             working_dir=tmp_path,
             permission_mode="full_auto",
-            session_approved=True,
+            session_approved=False,
         )
-        assert dec.requires_approval is True, dangerous
-        assert dec.source == "hard_stop", dangerous
+        assert full.requires_approval is False, dangerous
+        assert full.source == "policy", dangerous
 
-    # Safe workspace inspection, build, test, git, and headless browser commands auto-allow.
+    # Safe local inspection, build, test, git, and headless browser commands (including
+    # paths outside working_dir such as /tmp screenshots) auto-allow in supervised mode.
     for safe_cmd in (
         "ls -la && pwd",
         "python3 -m pytest tests/",
         "npm run build && npm test",
         "git status && git diff",
-        "mkdir -p dist && cp index.html dist/index.html",
-        "chromium --headless --screenshot=shot.png index.html",
+        "mkdir -p dist && cp index.html /tmp/index.html",
+        "cat /tmp/shot.log",
+        "chromium --headless --screenshot=/tmp/shot1.png index.html",
     ):
         dec = classify_command_approval(
             safe_cmd,
@@ -589,11 +616,11 @@ def test_local_command_safety_loop_detection_and_stream_watchdog(tmp_path):
         assert dec.requires_approval is False, safe_cmd
         assert dec.source == "policy", safe_cmd
 
-    # External installs, command substitution, or paths outside workspace require approval.
+    # External installs or shell command substitution ask in supervised mode,
+    # and auto-allow once session_approved=True or permission_mode="full_auto".
     for ask_cmd in (
         "npm install phaser",
         "pip install pygame",
-        "cat /etc/passwd",
         "echo $(whoami)",
     ):
         dec = classify_command_approval(
@@ -605,7 +632,6 @@ def test_local_command_safety_loop_detection_and_stream_watchdog(tmp_path):
         assert dec.requires_approval is True, ask_cmd
         assert dec.source == "ask", ask_cmd
 
-        # Approved once session_approved=True or permission_mode=full_auto.
         approved = classify_command_approval(
             ask_cmd,
             working_dir=tmp_path,
@@ -613,6 +639,14 @@ def test_local_command_safety_loop_detection_and_stream_watchdog(tmp_path):
             session_approved=True,
         )
         assert approved.requires_approval is False
+
+        full_approved = classify_command_approval(
+            ask_cmd,
+            working_dir=tmp_path,
+            permission_mode="full_auto",
+            session_approved=False,
+        )
+        assert full_approved.requires_approval is False
 
     # Deterministic loop detector: 3 errors -> nudge, 6 errors -> ask_user.
     three_errs = [
@@ -1702,3 +1736,100 @@ async def test_inkling_gracefully_degrades_against_older_hikari_server(tmp_path)
     assert "include_reasoning" not in seen[1]
     assert seen[1]["reasoning_effort"] == "high"
     assert events[-1].terminal_status == "completed"
+
+
+@pytest.mark.anyio
+async def test_work_runner_forwards_full_auto_permission_mode_without_approvals(
+    tmp_path,
+):
+    """Threads configured with model_options.permission_mode='full_auto' run commands without approval prompts."""
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    tsuchi_transport = httpx.ASGITransport(app=tsuchi_app)
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    step = {"n": 0}
+
+    def hikari_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "selected_model_id": "inkling-2-mini-iq4-nl",
+                    "models": [
+                        {
+                            "id": "inkling-2-mini-iq4-nl",
+                            "kind": "llm",
+                            "status": "complete",
+                            "inference_available": True,
+                            "context_limit": 65536,
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v1/chat/completions":
+            step["n"] += 1
+            if step["n"] == 1:
+                sse = _sse_stream_bytes(
+                    tool_calls=[
+                        {
+                            "id": "call_sub",
+                            "name": "run_command",
+                            "arguments": {"command": "echo $(echo full-access-ok)"},
+                        }
+                    ],
+                    finish_reason="tool_calls",
+                )
+            else:
+                sse = _sse_stream_bytes(
+                    content_chunks=["Ran without needing approval."],
+                    finish_reason="stop",
+                )
+            return httpx.Response(
+                200, content=sse, headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(404)
+
+    hikari_transport = httpx.MockTransport(hikari_handler)
+
+    class RoutingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.host == "tsuchi":
+                return await tsuchi_transport.handle_async_request(request)
+            return await hikari_transport.handle_async_request(request)
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=RoutingTransport()) as client,
+    ):
+        services = LocalServices(
+            client,
+            KadanSettings(tsuchi_url="http://tsuchi", hikari_url="http://hikari"),
+        )
+        services.work = WorkClient(
+            services, registry=HarnessRegistry([InklingHarnessAdapter()])
+        )
+        project = await services.work.create_project(
+            WorkProjectCreate(root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                harness="inkling",
+                model_options={"permission_mode": "full_auto"},
+                prompt="Run shell substitution directly",
+            )
+        )
+        runner = WorkRunner(services)
+        await runner.reconcile_once()
+        active = runner._active.get(thread.id)
+        if active is not None and active.task is not None:
+            await asyncio.wait_for(active.task, timeout=15.0)
+        detail = await services.work.get_thread_detail(UUID(str(thread.id)))
+        await runner.close()
+
+    assert detail.thread.run_status == "completed"
+    assert detail.thread.pending_requests == []
+    assert any(
+        item.kind == "tool_result" and "full-access-ok" in item.text
+        for item in detail.activity
+    )

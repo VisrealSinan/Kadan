@@ -1,6 +1,11 @@
 import { api } from "./api";
 
 export type WorkBucket = "default" | "working" | "snoozed" | "settled";
+export type WorkPermissionMode = "ask" | "full_auto";
+
+export function permissionModeOf(options: Record<string, unknown> | null | undefined): WorkPermissionMode {
+  return options?.permission_mode === "full_auto" ? "full_auto" : "ask";
+}
 export type WorkRunStatus =
   | "idle"
   | "preparing"

@@ -183,6 +183,8 @@ class CodexHarnessSession(HarnessSession):
             "cwd": self.config.working_dir,
             "approvalPolicy": _approval_policy(self.config.permission_mode),
         }
+        if self.config.permission_mode == "full_auto":
+            thread_params["sandbox"] = "danger-full-access"
         if self.config.model:
             thread_params["model"] = self.config.model
         effort = self.config.model_options.get("effort")

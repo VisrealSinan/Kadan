@@ -12,6 +12,8 @@ import {
   Folder,
   FolderPlus,
   Paperclip,
+  Shield,
+  ShieldOff,
   Square,
   Terminal,
   Trash2,
@@ -40,6 +42,7 @@ import {
   listWorkProjects,
   organizeWorkThread,
   pendingRequestsFor,
+  permissionModeOf,
   reasoningPreview,
   respondWorkPendingRequest,
   sendWorkMessage,
@@ -578,12 +581,16 @@ export default function WorkThreadView({
     nextModel: string | null,
     nextOptions: Record<string, unknown>,
   ) {
+    const mergedOptions: Record<string, unknown> = { ...nextOptions };
+    if (permissionModeOf(activeOptions) === "full_auto") {
+      mergedOptions.permission_mode = "full_auto";
+    }
     if (isNew) {
       const encoded = encodeModelSelection(nextHarness, nextModel);
       setSelectedModelKey(encoded);
-      setSelectedOptions(nextOptions);
+      setSelectedOptions(mergedOptions);
       writeStorage(LAST_MODEL_KEY, encoded);
-      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(nextOptions));
+      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(mergedOptions));
       return;
     }
     if (!detail || !threadId) return;
@@ -593,10 +600,40 @@ export default function WorkThreadView({
       await updateWorkThread(threadId, {
         harness: nextHarness,
         model: nextModel,
-        model_options: nextOptions,
+        model_options: mergedOptions,
         expected_version: detail.thread.version,
       });
       writeStorage(LAST_MODEL_KEY, encodeModelSelection(nextHarness, nextModel));
+      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(mergedOptions));
+      await load(false);
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleFullAccess() {
+    const nextOptions: Record<string, unknown> = { ...activeOptions };
+    if (permissionMode === "full_auto") {
+      delete nextOptions.permission_mode;
+    } else {
+      nextOptions.permission_mode = "full_auto";
+    }
+    if (isNew) {
+      setSelectedOptions(nextOptions);
+      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(nextOptions));
+      return;
+    }
+    if (!detail || !threadId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await updateWorkThread(threadId, {
+        model_options: nextOptions,
+        expected_version: detail.thread.version,
+      });
       writeStorage(LAST_OPTIONS_KEY, JSON.stringify(nextOptions));
       await load(false);
       onChanged();
@@ -658,6 +695,7 @@ export default function WorkThreadView({
     ? (thread.model ?? currentHarness?.default_model ?? null)
     : decodedSelection.model;
   const activeOptions = thread ? (thread.model_options ?? {}) : selectedOptions;
+  const permissionMode = permissionModeOf(activeOptions);
   const canSend = !busy && (draft.trim().length > 0 || attachedImages.length > 0);
   const followUpMode =
     currentHarness?.supports_steer && attachedImages.length === 0 ? "steer" : "queue";
@@ -731,6 +769,21 @@ export default function WorkThreadView({
                 />
               </label>
             )}
+            <button
+              type="button"
+              className={`work-access-btn ${permissionMode === "full_auto" ? "is-full-access" : ""}`}
+              aria-pressed={permissionMode === "full_auto"}
+              disabled={busy || active}
+              title={
+                permissionMode === "full_auto"
+                  ? "Full access: runs actions without asking for approval (click to switch to Supervised)"
+                  : "Supervised: asks before risky actions (click to enable Full access)"
+              }
+              onClick={() => void handleToggleFullAccess()}
+            >
+              {permissionMode === "full_auto" ? <ShieldOff size={14} /> : <Shield size={14} />}
+              <span>{permissionMode === "full_auto" ? "Full access" : "Supervised"}</span>
+            </button>
           </div>
           <div className="work-composer-right">
             <ModelPicker

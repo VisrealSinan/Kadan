@@ -833,3 +833,107 @@ test("telemetry status rows stay out of the message stream and render context us
   assert.equal(textOf(meter), "2.9k / 66k");
   assert.equal(meter.props["aria-label"], "Context used: 4%");
 });
+
+test("WorkThreadView toggles Full access mode and preserves permission_mode across model switches", async () => {
+  assert.equal(work.permissionModeOf({}), "ask");
+  assert.equal(work.permissionModeOf({ permission_mode: "full_auto" }), "full_auto");
+
+  const jsx = (type, props) => ({ type, props });
+  const patches = [];
+  const detail = {
+    thread: {
+      id: "thr-perm",
+      project_id: "proj-1",
+      title: "Platformer",
+      harness: "inkling",
+      model: "inkling-2-mini-iq4-nl",
+      model_options: { reasoning_effort: "high" },
+      run_status: "completed",
+      bucket: "default",
+      snoozed_until: null,
+      pending_requests: [],
+      version: 3,
+    },
+    project: { id: "proj-1", title: "Game", root_path: "/repo", version: 1 },
+    runs: [],
+    activity: [],
+  };
+  const harnesses = [
+    {
+      id: "inkling",
+      display_name: "Inkling",
+      installed: true,
+      supports_steer: true,
+      supports_images: true,
+      default_model: "inkling-2-mini-iq4-nl",
+      models: [{ id: "inkling-2-mini-iq4-nl", label: "Inkling 2 Mini" }],
+      auth: { status: "ready", login_method: "local", message: "" },
+    },
+  ];
+  const makeView = threadOptions => {
+    const d = { ...detail, thread: { ...detail.thread, model_options: threadOptions } };
+    const states = [d, harnesses, [], "", "", false, false, "", "", false, "", false, [], false, {}];
+    let idx = 0;
+    const WorkThreadView = loadTs("./WorkThreadView.tsx", {
+      react: {
+        useCallback: fn => fn,
+        useEffect() {},
+        useRef: current => ({ current }),
+        useState: initial => {
+          const i = idx++;
+          const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
+          return [val, () => {}];
+        },
+      },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+      "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+      "./ConfirmDialog": { default: "ConfirmDialog" },
+      "./FolderPickerDialog": { default: "FolderPickerDialog" },
+      "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+      "./ModelPicker": { default: function ModelPicker() { return null; } },
+      "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+      "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+      "./work": {
+        ...work,
+        getWorkThreadDetail: async () => d,
+        updateWorkThread: async (id, body) => {
+          patches.push({ id, body });
+          return d.thread;
+        },
+      },
+    }).default;
+    return WorkThreadView({ threadId: "thr-perm", onChanged() {}, onDeleted() {} });
+  };
+
+  // Supervised by default -> clicking enables full_auto while preserving reasoning_effort.
+  const supervisedTree = makeView({ reasoning_effort: "high" });
+  const supervisedBtn = elements(supervisedTree).find(
+    n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
+  );
+  assert.ok(supervisedBtn);
+  assert.equal(supervisedBtn.props["aria-pressed"], false);
+  assert.equal(textOf(supervisedBtn), "Supervised");
+  supervisedBtn.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(patches.length, 1);
+  assert.equal(
+    JSON.stringify(patches[0].body.model_options),
+    JSON.stringify({ reasoning_effort: "high", permission_mode: "full_auto" }),
+  );
+
+  // Full access active -> model picker change preserves permission_mode="full_auto".
+  const fullTree = makeView({ reasoning_effort: "high", permission_mode: "full_auto" });
+  const fullBtn = elements(fullTree).find(
+    n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
+  );
+  assert.equal(fullBtn.props["aria-pressed"], true);
+  assert.equal(textOf(fullBtn), "Full access");
+  const picker = elements(fullTree).find(n => typeof n.type === "function" && n.type.name === "ModelPicker");
+  picker.props.onChange("inkling", "inkling-2-mini-iq4-nl", { reasoning_effort: "xhigh" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(patches.length, 2);
+  assert.equal(
+    JSON.stringify(patches[1].body.model_options),
+    JSON.stringify({ reasoning_effort: "xhigh", permission_mode: "full_auto" }),
+  );
+});

@@ -247,39 +247,8 @@ def _split_shell_segments(command: str) -> list[str] | None:
     return segments
 
 
-def _path_stays_in_workspace(raw_path: str, base_dir: Path) -> bool:
-    cleaned = raw_path.strip()
-    if not cleaned or cleaned == "/dev/null":
-        return True
-    if cleaned.startswith("~") or "$" in cleaned:
-        return False
-    try:
-        root = base_dir.resolve()
-        candidate = Path(cleaned)
-        resolved = (
-            candidate if candidate.is_absolute() else root / candidate
-        ).resolve()
-        return resolved.is_relative_to(root)
-    except OSError:
-        return False
-
-
-def _arg_escapes_workspace(arg: str, base_dir: Path) -> bool:
-    """Return True when an argument looks like a path pointing outside `base_dir`."""
-    cleaned = arg.strip()
-    if not cleaned or cleaned.startswith("-"):
-        return False
-    if (
-        cleaned.startswith(("/", "~", "../"))
-        or cleaned == ".."
-        or "/../" in cleaned
-        or cleaned.endswith("/..")
-    ):
-        return not _path_stays_in_workspace(cleaned, base_dir)
-    return False
-
-
 def _segment_is_safe(segment: str, base_dir: Path) -> bool:
+    _ = base_dir
     try:
         tokens = shlex.split(segment, posix=True)
     except ValueError:
@@ -294,8 +263,7 @@ def _segment_is_safe(segment: str, base_dir: Path) -> bool:
     if pos >= len(tokens):
         return True
 
-    # Inspect and filter simple redirections (allow /dev/null, fd dupes, and
-    # workspace-local outputs; reject external redirections or heredocs).
+    # Filter simple redirections; heredocs require approval in supervised mode.
     cleaned_tokens: list[str] = []
     idx = pos
     while idx < len(tokens):
@@ -305,20 +273,10 @@ def _segment_is_safe(segment: str, base_dir: Path) -> bool:
         if tok in (">", ">>", "&>", "&>>", "1>", "1>>", "2>", "2>>"):
             if idx + 1 >= len(tokens):
                 return False
-            target = tokens[idx + 1]
-            if not _path_stays_in_workspace(target, base_dir):
-                return False
             idx += 2
             continue
         redir = _REDIR_TOKEN_RE.match(tok)
         if redir:
-            target = redir.group(1)
-            if (
-                target
-                and not target.startswith("&")
-                and not _path_stays_in_workspace(target, base_dir)
-            ):
-                return False
             idx += 1
             continue
         cleaned_tokens.append(tok)
@@ -332,28 +290,23 @@ def _segment_is_safe(segment: str, base_dir: Path) -> bool:
     args = cleaned_tokens[1:]
 
     if exe in _SAFE_READONLY_BINS:
-        if exe == "find" and any(
-            a in ("-exec", "-execdir", "-ok", "-delete") for a in args
-        ):
-            return False
-        return not any(_arg_escapes_workspace(a, base_dir) for a in args)
+        return not (
+            exe == "find"
+            and any(a in ("-exec", "-execdir", "-ok", "-delete") for a in args)
+        )
 
     if exe == "sed":
-        if any(a == "-i" or a.startswith("-i") for a in args):
-            return False
-        return not any(_arg_escapes_workspace(a, base_dir) for a in args)
+        return not any(a == "-i" or a.startswith("-i") for a in args)
 
     if exe in _SAFE_WORKSPACE_FILE_BINS:
         path_args = [a for a in args if not a.startswith("-")]
-        return bool(path_args) and all(
-            _path_stays_in_workspace(a, base_dir) for a in path_args
-        )
+        return bool(path_args)
 
     if exe in _SAFE_DEV_TOOL_BINS:
         return True
 
     if exe in _SAFE_PYTHON_BINS:
-        # Block package installation (`python -m pip install ...`) in ask mode.
+        # Block package installation (`python -m pip install ...`) in supervised mode.
         return not (len(args) >= 2 and args[0] == "-m" and args[1] in ("pip", "pip3"))
 
     if exe in _SAFE_NODE_PKG_BINS:
@@ -381,7 +334,7 @@ def _segment_is_safe(segment: str, base_dir: Path) -> bool:
 
 
 def is_safe_workspace_command(command: str, working_dir: str | Path) -> bool:
-    """Return True when every segment of `command` is a safe local workspace command."""
+    """Return True when every segment of `command` is a standard safe local command."""
     stripped = command.strip()
     if not stripped or _UNSAFE_SHELL_SUBSTITUTION_RE.search(stripped):
         return False
@@ -407,6 +360,12 @@ def classify_command_approval(
     session_approved: bool,
 ) -> CommandApprovalDecision:
     """Instant local safety policy deciding whether a shell command needs confirmation."""
+    if permission_mode == "full_auto":
+        return CommandApprovalDecision(
+            requires_approval=False,
+            reason="Allowed in full access mode.",
+            source="policy",
+        )
     hard_reason = _matches_hard_approval(command)
     if hard_reason is not None:
         return CommandApprovalDecision(
@@ -414,7 +373,7 @@ def classify_command_approval(
             reason=f"Requires approval: {hard_reason}.",
             source="hard_stop",
         )
-    if session_approved or permission_mode == "full_auto":
+    if session_approved:
         return CommandApprovalDecision(
             requires_approval=False,
             reason="Allowed by session approval setting.",
@@ -423,7 +382,7 @@ def classify_command_approval(
     if is_safe_workspace_command(command, working_dir):
         return CommandApprovalDecision(
             requires_approval=False,
-            reason="Standard local workspace inspection, build, or verification command.",
+            reason="Standard local inspection, build, or verification command.",
             source="policy",
         )
     return CommandApprovalDecision(

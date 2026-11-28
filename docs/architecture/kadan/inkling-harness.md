@@ -7,7 +7,7 @@ See [Work threads and coding assistants](../../user-expectations/kadan/work.md) 
 Unlike external CLI wrappers, Kadan's built-in **Inkling (Local)** harness (`harness_id = "inkling"`) runs directly against Hikari's resident C++ Strata MoE engine (`hikari-worker-llm`) serving Inkling 2 Mini with zero `/v1/decisions` round-trips. It is organized into four focused modules under `services/kadan/kadan/work/`:
 
 - `inkling_adapter.py`: `InklingHarnessAdapter` and `InklingHarnessSession` — availability discovery against Hikari `/v1/models`, uncapped streaming agent loop with live thinking and interleaved reasoning replay, `finish_reason == "length"` recovery, parallel read-only tool dispatch, live steering, cancellation, lossless session hydration, and telemetry surfacing.
-- `inkling_tools.py`: Hand-crafted minimal 9-tool coding surface (~650-token canonical schema prefix), workspace containment, null-tolerant Pydantic argument validation, trailing-whitespace-tolerant unique edit fallback with nearby-line mismatch hints, recursive `**/` file search, `view_image` native multimodal tool output, and bounded head/tail capture.
+- `inkling_tools.py`: Hand-crafted minimal 9-tool coding surface (~650-token canonical schema prefix), relative-and-absolute path resolution, null-tolerant Pydantic argument validation, trailing-whitespace-tolerant unique edit fallback with nearby-line mismatch hints, recursive `**/` file search, `view_image` native multimodal tool output, and bounded head/tail capture.
 - `inkling_budget.py`: Actual-token-anchored budgeting (`TokenAnchor`) against `HIKARI_LLM_CONTEXT_LIMIT` and two-tier context management (Tier-1 zero-LLM pruning + Tier-2 structured working-memory compaction).
 - `inkling_policy.py`: Sub-millisecond local deterministic command-safety classification, loop/stuck detection, and real-time `StreamRepetitionWatchdog` guarding uncapped generation without touching GPU KV cache or triggering weight swaps.
 
@@ -44,14 +44,14 @@ Inkling 2 Mini sees nine low-ambiguity tools with minimal canonical schemas:
 
 | Tool | Purpose | Key guardrails |
 | --- | --- | --- |
-| `read_file` | Read 1-based line ranges (`start_line`, `end_line`) | Defaults to 300 lines, clamped to `MAX_READ_LINES` (600) and `MAX_TOOL_RESULT_CHARS` (24,000); rejects binary files and paths outside `working_dir` |
-| `find_files` | Recursive glob search under `working_dir` | Proper `**/` segment matching; skips `.git`, `node_modules`, `.venv`, build caches; capped at `MAX_FIND_RESULTS` (150) |
-| `search_text` | Text/regex search (`rg` with pure-Python fallback) | Scoped to `working_dir`, capped at `MAX_SEARCH_MATCHES` (80) |
+| `read_file` | Read 1-based line ranges (`start_line`, `end_line`) | Defaults to 300 lines, clamped to `MAX_READ_LINES` (600) and `MAX_TOOL_RESULT_CHARS` (24,000); rejects binary files; accepts relative or absolute paths |
+| `find_files` | Recursive glob search | Proper `**/` segment matching; skips `.git`, `node_modules`, `.venv`, build caches; capped at `MAX_FIND_RESULTS` (150) |
+| `search_text` | Text/regex search (`rg` with pure-Python fallback) | Accepts relative or absolute paths, capped at `MAX_SEARCH_MATCHES` (80) |
 | `edit_file` | Exact-match targeted replacement (`replace_all` optional) | Falls back to trailing-whitespace-tolerant unique match before failing; rejects ambiguous matches with line numbers; on miss returns top nearby line windows via `difflib` for one-step self-correction |
-| `write_file` | Create, overwrite, or append (`append=true`) to a file inside `working_dir` | Auto-creates parent directories; emits `file_change` (`created`/`modified`) |
-| `run_command` | Workspace-scoped shell command | Explicit timeout (default 120s, max 600s), own process group killed cleanly on timeout/cancel, 24,000-char head/tail output capping, local deterministic approval policy |
+| `write_file` | Create, overwrite, or append (`append=true`) to a file | Auto-creates parent directories; emits `file_change` (`created`/`modified`) |
+| `run_command` | Shell command (defaulting `cwd` to `working_dir`) | Explicit timeout (default 120s, max 600s), own process group killed cleanly on timeout/cancel, 24,000-char head/tail output capping, local deterministic approval policy |
 | `git_inspect` | Focused `status`, `diff` (optional `--cached`), or `log` | Bounded read-only Git inspection without arbitrary shell execution |
-| `view_image` | Inspect a workspace image file natively | Validates and normalizes local images into a PNG data URL returned inside a multimodal `role="tool"` message for Inkling's `mmproj` vision encoder |
+| `view_image` | Inspect a PNG or JPEG image file natively (relative or absolute, e.g. `/tmp/shot.png`) | Validates and normalizes local images into a PNG data URL returned inside a multimodal `role="tool"` message for Inkling's `mmproj` vision encoder |
 | `ask_user` | Pause thread with structured `pending_question` | Supports clickable options; relayed to originating chat conversation if agent-launched |
 
 - **Parallel read-only dispatch:** When the model emits multiple calls in one step and every valid call is in `READ_ONLY_TOOLS` (`read_file`, `find_files`, `search_text`, `git_inspect`, `view_image`), the session executes them concurrently via `asyncio.gather` while preserving deterministic emission and message order. Mutating or interactive calls execute sequentially.
@@ -70,10 +70,11 @@ Inkling 2 Mini sees nine low-ambiguity tools with minimal canonical schemas:
 `inkling_policy.py` replaces all prior `/v1/decisions` calls inside the coding harness:
 
 1. **Command safety / approval gating (`classify_command_approval`):**
-   - Hard-stop destructive patterns (`rm -rf`, `find -delete`, `git push --force`, `git reset --hard`, `git clean -fdx`, `sudo`/`su`, `mkfs`/`dd`/`systemctl`, remote shell pipes `curl|sh`, recursive `chmod`/`chown`) always emit `pending_approval` regardless of `permission_mode` or session approval.
-   - Shell substitutions (`$()`, backticks, embedded newlines) or commands escaping `working_dir` require approval unless `permission_mode == "full_auto"` or session-approved.
-   - Safe compound workspace commands (read-only inspection, local file ops within `working_dir`, local build/test/lint/typecheck runners, local git commands, and headless browser checks) are parsed with a quote-aware splitter (`&&`, `||`, `;`, `|`) and auto-allowed with zero latency.
-   - External/network/package-install or unrecognized commands prompt for approval in `ask` / `auto_edit` mode until approved once or for the session.
+   - In **Full access** mode (`permission_mode="full_auto"`, persisted in `WorkThread.model_options["permission_mode"]` and forwarded by `WorkRunner` to every harness), all commands run directly with zero approval prompts.
+   - In **Supervised** mode (`permission_mode="ask"`, default):
+     - Hard-stop destructive patterns (`rm -rf`, `find -delete`, `git push --force`, `git reset --hard`, `git clean -fdx`, `sudo`/`su`, `mkfs`/`dd`/`systemctl`, remote shell pipes `curl|sh`, recursive `chmod`/`chown`) always emit `pending_approval` regardless of session approval.
+     - Safe compound local commands (read-only inspection, standard file ops, local build/test/lint/typecheck runners, local git commands, and headless browser checks) are parsed with a quote-aware splitter (`&&`, `||`, `;`, `|`) and auto-allowed with zero latency.
+     - External/network/package-install, shell substitutions (`$()`, backticks, embedded newlines), heredocs, or unrecognized commands prompt for approval until approved once or for the session.
 2. **Loop / stuck detection (`evaluate_loop_state`):** Inspects recent `StepRecord` signatures; triggers a concise strategy-change nudge on 3 consecutive tool errors (and again at 5) or 3 repeated identical signatures in the last 6 steps, and pauses with `pending_question` (`ask_user`) if unrecovered repetition persists (6 consecutive tool errors, 5 repeated signatures, or 2+ nudges without progress).
 3. **Stream repetition watchdog (`StreamRepetitionWatchdog`):** Detects runaway degenerate output loops in real time during uncapped streaming.
 

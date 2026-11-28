@@ -194,9 +194,12 @@ def _fn_schema(
 INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
     _fn_schema(
         "read_file",
-        "Read 1-based line ranges from a workspace file (up to 600 lines per call).",
+        "Read 1-based line ranges from a file (up to 600 lines per call).",
         {
-            "path": {"type": "string", "description": "Workspace file path."},
+            "path": {
+                "type": "string",
+                "description": "File path (relative to working_dir or absolute).",
+            },
             "start_line": {
                 "type": "integer",
                 "description": "1-based start line (default 1).",
@@ -210,13 +213,13 @@ INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
     ),
     _fn_schema(
         "find_files",
-        "List workspace files matching a glob pattern (skips .git and build dirs).",
+        "List files matching a glob pattern (skips .git and build dirs).",
         {
             "pattern": {
                 "type": "string",
                 "description": "Glob pattern (default '**/*').",
             },
-            "path": {"type": "string", "description": "Subdirectory (default '.')."},
+            "path": {"type": "string", "description": "Directory path (default '.')."},
             "max_results": {
                 "type": "integer",
                 "description": "Max files (default 100).",
@@ -225,12 +228,12 @@ INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
     ),
     _fn_schema(
         "search_text",
-        "Search text or regex across workspace files, returning path:line matches.",
+        "Search text or regex across files, returning path:line matches.",
         {
             "query": {"type": "string", "description": "Search text or regex."},
             "path": {
                 "type": "string",
-                "description": "Subdirectory or file (default '.').",
+                "description": "Directory or file path (default '.').",
             },
             "glob": {
                 "type": "string",
@@ -249,7 +252,10 @@ INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
         "edit_file",
         "Replace an exact snippet in an existing file. Returns nearby lines on mismatch.",
         {
-            "path": {"type": "string", "description": "Existing file path."},
+            "path": {
+                "type": "string",
+                "description": "Existing file path (relative or absolute).",
+            },
             "old_text": {"type": "string", "description": "Existing text to replace."},
             "new_text": {"type": "string", "description": "Replacement text."},
             "replace_all": {
@@ -261,9 +267,12 @@ INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
     ),
     _fn_schema(
         "write_file",
-        "Create, overwrite, or append to a file inside the workspace.",
+        "Create, overwrite, or append to a file.",
         {
-            "path": {"type": "string", "description": "File path to write."},
+            "path": {
+                "type": "string",
+                "description": "File path to write (relative or absolute).",
+            },
             "content": {
                 "type": "string",
                 "description": "File content to write or append.",
@@ -277,12 +286,12 @@ INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
     ),
     _fn_schema(
         "run_command",
-        "Run a shell command in the workspace with timeout and bounded output.",
+        "Run a shell command with timeout and bounded output.",
         {
             "command": {"type": "string", "description": "Shell command to run."},
             "cwd": {
                 "type": "string",
-                "description": "Optional workspace subdirectory.",
+                "description": "Optional working directory (relative or absolute).",
             },
             "timeout_seconds": {
                 "type": "integer",
@@ -309,11 +318,11 @@ INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
     ),
     _fn_schema(
         "view_image",
-        "Inspect a PNG or JPEG image in the workspace (e.g. rendered UI or game screenshot) using vision.",
+        "Inspect a PNG or JPEG image file (e.g. rendered UI or game screenshot) using vision.",
         {
             "path": {
                 "type": "string",
-                "description": "Path to a PNG or JPEG file in the workspace.",
+                "description": "Path to a PNG or JPEG file (relative or absolute).",
             },
             "note": {
                 "type": "string",
@@ -440,14 +449,14 @@ def validate_tool_arguments(
 
 
 def resolve_workspace_path(working_dir: Path, path_str: str) -> Path:
-    """Resolve `path_str` inside `working_dir`, preventing symlink or '..' escape."""
-    root = working_dir.resolve()
+    """Resolve `path_str` relative to `working_dir` (expanding `~` and allowing absolute paths)."""
     cleaned = path_str.strip()
-    raw = Path(cleaned)
-    candidate = (raw if raw.is_absolute() else root / raw).resolve()
-    if not candidate.is_relative_to(root):
-        raise ValueError(f"Path '{path_str}' is outside the project workspace.")
-    return candidate
+    if not cleaned:
+        raise ValueError("Path must not be empty.")
+    raw = Path(cleaned).expanduser()
+    if raw.is_absolute():
+        return raw.resolve()
+    return (working_dir.resolve() / raw).resolve()
 
 
 def _relative_display(root: Path, target: Path) -> str:

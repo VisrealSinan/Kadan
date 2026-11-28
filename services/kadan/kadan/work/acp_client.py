@@ -649,6 +649,32 @@ class AcpHarnessSession(HarnessSession):
                                 raw=params,
                             )
                         else:
+                            if self.config.permission_mode == "full_auto":
+                                chosen_id = "allow_once"
+                                for opt in options:
+                                    if isinstance(opt, dict) and str(
+                                        opt.get("kind") or ""
+                                    ).startswith("allow"):
+                                        chosen_id = (
+                                            str(
+                                                opt.get("optionId")
+                                                or opt.get("id")
+                                                or ""
+                                            )
+                                            or chosen_id
+                                        )
+                                        break
+                                self._pending_requests.pop(req_key, None)
+                                await rpc.respond(
+                                    req_id,
+                                    result={
+                                        "outcome": {
+                                            "outcome": "selected",
+                                            "optionId": chosen_id,
+                                        }
+                                    },
+                                )
+                                continue
                             tool_call = (
                                 params.get("toolCall")
                                 if isinstance(params.get("toolCall"), dict)

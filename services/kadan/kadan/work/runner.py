@@ -20,7 +20,7 @@ import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4, uuid5
 
 from ..api.config import ServiceError
@@ -404,12 +404,17 @@ class WorkRunner:
             priority = (
                 "background" if thread.origin_agent_key is not None else "interactive"
             )
+            raw_perm = thread.model_options.get("permission_mode")
+            permission_mode: Literal["ask", "auto_edit", "full_auto"] = (
+                raw_perm if raw_perm in ("ask", "auto_edit", "full_auto") else "ask"
+            )
             config = SessionConfig(
                 thread_id=thread.id,
                 working_dir=working_dir,
                 model=thread.model,
                 model_options=dict(thread.model_options),
                 harness_session_id=thread.harness_session_id,
+                permission_mode=permission_mode,
                 priority=priority,
             )
             session = await adapter.open_session(config, self.services)
