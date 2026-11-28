@@ -104,6 +104,7 @@ export interface WorkHarnessModel {
   label: string;
   description: string;
   options: Record<string, string[]>;
+  default_options?: Record<string, string>;
 }
 
 export interface WorkHarnessAuth {
@@ -171,10 +172,41 @@ export function pendingRequestsFor(thread: WorkThread): WorkPendingRequest[] {
   return thread.pending_requests.filter((req) => req.status === "pending");
 }
 
-/** Merge adjacent reasoning items from the same run into one thinking block. */
+export interface WorkContextUsage {
+  used: number;
+  limit: number;
+  percent: number;
+}
+
+/** Latest context window usage reported in thread telemetry, if any. */
+export function extractContextUsage(items: WorkActivityItem[]): WorkContextUsage | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const telemetry = items[i]?.data?.telemetry;
+    if (!telemetry || typeof telemetry !== "object") continue;
+    const t = telemetry as Record<string, unknown>;
+    const limit = Number(t.context_limit);
+    const used = Number(t.stored_tokens ?? t.prompt_tokens);
+    if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(used) || used < 0) continue;
+    const percent = Math.min(100, Math.max(0, Math.round((used / limit) * 100)));
+    return { used, limit, percent };
+  }
+  return null;
+}
+
+export function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return String(Math.round(tokens));
+}
+
+/** Hide internal telemetry status rows and merge adjacent reasoning items from the same run. */
 export function coalesceWorkActivity(items: WorkActivityItem[]): WorkActivityItem[] {
   const result: WorkActivityItem[] = [];
   for (const item of items) {
+    if (item.kind === "status" && (Boolean(item.data?.telemetry) || !item.text.trim())) {
+      continue;
+    }
     const prev = result[result.length - 1];
     if (
       item.kind === "reasoning" &&

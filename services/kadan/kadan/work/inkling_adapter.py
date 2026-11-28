@@ -1,18 +1,24 @@
-"""First-party local coding harness adapter optimized for Inkling 2 Mini (#530).
+"""Native local coding harness hyper-optimized for Inkling 2 Mini.
 
-Connects directly to Hikari's native C++ Strata MoE engine (`hikari-worker-llm`) via
-`POST /v1/chat/completions` and `POST /v1/decisions` with:
-- Explicit base Inkling 2 Mini weight selection (`weight_variant="base"` via #528).
-- Priority-aware scheduling (`background` for autonomous/agent-launched threads,
-  `interactive` when user-driven).
-- Strictly byte-identical static system prompt + tool schema prefix across every step
-  and thread so `hikari-worker-llm`'s GPU boundary snapshots (`checkpoint_hit` /
-  `static_prefix_hit`) stay warm.
-- Explicit token budgeting against `HIKARI_LLM_CONTEXT_LIMIT` and structured
-  working-memory compaction without silent truncation.
-- Single-pass Decisions guardrails for command approval, loop recovery, and
-  verification gating.
-- Native multimodal image support via Inkling 2 Mini's built-in `mmproj` encoder.
+Connects directly to Hikari's resident C++ Strata MoE engine (`hikari-worker-llm`) via
+`POST /v1/chat/completions` with zero `/v1/decisions` overhead:
+- Uncapped generation: omits `max_tokens` and `reasoning_tokens` so Hikari grants the
+  exact remaining context window (`capacity - prompt_tokens`) and Inkling's native
+  `reasoning_effort` (`high` / `0.9` by default, matching Thinking Machines Lab)
+  regulates thinking depth without mid-thought cutoffs or truncated tool calls.
+- On-distribution sampling: `temperature=1.0, top_p=1.0, top_k=0, min_p=0.0` (no
+  penalties), guarded by a real-time `StreamRepetitionWatchdog` instead of blunt caps.
+- Live thinking + interleaved reasoning: streams `delta.reasoning_content` directly to
+  Work UI (`reasoning_delta`) and preserves `reasoning_content` across tool steps for
+  continuous working memory and exact `will_live_hit` GPU KV cache reuse.
+- True `finish_reason == "length"` handling: never misreports a truncated step as
+  `completed`; prunes/compacts and nudges continuation or raises a clear `HarnessError`.
+- Byte-identical static system prompt + compact hand-crafted tool schemas (~650 tokens)
+  with one-time Turn-1 workspace orientation in the first user message so
+  `static_prefix_hit` stays warm while eliminating wasted `pwd`/`ls` discovery turns.
+- Parallel execution for independent read-only tool batches and native `view_image`
+  multimodal tool results via Inkling 2 Mini's built-in `mmproj` vision encoder.
+- Zero-KV-thrash deterministic local command-safety and loop policies.
 """
 
 from __future__ import annotations
@@ -21,10 +27,14 @@ import asyncio
 import hashlib
 import json
 import logging
+import platform
+import shutil
+import subprocess
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -54,24 +64,30 @@ from .inkling_budget import (
     DEFAULT_CONTEXT_LIMIT,
     DEFAULT_OUTPUT_RESERVE_TOKENS,
     BudgetSnapshot,
+    TokenAnchor,
     WorkingMemoryTracker,
     clamp_context_limit,
     compute_budget_snapshot,
     estimate_text_tokens,
     partition_messages_for_compaction,
+    prune_history_for_headroom,
     rebuild_compacted_messages,
 )
-from .inkling_decisions import (
+from .inkling_policy import (
     StepRecord,
+    StreamRepetitionWatchdog,
     classify_command_approval,
-    evaluate_completion_verification,
-    evaluate_loop_stuck,
+    evaluate_loop_state,
 )
 from .inkling_tools import (
+    IGNORED_DIRS,
+    INKLING_TOOL_NAMES,
     INKLING_TOOL_SCHEMAS,
+    READ_ONLY_TOOLS,
     AskUserArgs,
     InklingToolset,
     RunCommandArgs,
+    ToolExecutionResult,
     canonical_tool_schemas_json,
     validate_tool_arguments,
 )
@@ -91,26 +107,53 @@ INKLING_ABLITERATED_MODELS: tuple[str, ...] = (
     "inkling-2-mini-abliterated-q8-0",
 )
 INKLING_DEFAULT_MODEL_ID = "inkling-2-mini-iq4-nl"
-MAX_STEPS_PER_TURN = 32
+
+# Thinking Machines Lab's official Inkling 2 Mini effort & sampling defaults.
+INKLING_EFFORT_LEVELS: list[str] = ["minimal", "low", "medium", "high", "xhigh"]
+INKLING_VALID_EFFORTS = frozenset(
+    {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+)
+INKLING_DEFAULT_EFFORT = "high"
+INKLING_TEMPERATURE = 1.0
+INKLING_TOP_P = 1.0
+INKLING_TOP_K = 0
+INKLING_MIN_P = 0.0
+
 MAX_CONSECUTIVE_VALIDATION_ERRORS = 4
-DEFAULT_MAX_OUTPUT_TOKENS = 4096
-DEFAULT_REASONING_TOKENS = 2048
+MAX_CONSECUTIVE_LENGTH_RECOVERIES = 2
+MAX_CONSECUTIVE_REPETITION_RECOVERIES = 2
 
 # Strictly static, byte-immutable system prompt shared across every step and thread.
-# Never interpolate timestamps, working directories, git state, or dynamic file trees here.
+# Never interpolate timestamps, working directories, git state, or dynamic file trees here;
+# workspace orientation is prepended once to the first user message instead.
 STATIC_SYSTEM_PROMPT = (
-    "You are Inkling, Kadan's local coding assistant working directly inside a project repository.\n"
-    "Rules:\n"
-    "1. Inspect before editing: use find_files, search_text, read_file, and git_inspect to understand the code.\n"
-    "2. Prefer targeted edit_file replacements over rewriting entire files; use write_file only for new files or full rewrites.\n"
-    "3. Keep commands focused and bounded. Never run destructive or external commands without need.\n"
-    "4. Verify code changes with relevant targeted unit tests or lint checks using run_command before concluding.\n"
-    "5. If requirements are ambiguous or you are blocked on a user decision, call ask_user with clear plain-language options.\n"
-    "6. Never fabricate file contents, tool outputs, or test results. Report concisely what changed and what was verified."
+    "You are Inkling, a local coding assistant working directly inside the user's project directory.\n"
+    "Guidelines:\n"
+    "- Work autonomously until the request is genuinely complete. Never stop after merely announcing a plan.\n"
+    "- The first user message includes a workspace snapshot (path, top-level files, git state, available tools); do not waste turns re-running pwd or ls to rediscover it.\n"
+    "- Batch independent read-only tool calls (read_file, find_files, search_text, git_inspect, view_image) in parallel when useful.\n"
+    "- Use write_file for new files or full rewrites (with append=true if building a very large file in parts), and targeted edit_file for surgical changes to existing files.\n"
+    "- Verify changes meaningfully when appropriate (tests, syntax/lint checks, or rendering a UI/game screenshot and inspecting it with view_image).\n"
+    "- Call ask_user only when blocked on an actual product decision or missing requirement.\n"
+    "- Never fabricate file contents, command outputs, or test results. Report concisely what you created or changed and what you verified."
 )
 
 _STATIC_TOOLS_JSON = canonical_tool_schemas_json()
 _STATIC_TOOLS_TOKENS = estimate_text_tokens(_STATIC_TOOLS_JSON)
+
+_DETECTED_TOOLS_PROBE: tuple[str, ...] = (
+    "git",
+    "node",
+    "npm",
+    "python3",
+    "pytest",
+    "ruff",
+    "rg",
+    "cargo",
+    "go",
+    "chromium",
+    "google-chrome",
+)
 
 
 def compute_static_prefix_digest(
@@ -126,6 +169,69 @@ def compute_static_prefix_digest(
 
 
 STATIC_PREFIX_DIGEST = compute_static_prefix_digest()
+
+
+def build_workspace_context(working_dir: str | Path) -> str:
+    """Build a compact Turn-1 workspace snapshot placed in the first user message.
+
+    Keeping this in `messages[1]` preserves `STATIC_PREFIX_DIGEST` across every thread
+    while eliminating redundant Turn-1 `pwd`/`ls`/`which` orientation commands.
+    """
+    root = Path(working_dir).resolve()
+    entries: list[str] = []
+    truncated = False
+    try:
+        for child in sorted(root.iterdir(), key=lambda p: (not p.is_dir(), p.name)):
+            if child.name in IGNORED_DIRS:
+                continue
+            label = f"{child.name}/" if child.is_dir() else child.name
+            entries.append(label)
+            if len(entries) >= 40:
+                truncated = True
+                break
+    except OSError:
+        entries = []
+
+    if not entries:
+        listing = "(empty directory)"
+    else:
+        listing = ", ".join(entries) + (" ..." if truncated else "")
+
+    git_summary = "not a git repository"
+    if (root / ".git").exists():
+        try:
+            proc = subprocess.run(
+                ["git", "status", "--short", "--branch"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0:
+                lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+                branch = lines[0].removeprefix("## ").strip() if lines else "detached"
+                dirty = max(0, len(lines) - 1)
+                git_summary = (
+                    f"{branch} ({dirty} changed)" if dirty else f"{branch} (clean)"
+                )
+        except (OSError, subprocess.SubprocessError):
+            git_summary = "git repository"
+
+    available_tools = [name for name in _DETECTED_TOOLS_PROBE if shutil.which(name)]
+    tools_line = (
+        ", ".join(available_tools) if available_tools else "standard POSIX shell"
+    )
+
+    return (
+        "<workspace_context>\n"
+        f"working_dir: {root}\n"
+        f"os: {platform.system().lower()}\n"
+        f"top_level: {listing}\n"
+        f"git: {git_summary}\n"
+        f"available_cli: {tools_line}\n"
+        "</workspace_context>"
+    )
 
 
 def _companion_base_model_id(selected_model_id: str | None) -> str:
@@ -200,10 +306,8 @@ def _friendly_hikari_error(status_code: int, detail: str) -> str:
     lower = detail.lower()
     if (
         "not downloaded" in lower
-        or "missing" in lower
-        and "checkpoint" in lower
-        or "weight_variant" in lower
-        and "download" in lower
+        or ("missing" in lower and "checkpoint" in lower)
+        or ("weight_variant" in lower and "download" in lower)
     ):
         return (
             "The standard Inkling 2 Mini model is not downloaded yet. "
@@ -239,16 +343,83 @@ def _friendly_hikari_error(status_code: int, detail: str) -> str:
 
 
 def _build_user_message(
-    prompt: str, images: Sequence[str] | None = None
+    prompt: str,
+    images: Sequence[str] | None = None,
+    *,
+    workspace_context: str | None = None,
 ) -> dict[str, Any]:
+    text = f"{workspace_context}\n\n{prompt}" if workspace_context else prompt
     if not images:
-        return {"role": "user", "content": prompt}
+        return {"role": "user", "content": text}
     parts: list[dict[str, Any]] = []
-    if prompt:
-        parts.append({"type": "text", "text": prompt})
+    if text:
+        parts.append({"type": "text", "text": text})
     for data_url in images:
         parts.append({"type": "image_url", "image_url": {"url": data_url}})
     return {"role": "user", "content": parts}
+
+
+def _build_tool_message(
+    call_id: str,
+    tool_name: str,
+    result: ToolExecutionResult,
+) -> dict[str, Any]:
+    if result.image_data_url:
+        return {
+            "role": "tool",
+            "tool_call_id": call_id,
+            "name": tool_name,
+            "content": [
+                {"type": "text", "text": result.output},
+                {"type": "image_url", "image_url": {"url": result.image_data_url}},
+            ],
+        }
+    return {
+        "role": "tool",
+        "tool_call_id": call_id,
+        "name": tool_name,
+        "content": result.output,
+    }
+
+
+def _compat_effort(effort: str) -> str:
+    """Map extended Inkling effort levels to legacy Hikari API (`low`/`medium`/`high`)."""
+    if effort in ("none", "minimal"):
+        return "low"
+    if effort in ("xhigh", "max"):
+        return "high"
+    return effort
+
+
+def _wire_messages(
+    messages: Sequence[dict[str, Any]], *, allow_tool_images: bool
+) -> list[dict[str, Any]]:
+    if allow_tool_images:
+        return list(messages)
+    cleaned: list[dict[str, Any]] = []
+    for msg in messages:
+        if msg.get("role") == "tool" and isinstance(msg.get("content"), list):
+            text_parts = [
+                str(part.get("text", ""))
+                for part in msg["content"]
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            note = (
+                " ".join(p for p in text_parts if p).strip()
+                or "Image read by view_image."
+            )
+            cleaned.append(
+                {
+                    **msg,
+                    "content": (
+                        f"{note}\n(Note: Kadan Server needs an update to pass tool images "
+                        "directly into vision; inspect via text/command checks instead.)"
+                    ),
+                }
+            )
+        else:
+            cleaned.append(msg)
+    return cleaned
 
 
 @dataclass
@@ -260,9 +431,14 @@ class InklingSessionState:
     )
     static_prefix_digest: str = STATIC_PREFIX_DIGEST
     working_memory: WorkingMemoryTracker = field(default_factory=WorkingMemoryTracker)
+    token_anchor: TokenAnchor = field(default_factory=TokenAnchor)
     approved_for_session: bool = False
     recent_steps: list[StepRecord] = field(default_factory=list)
     hydrated: bool = False
+    workspace_context_injected: bool = False
+    server_supports_include_reasoning: bool = True
+    server_supports_extended_effort: bool = True
+    server_supports_tool_images: bool = True
 
 
 class InklingHarnessSession(HarnessSession):
@@ -278,7 +454,7 @@ class InklingHarnessSession(HarnessSession):
         state: InklingSessionState | None = None,
         context_limit: int | None = None,
         toolset: InklingToolset | None = None,
-        max_steps: int = MAX_STEPS_PER_TURN,
+        max_steps: int | None = None,
     ):
         self.config = config
         self.services = services
@@ -351,7 +527,7 @@ class InklingHarnessSession(HarnessSession):
         return DEFAULT_CONTEXT_LIMIT
 
     async def _hydrate_from_activity_if_needed(self) -> None:
-        """Restore prior turns from Tsuchi activity after a Kadan Runner restart."""
+        """Restore prior turns (including native tool history) from Tsuchi after a restart."""
         if self._state.hydrated or len(self._state.messages) > 1:
             self._state.hydrated = True
             return
@@ -360,31 +536,111 @@ class InklingHarnessSession(HarnessSession):
             return
         try:
             items = await self.services.work.list_activity(
-                self.config.thread_id, limit=200
+                self.config.thread_id, limit=300
             )
         except (ServiceError, ValidationError, httpx.HTTPError):
             return
-        # Reconstruct prior user/assistant exchanges (excluding the current run's user message
-        # which WorkRunner appends right before calling start_turn).
+
+        native_tools = set(INKLING_TOOL_NAMES)
         reconstructed: list[dict[str, Any]] = []
-        for item in items:
+        pending_assistant_text: list[str] = []
+        pending_tool_calls: list[dict[str, Any]] = []
+        pending_call_ids: set[str] = set()
+        foreign_notes: list[str] = []
+
+        def flush_assistant_if_needed() -> None:
+            nonlocal pending_assistant_text, pending_tool_calls
+            text = "".join(pending_assistant_text).strip()
+            if foreign_notes:
+                note_block = "\n".join(foreign_notes)
+                text = f"{text}\n{note_block}".strip() if text else note_block
+                foreign_notes.clear()
+            if not text and not pending_tool_calls:
+                return
+            msg: dict[str, Any] = {"role": "assistant", "content": text}
+            if pending_tool_calls:
+                msg["tool_calls"] = list(pending_tool_calls)
+            reconstructed.append(msg)
+            pending_assistant_text = []
+            pending_tool_calls = []
+
+        # Drop trailing user_message logged by WorkRunner for the incoming run.
+        trimmed_items = list(items)
+        while trimmed_items and trimmed_items[-1].kind == "user_message":
+            trimmed_items.pop()
+            break
+
+        for item in trimmed_items:
             if item.kind == "user_message" and item.text.strip():
-                reconstructed.append({"role": "user", "content": item.text})
-            elif item.kind == "assistant_message" and item.text.strip():
-                if reconstructed and reconstructed[-1]["role"] == "assistant":
-                    reconstructed[-1]["content"] += item.text
+                flush_assistant_if_needed()
+                pending_call_ids.clear()
+                if reconstructed and reconstructed[-1]["role"] == "user":
+                    # Avoid adjacent user messages (e.g. after switching from a cancelled harness).
+                    reconstructed[-1]["content"] = (
+                        str(reconstructed[-1]["content"]) + "\n\n" + item.text
+                    )
                 else:
-                    reconstructed.append({"role": "assistant", "content": item.text})
+                    reconstructed.append({"role": "user", "content": item.text})
+            elif item.kind == "assistant_message" and item.text.strip():
+                if pending_tool_calls:
+                    flush_assistant_if_needed()
+                pending_assistant_text.append(item.text)
+            elif item.kind == "tool_call":
+                tool_name = str(item.data.get("tool_name") or "")
+                call_id = str(item.data.get("call_id") or "")
+                args = item.data.get("arguments")
+                if tool_name in native_tools and call_id and isinstance(args, dict):
+                    pending_tool_calls.append(
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": tool_name, "arguments": args},
+                        }
+                    )
+                    pending_call_ids.add(call_id)
+                elif tool_name:
+                    foreign_notes.append(
+                        f"[Earlier assistant ran `{tool_name}`: {json.dumps(args, ensure_ascii=False)[:200] if args else item.text[:200]}]"
+                    )
+            elif item.kind == "tool_result":
+                call_id = str(item.data.get("call_id") or "")
+                tool_name = str(item.data.get("tool_name") or "")
+                if call_id and call_id in pending_call_ids:
+                    flush_assistant_if_needed()
+                    reconstructed.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "name": tool_name or "tool",
+                            "content": item.text[:4000] or "(no output)",
+                        }
+                    )
+                    pending_call_ids.discard(call_id)
+                elif item.text.strip():
+                    foreign_notes.append(f"[Earlier result: {item.text[:300]}]")
             elif item.kind == "file_change" and item.data.get("file_path"):
                 self._state.working_memory.record_file_change(
                     str(item.data["file_path"]),
                     str(item.data.get("change_type", "modified")),
                 )
-        # Drop the trailing user_message if WorkRunner already logged the incoming turn.
-        if reconstructed and reconstructed[-1]["role"] == "user":
-            reconstructed.pop()
+
+        flush_assistant_if_needed()
+        # Drop any trailing assistant message with unanswered tool_calls to keep wire history valid.
+        if (
+            reconstructed
+            and reconstructed[-1].get("role") == "assistant"
+            and reconstructed[-1].get("tool_calls")
+        ):
+            reconstructed[-1] = {
+                "role": "assistant",
+                "content": str(
+                    reconstructed[-1].get("content") or "(interrupted step)"
+                ),
+            }
+
         if reconstructed:
             self._state.messages.extend(reconstructed)
+            self._state.token_anchor.reset()
             first_user = next(
                 (m["content"] for m in reconstructed if m["role"] == "user"), ""
             )
@@ -405,13 +661,13 @@ class InklingHarnessSession(HarnessSession):
                 "Internal error: Inkling static prefix invariant was violated."
             )
 
-    def _reasoning_effort(self) -> Literal["low", "medium", "high"] | None:
+    def _reasoning_effort(self) -> str:
         raw = self.config.model_options.get(
             "reasoning_effort"
         ) or self.config.model_options.get("effort")
-        if raw in ("low", "medium", "high"):
-            return raw
-        return None
+        if isinstance(raw, str) and raw.strip() in INKLING_VALID_EFFORTS:
+            return raw.strip()
+        return INKLING_DEFAULT_EFFORT
 
     async def _compact_history(self, context_limit: int) -> tuple[bool, dict[str, Any]]:
         """Explicitly compact older turns into structured working memory."""
@@ -419,13 +675,13 @@ class InklingHarnessSession(HarnessSession):
             self._state.messages,
             context_limit=context_limit,
             tools_tokens=_STATIC_TOOLS_TOKENS,
+            anchor=self._state.token_anchor,
         ).prompt_tokens
 
         system_msg, to_compact, recent_tail = partition_messages_for_compaction(
             self._state.messages
         )
         if not to_compact:
-            # Try compacting down to the last atomic group if even tail=2 doesn't free anything.
             system_msg, to_compact, recent_tail = partition_messages_for_compaction(
                 self._state.messages, keep_tail_groups=1
             )
@@ -462,6 +718,7 @@ class InklingHarnessSession(HarnessSession):
         self._state.working_memory.last_summary = summary
         self._state.working_memory.compaction_count += 1
         self._state.messages = rebuilt
+        self._state.token_anchor.reset()
         self._assert_prefix_invariant()
 
         return True, {
@@ -484,9 +741,11 @@ class InklingHarnessSession(HarnessSession):
             "weight_variant": weight_variant,
             "reuse_prefix": False,
             "priority": self.config.priority,
-            "max_tokens": 1800,
-            "reasoning_tokens": 256,
             "reasoning_effort": "low",
+            "temperature": INKLING_TEMPERATURE,
+            "top_p": INKLING_TOP_P,
+            "top_k": INKLING_TOP_K,
+            "min_p": INKLING_MIN_P,
         }
         response = await self.services.client.post(
             self.services.settings.hikari_url.rstrip("/") + "/v1/chat/completions",
@@ -508,158 +767,232 @@ class InklingHarnessSession(HarnessSession):
         *,
         budget: BudgetSnapshot,
     ) -> AsyncIterator[NormalizedEvent | dict[str, Any]]:
-        """Stream one Inkling 2 Mini step from Hikari `/v1/chat/completions`.
+        """Stream one uncapped Inkling 2 Mini step from Hikari `/v1/chat/completions`.
 
-        Yields `NormalizedEvent(kind="text_delta")` as text arrives, and finishes by
-        yielding one internal dict `{"_step_result": ...}` with text, tool_calls, and
-        cache/timing telemetry.
+        Yields `NormalizedEvent(kind="reasoning_delta")` and `NormalizedEvent(kind="text_delta")`
+        live as tokens arrive, and finishes by yielding `{"_step_result": ...}` with text,
+        reasoning_content, tool_calls, finish_reason, repetition flag, and full telemetry.
         """
         weight_variant = self._weight_variant
-        max_tokens = min(
-            DEFAULT_MAX_OUTPUT_TOKENS,
-            max(256, budget.context_limit - budget.prompt_tokens),
-        )
-        reasoning_tokens = min(DEFAULT_REASONING_TOKENS, max(128, max_tokens // 2))
-        payload: dict[str, Any] = {
-            "messages": self._state.messages,
-            "tools": list(INKLING_TOOL_SCHEMAS),
-            "stream": True,
-            "weight_variant": weight_variant,
-            "conversation_id": self._session_id,
-            "reuse_prefix": True,
-            "priority": self.config.priority,
-            "max_tokens": max_tokens,
-            "reasoning_tokens": reasoning_tokens,
-        }
-        effort = self._reasoning_effort()
-        if effort is not None:
-            payload["reasoning_effort"] = effort
+        raw_effort = self._reasoning_effort()
 
+        def _build_payload() -> dict[str, Any]:
+            eff = (
+                raw_effort
+                if self._state.server_supports_extended_effort
+                else _compat_effort(raw_effort)
+            )
+            # Omit `max_tokens` and `reasoning_tokens` so Hikari grants the exact remaining
+            # context (`capacity - prompt_tokens`) and Inkling self-regulates via effort.
+            body: dict[str, Any] = {
+                "messages": _wire_messages(
+                    self._state.messages,
+                    allow_tool_images=self._state.server_supports_tool_images,
+                ),
+                "tools": list(INKLING_TOOL_SCHEMAS),
+                "stream": True,
+                "weight_variant": weight_variant,
+                "conversation_id": self._session_id,
+                "reuse_prefix": True,
+                "priority": self.config.priority,
+                "reasoning_effort": eff,
+                "temperature": INKLING_TEMPERATURE,
+                "top_p": INKLING_TOP_P,
+                "top_k": INKLING_TOP_K,
+                "min_p": INKLING_MIN_P,
+            }
+            if self._state.server_supports_include_reasoning:
+                body["include_reasoning"] = True
+            return body
+
+        effort = (
+            raw_effort
+            if self._state.server_supports_extended_effort
+            else _compat_effort(raw_effort)
+        )
         started = time.monotonic()
         first_token_ms: float | None = None
         content_parts: list[str] = []
+        reasoning_parts: list[str] = []
         raw_calls: list[dict[str, Any]] = []
         parsed_calls: list[dict[str, Any]] = []
         finish_reason: str | None = None
         cache_info: dict[str, Any] | None = None
         timing_info: dict[str, Any] = {}
         done = False
+        repetition_reason: str | None = None
+        reasoning_watchdog = StreamRepetitionWatchdog()
+        text_watchdog = StreamRepetitionWatchdog()
 
         try:
-            async with self.services.client.stream(
-                "POST",
-                self.services.settings.hikari_url.rstrip("/") + "/v1/chat/completions",
-                json=payload,
-                timeout=INFERENCE_TIMEOUT,
-            ) as response:
-                if not response.is_success:
-                    body_text = (await response.aread()).decode(
-                        "utf-8", errors="replace"
-                    )
-                    detail = body_text
-                    with suppress(ValueError):
-                        parsed_err = json.loads(body_text)
-                        if isinstance(parsed_err, dict) and isinstance(
-                            parsed_err.get("detail"), str
-                        ):
-                            detail = parsed_err["detail"]
-                    raise HarnessError(
-                        _friendly_hikari_error(response.status_code, detail)
-                    )
-
-                content_type = response.headers.get("content-type", "")
-                if not content_type.startswith("text/event-stream"):
-                    raise HarnessError(
-                        "Kadan's local AI service did not return a valid chat stream."
-                    )
-
-                async for data in stream_data(response.aiter_lines()):
-                    if self._interrupted.is_set():
-                        break
-                    if data == "[DONE]":
-                        done = True
-                        break
-                    try:
-                        chunk = json.loads(data, object_pairs_hook=unique_fields)
-                    except ValueError as exc:
+            for _attempt in range(3):
+                payload = _build_payload()
+                effort = str(payload["reasoning_effort"])
+                retry_compat = False
+                async with self.services.client.stream(
+                    "POST",
+                    self.services.settings.hikari_url.rstrip("/")
+                    + "/v1/chat/completions",
+                    json=payload,
+                    timeout=INFERENCE_TIMEOUT,
+                ) as response:
+                    if not response.is_success:
+                        body_text = (await response.aread()).decode(
+                            "utf-8", errors="replace"
+                        )
+                        if response.status_code == 422:
+                            lower_body = body_text.lower()
+                            if (
+                                self._state.server_supports_include_reasoning
+                                and "include_reasoning" in lower_body
+                            ):
+                                self._state.server_supports_include_reasoning = False
+                                retry_compat = True
+                            if (
+                                self._state.server_supports_extended_effort
+                                and "reasoning_effort" in lower_body
+                            ):
+                                self._state.server_supports_extended_effort = False
+                                retry_compat = True
+                            if (
+                                self._state.server_supports_tool_images
+                                and "only supported on user messages" in lower_body
+                            ):
+                                self._state.server_supports_tool_images = False
+                                retry_compat = True
+                            if retry_compat:
+                                continue
+                        detail = body_text
+                        with suppress(ValueError):
+                            parsed_err = json.loads(body_text)
+                            if isinstance(parsed_err, dict) and isinstance(
+                                parsed_err.get("detail"), str
+                            ):
+                                detail = parsed_err["detail"]
                         raise HarnessError(
-                            "Inkling returned malformed stream data."
-                        ) from exc
-                    if not isinstance(chunk, dict):
-                        raise HarnessError("Inkling returned an invalid stream frame.")
-                    if "error" in chunk:
-                        err_obj = chunk["error"]
-                        msg = (
-                            err_obj.get("message", str(err_obj))
-                            if isinstance(err_obj, dict)
-                            else str(err_obj)
+                            _friendly_hikari_error(response.status_code, detail)
                         )
-                        code = (
-                            int(err_obj.get("code", 502))
-                            if isinstance(err_obj, dict)
-                            and isinstance(err_obj.get("code"), int)
-                            else 502
-                        )
-                        raise HarnessError(_friendly_hikari_error(code, msg))
 
-                    if isinstance(chunk.get("cache"), dict):
-                        cache_info = dict(chunk["cache"])
-                    if isinstance(chunk.get("timing"), dict):
-                        timing_info.update(chunk["timing"])
-
-                    choices = chunk.get("choices")
-                    if not isinstance(choices, list) or len(choices) != 1:
+                    content_type = response.headers.get("content-type", "")
+                    if not content_type.startswith("text/event-stream"):
                         raise HarnessError(
-                            "Inkling returned an unexpected stream choice."
+                            "Kadan's local AI service did not return a valid chat stream."
                         )
-                    choice = choices[0]
-                    delta = choice.get("delta") or {}
-                    text = delta.get("content", "")
-                    reason = choice.get("finish_reason")
-                    if text:
-                        if first_token_ms is None:
-                            first_token_ms = (time.monotonic() - started) * 1000.0
-                        content_parts.append(text)
-                        if not raw_calls:
-                            yield NormalizedEvent(kind="text_delta", text=text)
-                    if delta.get("tool_calls"):
-                        if first_token_ms is None:
-                            first_token_ms = (time.monotonic() - started) * 1000.0
-                        for item in delta["tool_calls"]:
-                            raw_calls.append(item)
-                            try:
-                                parsed_calls.append(parse_call(item, len(parsed_calls)))
-                            except ServiceError:
-                                # Preserve malformed tool call so guided validation recovery handles it.
-                                fn = (
-                                    item.get("function")
-                                    if isinstance(item, dict)
-                                    else {}
-                                )
-                                parsed_calls.append(
-                                    {
-                                        "id": str(
-                                            item.get("id")
-                                            or f"call_{len(parsed_calls)}"
-                                        ),
-                                        "name": str(fn.get("name", ""))
-                                        if isinstance(fn, dict)
-                                        else "",
-                                        "args": fn.get("arguments", "")
-                                        if isinstance(fn, dict)
-                                        else "",
-                                        "_parse_error": True,
-                                    }
-                                )
-                    if reason is not None:
-                        finish_reason = str(reason)
+
+                    async for data in stream_data(response.aiter_lines()):
+                        if self._interrupted.is_set():
+                            break
+                        if data == "[DONE]":
+                            done = True
+                            break
+                        try:
+                            chunk = json.loads(data, object_pairs_hook=unique_fields)
+                        except ValueError as exc:
+                            raise HarnessError(
+                                "Inkling returned malformed stream data."
+                            ) from exc
+                        if not isinstance(chunk, dict):
+                            raise HarnessError(
+                                "Inkling returned an invalid stream frame."
+                            )
+                        if "error" in chunk:
+                            err_obj = chunk["error"]
+                            msg = (
+                                err_obj.get("message", str(err_obj))
+                                if isinstance(err_obj, dict)
+                                else str(err_obj)
+                            )
+                            code = (
+                                int(err_obj.get("code", 502))
+                                if isinstance(err_obj, dict)
+                                and isinstance(err_obj.get("code"), int)
+                                else 502
+                            )
+                            raise HarnessError(_friendly_hikari_error(code, msg))
+
+                        if isinstance(chunk.get("cache"), dict):
+                            cache_info = dict(chunk["cache"])
+                        if isinstance(chunk.get("timing"), dict):
+                            timing_info.update(chunk["timing"])
+
+                        choices = chunk.get("choices")
+                        if not isinstance(choices, list) or len(choices) != 1:
+                            raise HarnessError(
+                                "Inkling returned an unexpected stream choice."
+                            )
+                        choice = choices[0]
+                        delta = choice.get("delta") or {}
+
+                        reasoning_piece = delta.get("reasoning_content", "")
+                        if reasoning_piece:
+                            if first_token_ms is None:
+                                first_token_ms = (time.monotonic() - started) * 1000.0
+                            reasoning_parts.append(reasoning_piece)
+                            yield NormalizedEvent(
+                                kind="reasoning_delta", text=reasoning_piece
+                            )
+                            loop_hit = reasoning_watchdog.feed(reasoning_piece)
+                            if loop_hit is not None:
+                                repetition_reason = loop_hit
+                                break
+
+                        text = delta.get("content", "")
+                        reason = choice.get("finish_reason")
+                        if text:
+                            if first_token_ms is None:
+                                first_token_ms = (time.monotonic() - started) * 1000.0
+                            content_parts.append(text)
+                            if not raw_calls:
+                                yield NormalizedEvent(kind="text_delta", text=text)
+                            loop_hit = text_watchdog.feed(text)
+                            if loop_hit is not None:
+                                repetition_reason = loop_hit
+                                break
+
+                        if delta.get("tool_calls"):
+                            if first_token_ms is None:
+                                first_token_ms = (time.monotonic() - started) * 1000.0
+                            for item in delta["tool_calls"]:
+                                raw_calls.append(item)
+                                try:
+                                    parsed_calls.append(
+                                        parse_call(item, len(parsed_calls))
+                                    )
+                                except ServiceError:
+                                    fn = (
+                                        item.get("function")
+                                        if isinstance(item, dict)
+                                        else {}
+                                    )
+                                    parsed_calls.append(
+                                        {
+                                            "id": str(
+                                                item.get("id")
+                                                or f"call_{len(parsed_calls)}"
+                                            ),
+                                            "name": str(fn.get("name", ""))
+                                            if isinstance(fn, dict)
+                                            else "",
+                                            "args": fn.get("arguments", "")
+                                            if isinstance(fn, dict)
+                                            else "",
+                                            "_parse_error": True,
+                                        }
+                                    )
+                        if reason is not None:
+                            finish_reason = str(reason)
+                    break
         except httpx.RequestError as exc:
             raise HarnessError(
                 "Lost connection to Kadan's local AI service. Check that Kadan Server is running.",
                 retryable=True,
             ) from exc
 
-        if not self._interrupted.is_set() and (not done or finish_reason is None):
+        if (
+            not self._interrupted.is_set()
+            and repetition_reason is None
+            and (not done or finish_reason is None)
+        ):
             raise HarnessError(
                 "Inkling stopped before finishing its response. You can retry the message.",
                 retryable=True,
@@ -669,6 +1002,8 @@ class InklingHarnessSession(HarnessSession):
         telemetry: dict[str, Any] = {
             "weight_variant": weight_variant,
             "priority": self.config.priority,
+            "reasoning_effort": effort,
+            "finish_reason": "repetition_abort" if repetition_reason else finish_reason,
             "static_prefix_sha256": self._state.static_prefix_digest[:12],
             "duration_ms": round(duration_ms, 1),
             "prompt_tokens": budget.prompt_tokens,
@@ -689,6 +1024,8 @@ class InklingHarnessSession(HarnessSession):
             "prefill_ms",
             "cache_restore_ms",
             "image_encode_ms",
+            "reasoning_ms",
+            "thinking_tokens",
             "decode_tokens_per_second",
             "prefill_tokens",
             "output_tokens",
@@ -699,29 +1036,13 @@ class InklingHarnessSession(HarnessSession):
         yield {
             "_step_result": {
                 "text": "".join(content_parts),
+                "reasoning_content": "".join(reasoning_parts),
                 "tool_calls": parsed_calls,
                 "finish_reason": finish_reason,
+                "repetition_reason": repetition_reason,
                 "telemetry": telemetry,
             }
         }
-
-    def _format_telemetry_status(self, step_num: int, telemetry: dict[str, Any]) -> str:
-        bits = [f"Step {step_num} (base weights, {telemetry['priority']})"]
-        if "cache_hit" in telemetry:
-            if telemetry["cache_hit"]:
-                reused = telemetry.get("reused_tokens", 0)
-                reason = telemetry.get("cache_reason", "hit")
-                bits.append(f"cache {reason} ({reused} tok reused)")
-            else:
-                bits.append(f"cache miss ({telemetry.get('cache_reason', 'cold')})")
-        if telemetry.get("weight_swap_ms"):
-            bits.append(f"swap {telemetry['weight_swap_ms']:.0f}ms")
-        if telemetry.get("prefill_ms") is not None:
-            bits.append(f"prefill {telemetry['prefill_ms']:.0f}ms")
-        if telemetry.get("decode_tokens_per_second") is not None:
-            bits.append(f"{telemetry['decode_tokens_per_second']:.1f} tok/s")
-        bits.append(f"ctx {telemetry['prompt_tokens']}/{telemetry['context_limit']}")
-        return " · ".join(bits)
 
     async def _wait_for_pending(self, request_id: str) -> dict[str, Any] | None:
         if request_id in self._pending_responses:
@@ -738,6 +1059,76 @@ class InklingHarnessSession(HarnessSession):
         finally:
             self._pending_waiters.pop(request_id, None)
 
+    def _update_token_anchor(self, telemetry: dict[str, Any]) -> None:
+        stored = telemetry.get("stored_tokens")
+        if isinstance(stored, int) and stored > 0:
+            self._state.token_anchor.update(
+                known_tokens=stored, message_count=len(self._state.messages)
+            )
+            return
+        reused = telemetry.get("reused_tokens")
+        prefill = telemetry.get("prefill_tokens")
+        output = telemetry.get("output_tokens")
+        if isinstance(prefill, int) and isinstance(output, int):
+            total = (reused if isinstance(reused, int) else 0) + prefill + output
+            if total > 0:
+                self._state.token_anchor.update(
+                    known_tokens=total, message_count=len(self._state.messages)
+                )
+
+    async def _ensure_context_headroom(
+        self, context_limit: int, *, force: bool = False
+    ) -> tuple[BudgetSnapshot, list[NormalizedEvent]]:
+        """Run Tier-1 zero-LLM pruning and, if needed, Tier-2 structured compaction."""
+        events: list[NormalizedEvent] = []
+        budget = compute_budget_snapshot(
+            self._state.messages,
+            context_limit=context_limit,
+            tools_tokens=_STATIC_TOOLS_TOKENS,
+            reserved_output_tokens=DEFAULT_OUTPUT_RESERVE_TOKENS,
+            anchor=self._state.token_anchor,
+        )
+        if force or budget.needs_prune:
+            pruned, prune_meta = prune_history_for_headroom(
+                self._state.messages,
+                context_limit=context_limit,
+                tools_tokens=_STATIC_TOOLS_TOKENS,
+            )
+            if prune_meta.get("changed"):
+                self._state.messages = pruned
+                self._state.token_anchor.reset()
+                self._assert_prefix_invariant()
+                budget = compute_budget_snapshot(
+                    self._state.messages,
+                    context_limit=context_limit,
+                    tools_tokens=_STATIC_TOOLS_TOKENS,
+                    reserved_output_tokens=DEFAULT_OUTPUT_RESERVE_TOKENS,
+                )
+                events.append(
+                    NormalizedEvent(
+                        kind="status",
+                        text="",
+                        raw={"compaction": {"tier": "prune", **prune_meta}},
+                    )
+                )
+        if force or budget.needs_compaction:
+            compacted, comp_meta = await self._compact_history(context_limit)
+            if compacted:
+                budget = compute_budget_snapshot(
+                    self._state.messages,
+                    context_limit=context_limit,
+                    tools_tokens=_STATIC_TOOLS_TOKENS,
+                    reserved_output_tokens=DEFAULT_OUTPUT_RESERVE_TOKENS,
+                )
+                events.append(
+                    NormalizedEvent(
+                        kind="status",
+                        text="Summarized earlier work to free up memory.",
+                        raw={"compaction": {"tier": "summary", **comp_meta}},
+                    )
+                )
+        return budget, events
+
     async def start_turn(
         self,
         prompt: str,
@@ -750,13 +1141,25 @@ class InklingHarnessSession(HarnessSession):
         context_limit = await self._resolve_context_limit()
 
         self._state.working_memory.record_goal_if_empty(prompt)
-        self._state.messages.append(_build_user_message(prompt, images))
+        workspace_ctx: str | None = None
+        if not self._state.workspace_context_injected:
+            workspace_ctx = await asyncio.to_thread(
+                build_workspace_context, self.config.working_dir
+            )
+            self._state.workspace_context_injected = True
+        self._state.messages.append(
+            _build_user_message(prompt, images, workspace_context=workspace_ctx)
+        )
 
-        verification_nudged = False
         consecutive_validation_errors = 0
+        consecutive_length_recoveries = 0
+        consecutive_repetition_recoveries = 0
+        nudges_since_progress = 0
         final_text = ""
+        step = 0
 
-        for step in range(1, self._max_steps + 1):
+        while self._max_steps is None or step < self._max_steps:
+            step += 1
             if self._interrupted.is_set():
                 yield NormalizedEvent(
                     kind="turn_completed",
@@ -776,30 +1179,10 @@ class InklingHarnessSession(HarnessSession):
 
             self._assert_prefix_invariant()
 
-            # Explicit token budgeting and structured working-memory compaction.
-            budget = compute_budget_snapshot(
-                self._state.messages,
-                context_limit=context_limit,
-                tools_tokens=_STATIC_TOOLS_TOKENS,
-                reserved_output_tokens=DEFAULT_OUTPUT_RESERVE_TOKENS,
-            )
-            if budget.needs_compaction:
-                compacted, comp_meta = await self._compact_history(context_limit)
-                if compacted:
-                    budget = compute_budget_snapshot(
-                        self._state.messages,
-                        context_limit=context_limit,
-                        tools_tokens=_STATIC_TOOLS_TOKENS,
-                        reserved_output_tokens=DEFAULT_OUTPUT_RESERVE_TOKENS,
-                    )
-                    yield NormalizedEvent(
-                        kind="status",
-                        text=(
-                            f"Compacted working memory ({comp_meta['before_tokens']} → "
-                            f"{comp_meta['after_tokens']} est. tokens; static prefix preserved)."
-                        ),
-                        raw={"compaction": comp_meta},
-                    )
+            budget, budget_events = await self._ensure_context_headroom(context_limit)
+            for ev in budget_events:
+                yield ev
+
             if budget.exceeds_limit:
                 raise HarnessError(
                     f"This request (~{budget.prompt_tokens:,} tokens) exceeds Inkling 2 Mini's "
@@ -824,51 +1207,100 @@ class InklingHarnessSession(HarnessSession):
 
             assert step_result is not None
             step_text: str = step_result["text"]
+            step_reasoning: str = step_result["reasoning_content"]
             tool_calls: list[dict[str, Any]] = step_result["tool_calls"]
+            finish_reason: str | None = step_result["finish_reason"]
+            repetition_reason: str | None = step_result["repetition_reason"]
             telemetry: dict[str, Any] = step_result["telemetry"]
 
             yield NormalizedEvent(
                 kind="status",
-                text=self._format_telemetry_status(step, telemetry),
+                text="",
                 raw={"telemetry": telemetry},
             )
 
-            # No tool calls: check verification gating before closing out.
-            if not tool_calls:
+            # 1. Real-time degenerate stream repetition recovery.
+            if repetition_reason is not None:
+                consecutive_repetition_recoveries += 1
                 if (
-                    self._state.working_memory.unverified_edits
-                    and not verification_nudged
-                    and step < self._max_steps
+                    consecutive_repetition_recoveries
+                    > MAX_CONSECUTIVE_REPETITION_RECOVERIES
                 ):
-                    ver = await evaluate_completion_verification(
-                        self._state.working_memory.modified_files,
-                        step_text,
-                        self._state.working_memory.verified_checks,
-                        client=self.services.client,
-                        hikari_url=self.services.settings.hikari_url,
-                        weight_variant=self._weight_variant,
+                    raise HarnessError(
+                        "Inkling entered a repetitive generation loop and stopped cleanly. "
+                        "Send a follow-up message or try a different reasoning level."
                     )
-                    if ver.needs_verification:
-                        verification_nudged = True
-                        self._state.messages.append(
-                            {"role": "assistant", "content": step_text}
-                        )
-                        self._state.messages.append(
-                            {"role": "user", "content": ver.nudge_message}
-                        )
-                        yield NormalizedEvent(
-                            kind="status",
-                            text="Verification check triggered before completing turn.",
-                            raw={
-                                "guardrail": {
-                                    "kind": "verification",
-                                    "score": ver.score,
-                                }
-                            },
-                        )
-                        continue
+                self._state.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"[System recovery]: Your previous generation was interrupted because it "
+                            f"entered a repetition loop ({repetition_reason}). Stop repeating yourself "
+                            "and immediately take the next concrete action (e.g. write_file, edit_file, "
+                            "or give a concise final answer)."
+                        ),
+                    }
+                )
+                self._state.token_anchor.reset()
+                yield NormalizedEvent(
+                    kind="status",
+                    text="Adjusted approach after repeating output.",
+                    raw={"guardrail": {"kind": "repetition_recovery"}},
+                )
+                continue
 
-                self._state.messages.append({"role": "assistant", "content": step_text})
+            consecutive_repetition_recoveries = 0
+
+            # 2. Never silently treat a context/length cutoff as a completed turn!
+            if finish_reason == "length" and not tool_calls:
+                consecutive_length_recoveries += 1
+                if consecutive_length_recoveries > MAX_CONSECUTIVE_LENGTH_RECOVERIES:
+                    raise HarnessError(
+                        "Inkling hit the active context limit before completing this step, "
+                        "so its unfinished response could not be applied. "
+                        "Increase the context limit in Kadan Server or ask Inkling to work in smaller chunks."
+                    )
+                if step_text.strip():
+                    self._state.messages.append(
+                        {"role": "assistant", "content": step_text}
+                    )
+                if budget.utilization >= 0.50:
+                    _, recovery_events = await self._ensure_context_headroom(
+                        context_limit, force=True
+                    )
+                    for ev in recovery_events:
+                        yield ev
+                self._state.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[System recovery]: Your previous response reached the active context limit "
+                            "before finishing, so any incomplete tool call was discarded and NO file was "
+                            "written in that step. Continue immediately: write the file now (or split a "
+                            "very large file across write_file followed by write_file with append=true)."
+                        ),
+                    }
+                )
+                self._state.token_anchor.reset()
+                yield NormalizedEvent(
+                    kind="status",
+                    text="Response ran long — continuing in smaller steps.",
+                    raw={"guardrail": {"kind": "length_recovery"}},
+                )
+                continue
+
+            consecutive_length_recoveries = 0
+
+            # 3. Clean completion (no tool calls, finish_reason != "length").
+            if not tool_calls:
+                assistant_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": step_text,
+                }
+                if step_reasoning:
+                    assistant_msg["reasoning_content"] = step_reasoning
+                self._state.messages.append(assistant_msg)
+                self._update_token_anchor(telemetry)
                 final_text = step_text
                 yield NormalizedEvent(
                     kind="turn_completed",
@@ -878,7 +1310,8 @@ class InklingHarnessSession(HarnessSession):
                 )
                 return
 
-            # Append the assistant tool-call turn strictly in order.
+            # 4. Append the assistant tool-call turn WITH interleaved reasoning_content
+            # so Inkling retains its design plan AND Hikari hits `will_live_hit` KV reuse.
             wire_calls = [
                 {
                     "id": call["id"],
@@ -894,20 +1327,24 @@ class InklingHarnessSession(HarnessSession):
                 }
                 for call in tool_calls
             ]
-            self._state.messages.append(
-                {
-                    "role": "assistant",
-                    "content": step_text,
-                    "tool_calls": wire_calls,
-                }
-            )
+            assistant_turn: dict[str, Any] = {
+                "role": "assistant",
+                "content": step_text,
+                "tool_calls": wire_calls,
+            }
+            if step_reasoning:
+                assistant_turn["reasoning_content"] = step_reasoning
+            self._state.messages.append(assistant_turn)
+            self._update_token_anchor(telemetry)
 
-            # Execute each tool call in sequence, preserving strict tool_call_id order.
+            # Pre-validate all tool calls in the batch and emit tool_call events.
+            validated_batch: list[
+                tuple[dict[str, Any], Any, dict[str, Any] | None]
+            ] = []
             for call in tool_calls:
                 call_id = str(call["id"])
                 tool_name = str(call["name"])
                 raw_args = call["args"]
-
                 yield NormalizedEvent(
                     kind="tool_call",
                     call_id=call_id,
@@ -919,244 +1356,293 @@ class InklingHarnessSession(HarnessSession):
                     if isinstance(raw_args, dict)
                     else str(raw_args)[:1500],
                 )
-
                 validated, err_payload = validate_tool_arguments(tool_name, raw_args)
-                if err_payload is not None or validated is None:
-                    consecutive_validation_errors += 1
-                    err_text = json.dumps(err_payload, ensure_ascii=False)
-                    self._state.messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "name": tool_name or "invalid_tool",
-                            "content": err_text,
-                        }
+                validated_batch.append((call, validated, err_payload))
+
+            # Fast path: execute pure read-only batches concurrently while preserving order.
+            all_parallel_readonly = len(validated_batch) > 1 and all(
+                err is None and val is not None and str(call["name"]) in READ_ONLY_TOOLS
+                for call, val, err in validated_batch
+            )
+            if all_parallel_readonly:
+                consecutive_validation_errors = 0
+                results = await asyncio.gather(
+                    *(
+                        self._toolset.execute(str(call["name"]), val)
+                        for call, val, _ in validated_batch
                     )
+                )
+                for (call, val, _), result in zip(validated_batch, results):
+                    call_id = str(call["id"])
+                    tool_name = str(call["name"])
+                    self._state.messages.append(
+                        _build_tool_message(call_id, tool_name, result)
+                    )
+                    if result.is_error:
+                        self._state.working_memory.record_blocker(
+                            f"{tool_name}: {result.output[:180]}"
+                        )
+                    else:
+                        self._state.working_memory.clear_blockers()
+                        nudges_since_progress = 0
+                    sig_args = json.dumps(
+                        val.model_dump(mode="json"),
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )[:120]
                     self._state.recent_steps.append(
                         StepRecord(
                             tool_name=tool_name,
-                            signature=f"invalid:{tool_name}:{json.dumps(err_payload, sort_keys=True)[:120]}",
-                            is_error=True,
-                            summary=f"invalid arguments: {err_text[:180]}",
+                            signature=f"{tool_name}:{sig_args}:{result.is_error}",
+                            is_error=result.is_error,
+                            summary=f"{sig_args} -> {result.output[:120]}",
                         )
                     )
+                    self._state.recent_steps = self._state.recent_steps[-16:]
                     yield NormalizedEvent(
                         kind="tool_result",
                         call_id=call_id,
                         tool_name=tool_name,
-                        text=err_text,
-                        is_error=True,
+                        text=result.output,
+                        is_error=result.is_error,
                     )
-                    if (
-                        consecutive_validation_errors
-                        >= MAX_CONSECUTIVE_VALIDATION_ERRORS
-                    ):
-                        raise HarnessError(
-                            "Inkling repeatedly produced invalid tool arguments and stopped to avoid looping."
+            else:
+                # Execute mixed/mutating tool calls sequentially in strict tool_call_id order.
+                for call, validated, err_payload in validated_batch:
+                    call_id = str(call["id"])
+                    tool_name = str(call["name"])
+
+                    if err_payload is not None or validated is None:
+                        consecutive_validation_errors += 1
+                        err_text = json.dumps(err_payload, ensure_ascii=False)
+                        self._state.messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "name": tool_name or "invalid_tool",
+                                "content": err_text,
+                            }
                         )
-                    continue
-
-                consecutive_validation_errors = 0
-
-                # Collaborative ask_user tool pauses the thread with a pending_question card.
-                if tool_name == "ask_user":
-                    assert isinstance(validated, AskUserArgs)
-                    req_id = f"inkling-q-{step}-{call_id}"
-                    options_payload = [
-                        {"label": opt, "value": opt} for opt in validated.options
-                    ]
-                    yield NormalizedEvent(
-                        kind="pending_question",
-                        request_id=req_id,
-                        title=validated.title,
-                        text=validated.question,
-                        tool_name="ask_user",
-                        options=options_payload,
-                    )
-                    answer = await self._wait_for_pending(req_id)
-                    if answer is None or self._interrupted.is_set():
+                        self._state.recent_steps.append(
+                            StepRecord(
+                                tool_name=tool_name,
+                                signature=f"invalid:{tool_name}:{json.dumps(err_payload, sort_keys=True)[:120]}",
+                                is_error=True,
+                                summary=f"invalid arguments: {err_text[:180]}",
+                            )
+                        )
                         yield NormalizedEvent(
-                            kind="turn_completed",
-                            text=final_text,
-                            terminal_status="interrupted",
+                            kind="tool_result",
+                            call_id=call_id,
+                            tool_name=tool_name,
+                            text=err_text,
+                            is_error=True,
                         )
-                        return
-                    answer_text = str(
-                        answer.get("answer")
-                        or answer.get("text")
-                        or json.dumps(answer, ensure_ascii=False)
-                    )
-                    self._state.messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "name": "ask_user",
-                            "content": f"User answered: {answer_text}",
-                        }
-                    )
-                    self._state.recent_steps.append(
-                        StepRecord(
-                            tool_name="ask_user",
-                            signature=f"ask_user:{validated.question[:60]}",
-                            is_error=False,
-                            summary=f"user answered: {answer_text[:120]}",
-                        )
-                    )
-                    yield NormalizedEvent(
-                        kind="tool_result",
-                        call_id=call_id,
-                        tool_name="ask_user",
-                        text=f"User answered: {answer_text}",
-                        is_error=False,
-                    )
-                    continue
+                        if (
+                            consecutive_validation_errors
+                            >= MAX_CONSECUTIVE_VALIDATION_ERRORS
+                        ):
+                            raise HarnessError(
+                                "Inkling repeatedly produced invalid tool arguments and stopped to avoid looping."
+                            )
+                        continue
 
-                # Command safety / approval gating via policy + Decisions API.
-                if tool_name == "run_command":
-                    assert isinstance(validated, RunCommandArgs)
-                    approval = await classify_command_approval(
-                        validated.command,
-                        cwd=validated.cwd or ".",
-                        permission_mode=self.config.permission_mode,
-                        session_approved=self._state.approved_for_session,
-                        client=self.services.client,
-                        hikari_url=self.services.settings.hikari_url,
-                        weight_variant=self._weight_variant,
-                    )
-                    if approval.requires_approval:
-                        req_id = f"inkling-cmd-{step}-{call_id}"
+                    consecutive_validation_errors = 0
+
+                    # Collaborative ask_user tool pauses the thread with a pending_question card.
+                    if tool_name == "ask_user":
+                        assert isinstance(validated, AskUserArgs)
+                        req_id = f"inkling-q-{step}-{call_id}"
+                        options_payload = [
+                            {"label": opt, "value": opt} for opt in validated.options
+                        ]
                         yield NormalizedEvent(
-                            kind="pending_approval",
+                            kind="pending_question",
                             request_id=req_id,
-                            title="Allow command?",
-                            text=(
-                                f"Run command `{validated.command}`?\n{approval.reason}"
-                            ),
-                            tool_name="run_command",
-                            arguments={
-                                "command": validated.command,
-                                "cwd": validated.cwd or ".",
-                            },
-                            raw={
-                                "guardrail": {
-                                    "kind": "command_approval",
-                                    "source": approval.source,
-                                    "probability": approval.probability,
-                                }
-                            },
+                            title=validated.title,
+                            text=validated.question,
+                            tool_name="ask_user",
+                            options=options_payload,
                         )
-                        decision_resp = await self._wait_for_pending(req_id)
-                        if decision_resp is None or self._interrupted.is_set():
+                        answer = await self._wait_for_pending(req_id)
+                        if answer is None or self._interrupted.is_set():
                             yield NormalizedEvent(
                                 kind="turn_completed",
                                 text=final_text,
                                 terminal_status="interrupted",
                             )
                             return
-                        decision = str(decision_resp.get("decision", "deny")).lower()
-                        if decision == "approve_session":
-                            self._state.approved_for_session = True
-                        if decision not in ("approve", "approve_session"):
-                            declined_msg = (
-                                "Command was declined by the user. Do not run it again; "
-                                "choose a safer alternative or ask the user how to proceed."
+                        answer_text = str(
+                            answer.get("answer")
+                            or answer.get("text")
+                            or json.dumps(answer, ensure_ascii=False)
+                        )
+                        self._state.messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "name": "ask_user",
+                                "content": f"User answered: {answer_text}",
+                            }
+                        )
+                        self._state.recent_steps.append(
+                            StepRecord(
+                                tool_name="ask_user",
+                                signature=f"ask_user:{validated.question[:60]}",
+                                is_error=False,
+                                summary=f"user answered: {answer_text[:120]}",
                             )
-                            self._state.messages.append(
-                                {
-                                    "role": "tool",
-                                    "tool_call_id": call_id,
-                                    "name": "run_command",
-                                    "content": declined_msg,
-                                }
-                            )
-                            self._state.recent_steps.append(
-                                StepRecord(
-                                    tool_name="run_command",
-                                    signature=f"declined:{validated.command[:80]}",
-                                    is_error=True,
-                                    summary=f"user declined `{validated.command[:80]}`",
-                                )
-                            )
+                        )
+                        nudges_since_progress = 0
+                        yield NormalizedEvent(
+                            kind="tool_result",
+                            call_id=call_id,
+                            tool_name="ask_user",
+                            text=f"User answered: {answer_text}",
+                            is_error=False,
+                        )
+                        continue
+
+                    # Instant local command safety policy (zero /v1/decisions overhead).
+                    if tool_name == "run_command":
+                        assert isinstance(validated, RunCommandArgs)
+                        approval = classify_command_approval(
+                            validated.command,
+                            working_dir=self.config.working_dir,
+                            permission_mode=self.config.permission_mode,
+                            session_approved=self._state.approved_for_session,
+                        )
+                        if approval.requires_approval:
+                            req_id = f"inkling-cmd-{step}-{call_id}"
                             yield NormalizedEvent(
-                                kind="tool_result",
-                                call_id=call_id,
+                                kind="pending_approval",
+                                request_id=req_id,
+                                title="Allow command?",
+                                text=(
+                                    f"Run command `{validated.command}`?\n{approval.reason}"
+                                ),
                                 tool_name="run_command",
-                                text=declined_msg,
-                                is_error=True,
+                                arguments={
+                                    "command": validated.command,
+                                    "cwd": validated.cwd or ".",
+                                },
+                                raw={
+                                    "guardrail": {
+                                        "kind": "command_approval",
+                                        "source": approval.source,
+                                    }
+                                },
                             )
-                            continue
+                            decision_resp = await self._wait_for_pending(req_id)
+                            if decision_resp is None or self._interrupted.is_set():
+                                yield NormalizedEvent(
+                                    kind="turn_completed",
+                                    text=final_text,
+                                    terminal_status="interrupted",
+                                )
+                                return
+                            decision = str(
+                                decision_resp.get("decision", "deny")
+                            ).lower()
+                            if decision == "approve_session":
+                                self._state.approved_for_session = True
+                            if decision not in ("approve", "approve_session"):
+                                declined_msg = (
+                                    "Command was declined by the user. Do not run it again; "
+                                    "choose a safer alternative or ask the user how to proceed."
+                                )
+                                self._state.messages.append(
+                                    {
+                                        "role": "tool",
+                                        "tool_call_id": call_id,
+                                        "name": "run_command",
+                                        "content": declined_msg,
+                                    }
+                                )
+                                self._state.recent_steps.append(
+                                    StepRecord(
+                                        tool_name="run_command",
+                                        signature=f"declined:{validated.command[:80]}",
+                                        is_error=True,
+                                        summary=f"user declined `{validated.command[:80]}`",
+                                    )
+                                )
+                                yield NormalizedEvent(
+                                    kind="tool_result",
+                                    call_id=call_id,
+                                    tool_name="run_command",
+                                    text=declined_msg,
+                                    is_error=True,
+                                )
+                                continue
 
-                result = await self._toolset.execute(tool_name, validated)
-                self._state.messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "name": tool_name,
-                        "content": result.output,
-                    }
-                )
-                if result.file_change is not None:
-                    rel_path, change_type = result.file_change
-                    self._state.working_memory.record_file_change(rel_path, change_type)
+                    result = await self._toolset.execute(tool_name, validated)
+                    self._state.messages.append(
+                        _build_tool_message(call_id, tool_name, result)
+                    )
+                    if result.file_change is not None:
+                        rel_path, change_type = result.file_change
+                        self._state.working_memory.record_file_change(
+                            rel_path, change_type
+                        )
+                        nudges_since_progress = 0
+                        yield NormalizedEvent(
+                            kind="file_change",
+                            file_path=rel_path,
+                            change_type=change_type,
+                        )
+                    if tool_name == "run_command":
+                        assert isinstance(validated, RunCommandArgs)
+                        self._state.working_memory.record_check(
+                            validated.command, result.exit_code
+                        )
+                    if result.is_error:
+                        self._state.working_memory.record_blocker(
+                            f"{tool_name}: {result.output[:180]}"
+                        )
+                    else:
+                        self._state.working_memory.clear_blockers()
+
+                    sig_args = json.dumps(
+                        validated.model_dump(mode="json"),
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )[:120]
+                    self._state.recent_steps.append(
+                        StepRecord(
+                            tool_name=tool_name,
+                            signature=f"{tool_name}:{sig_args}:{result.is_error}",
+                            is_error=result.is_error,
+                            summary=f"{sig_args} -> {result.output[:120]}",
+                        )
+                    )
+                    self._state.recent_steps = self._state.recent_steps[-16:]
+
                     yield NormalizedEvent(
-                        kind="file_change",
-                        file_path=rel_path,
-                        change_type=change_type,
-                    )
-                if tool_name == "run_command":
-                    assert isinstance(validated, RunCommandArgs)
-                    self._state.working_memory.record_check(
-                        validated.command, result.exit_code
-                    )
-                if result.is_error:
-                    self._state.working_memory.record_blocker(
-                        f"{tool_name}: {result.output[:180]}"
-                    )
-                else:
-                    self._state.working_memory.clear_blockers()
-
-                sig_args = json.dumps(
-                    validated.model_dump(mode="json"),
-                    sort_keys=True,
-                    ensure_ascii=False,
-                )[:120]
-                self._state.recent_steps.append(
-                    StepRecord(
+                        kind="tool_result",
+                        call_id=call_id,
                         tool_name=tool_name,
-                        signature=f"{tool_name}:{sig_args}:{result.is_error}",
+                        text=result.output,
                         is_error=result.is_error,
-                        summary=f"{sig_args} -> {result.output[:120]}",
                     )
-                )
-                self._state.recent_steps = self._state.recent_steps[-16:]
 
-                yield NormalizedEvent(
-                    kind="tool_result",
-                    call_id=call_id,
-                    tool_name=tool_name,
-                    text=result.output,
-                    is_error=result.is_error,
-                )
-
-            # Loop / stuck detection guardrail after tool step.
-            loop_decision = await evaluate_loop_stuck(
+            # Instant local loop / stuck check (zero /v1/decisions overhead).
+            loop_decision = evaluate_loop_state(
                 self._state.recent_steps,
-                client=self.services.client,
-                hikari_url=self.services.settings.hikari_url,
-                weight_variant=self._weight_variant,
+                nudges_since_progress=nudges_since_progress,
             )
             if loop_decision.action == "nudge":
+                nudges_since_progress += 1
                 self._state.messages.append(
                     {"role": "user", "content": loop_decision.message}
                 )
                 yield NormalizedEvent(
                     kind="status",
-                    text="Loop recovery check triggered.",
+                    text="Adjusting approach after repeated errors.",
                     raw={
                         "guardrail": {
                             "kind": "loop_nudge",
-                            "is_stuck": loop_decision.is_stuck_score,
-                            "should_ask_user": loop_decision.should_ask_score,
+                            "trigger": loop_decision.trigger,
                         }
                     },
                 )
@@ -1180,8 +1666,7 @@ class InklingHarnessSession(HarnessSession):
                     raw={
                         "guardrail": {
                             "kind": "loop_escalate",
-                            "is_stuck": loop_decision.is_stuck_score,
-                            "should_ask_user": loop_decision.should_ask_score,
+                            "trigger": loop_decision.trigger,
                         }
                     },
                 )
@@ -1199,12 +1684,13 @@ class InklingHarnessSession(HarnessSession):
                     or json.dumps(answer, ensure_ascii=False)
                 )
                 self._state.recent_steps.clear()
+                nudges_since_progress = 0
                 self._state.messages.append(
                     {"role": "user", "content": f"User guidance: {answer_text}"}
                 )
 
         raise HarnessError(
-            f"Inkling reached the maximum of {self._max_steps} steps for one turn. "
+            f"Inkling reached the configured limit of {self._max_steps} steps for one turn. "
             "Send a follow-up message to continue from where it left off."
         )
 
@@ -1216,7 +1702,7 @@ class InklingHarnessAdapter(HarnessAdapter):
     display_name = "Inkling"
     description = "Kadan Server model."
 
-    def __init__(self, *, max_steps: int = MAX_STEPS_PER_TURN):
+    def __init__(self, *, max_steps: int | None = None):
         self._max_steps = max_steps
         self._thread_states: dict[UUID, InklingSessionState] = {}
 
@@ -1236,7 +1722,8 @@ class InklingHarnessAdapter(HarnessAdapter):
                 id=INKLING_DEFAULT_MODEL_ID,
                 label="Inkling 2 Mini",
                 description="Kadan Server coding model.",
-                options={"reasoning_effort": ["low", "medium", "high"]},
+                options={"reasoning_effort": list(INKLING_EFFORT_LEVELS)},
+                default_options={"reasoning_effort": INKLING_DEFAULT_EFFORT},
             )
         ]
         try:
@@ -1274,7 +1761,8 @@ class InklingHarnessAdapter(HarnessAdapter):
                 id=model_id,
                 label=_model_label(model_id),
                 description="Kadan Server coding model.",
-                options={"reasoning_effort": ["low", "medium", "high"]},
+                options={"reasoning_effort": list(INKLING_EFFORT_LEVELS)},
+                default_options={"reasoning_effort": INKLING_DEFAULT_EFFORT},
             )
         ]
 

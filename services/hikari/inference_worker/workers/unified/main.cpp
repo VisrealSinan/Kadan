@@ -64,50 +64,41 @@ std::optional<WorkerProgram> build_program(std::string_view workload) {
 #ifdef KADAN_WORKER_CUDA
     if (workload == "llm") {
         return WorkerProgram{
-            kadan::Workload::llm,
-            true,
-            [](WorkerEnvironment& env) {
+            kadan::Workload::llm, true, [](WorkerEnvironment& env) {
                 auto& ch = env.channel;
                 return chat_engine(
                     env.resources,
                     [&ch](const char* phase, std::size_t value) {
                         ch.progress(phase, value);
                     },
-                    [&ch](const std::string& text) { ch.content(text); }
+                    [&ch](const std::string& text) { ch.content(text); },
+                    [&ch](const std::string& text) { ch.reasoning(text); }
                 );
             }
         };
     }
     if (workload == "speech") {
-        return WorkerProgram{
-            kadan::Workload::speech,
-            true,
-            [](WorkerEnvironment& env) {
-                auto& ch = env.channel;
-                return qwen3_asr_engine(
-                    env.resources,
-                    [&ch](const char* phase, std::size_t value) {
-                        ch.progress(phase, value);
-                    }
-                );
-            }
-        };
+        return WorkerProgram{kadan::Workload::speech, true, [](WorkerEnvironment& env) {
+                                 auto& ch = env.channel;
+                                 return qwen3_asr_engine(
+                                     env.resources,
+                                     [&ch](const char* phase, std::size_t value) {
+                                         ch.progress(phase, value);
+                                     }
+                                 );
+                             }};
     }
 #ifdef KADAN_HAS_TTS_ENGINE
     if (workload == "tts") {
-        return WorkerProgram{
-            kadan::Workload::tts,
-            true,
-            [](WorkerEnvironment& env) {
-                auto& ch = env.channel;
-                return speech_engine(
-                    env.resources,
-                    [&ch](const char* phase, std::size_t value) {
-                        ch.progress(phase, value);
-                    }
-                );
-            }
-        };
+        return WorkerProgram{kadan::Workload::tts, true, [](WorkerEnvironment& env) {
+                                 auto& ch = env.channel;
+                                 return speech_engine(
+                                     env.resources,
+                                     [&ch](const char* phase, std::size_t value) {
+                                         ch.progress(phase, value);
+                                     }
+                                 );
+                             }};
     }
 #endif
 #ifdef KADAN_HAS_IMAGE_ENGINE
@@ -122,9 +113,7 @@ std::optional<WorkerProgram> build_program(std::string_view workload) {
                     [&ch](const char* phase, std::size_t value) {
                         ch.progress(phase, value);
                     },
-                    [&ch](
-                        const std::string& id, const char* phase, std::size_t value
-                    ) {
+                    [&ch](const std::string& id, const char* phase, std::size_t value) {
                         ch.send(
                             {{"id", id},
                              {"state", "progress"},
@@ -193,7 +182,8 @@ int main(int argc, char** argv) {
                 config.workload = env_w;
         }
         if (config.workload.empty()) {
-            std::cerr << "kadan-worker: --workload is required (use --list-workloads to see available workloads)\n";
+            std::cerr << "kadan-worker: --workload is required (use --list-workloads "
+                         "to see available workloads)\n";
             return 2;
         }
         auto program = build_program(config.workload);

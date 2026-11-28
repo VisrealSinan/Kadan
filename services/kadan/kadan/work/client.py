@@ -163,6 +163,7 @@ class WorkClient:
                         label=m.label,
                         description=m.description,
                         options=m.options,
+                        default_options=m.default_options,
                     )
                     for m in avail.models
                 ],

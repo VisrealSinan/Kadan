@@ -717,7 +717,9 @@ class RegistrationTests(HubTestCase):
             checkpoints=[checkpoint("inkling-2-mini-q8-0", context_limit=32768)],
         )
         await self.connect("llm", store=primary)
-        late = models(checkpoints=[checkpoint("inkling-2-mini-q8-0", context_limit=65536)])
+        late = models(
+            checkpoints=[checkpoint("inkling-2-mini-q8-0", context_limit=65536)]
+        )
         socket, _ = await self.connect(
             "image", computer="boot-2", store=late, replies={"submit": configured}
         )
@@ -735,9 +737,7 @@ class RegistrationTests(HubTestCase):
         )
 
     async def test_late_worker_is_not_routable_until_settings_apply(self):
-        await self.connect(
-            "llm", store=models(selected_model_id="inkling-2-mini-q8-0")
-        )
+        await self.connect("llm", store=models(selected_model_id="inkling-2-mini-q8-0"))
         socket = FakeSocket(
             replies={
                 "submit": lambda m: [
@@ -811,8 +811,10 @@ class JobTests(HubTestCase):
     async def test_streamed_content_is_bounded(self):
         socket, _ = await self.connect("llm")
         job = await self.hub.submit(chat(), streaming=True)
+        socket.push({"id": job.request.id, "state": "reasoning", "content": "thinking"})
         socket.push({"id": job.request.id, "state": "content", "content": "hi"})
         await self.settle()
+        self.assertEqual(await job.events.get(), {"reasoning_delta": "thinking"})
         self.assertEqual(await job.events.get(), {"content": "hi"})
 
     async def test_no_worker_of_the_type_is_unavailable(self):
@@ -2071,9 +2073,7 @@ class SchedulingTests(HubTestCase):
             return ok(message)
 
         await self.connect("llm", replies={"requirement": needs((1, 6), (2, 30))})
-        await self.connect(
-            "speech", replies={"requirement": needs((1, 0), (1, 0))}
-        )
+        await self.connect("speech", replies={"requirement": needs((1, 0), (1, 0))})
         _, picture = await self.connect(
             "image", replies={"requirement": needs((1, 2), (1, 40)), "load": load}
         )
@@ -2184,7 +2184,10 @@ class ResidentRequirementTests(HubTestCase):
         await self.settle()
         self.assertIsNotNone(worker.slot.requirement)
         socket.push(
-            {"state": "models", "models": models(selected_model_id="inkling-2-mini-q8-0")}
+            {
+                "state": "models",
+                "models": models(selected_model_id="inkling-2-mini-q8-0"),
+            }
         )
         await self.settle()
         self.assertIsNone(worker.slot.requirement)
@@ -2406,7 +2409,9 @@ class LoadContextTests(HubTestCase):
             "inkling-2-mini-iq4-nl",
         )
 
-    async def test_refresh_models_exposes_completed_same_precision_inkling_companion(self):
+    async def test_refresh_models_exposes_completed_same_precision_inkling_companion(
+        self,
+    ):
         await self.connect(
             "llm",
             store=models(

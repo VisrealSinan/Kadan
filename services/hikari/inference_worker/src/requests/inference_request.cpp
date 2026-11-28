@@ -1,7 +1,7 @@
+#include "kadan/inference_request.hpp"
+
 #include <cmath>
 #include <limits>
-
-#include "kadan/inference_request.hpp"
 
 #include "kadan/inkling_variant.hpp"
 #include "kadan/preparation.hpp"
@@ -108,6 +108,7 @@ InferenceRequest parse_request(const Json& envelope) {
         input.conversation_id = optional<std::string>(body, "conversation_id");
         input.reuse_prefix = body.value("reuse_prefix", true);
         input.stream = body.value("stream", false);
+        input.include_reasoning = body.value("include_reasoning", false);
         input.context_supplied = body.contains("context_limit");
         input.context_limit = optional<std::size_t>(body, "context_limit");
         input.max_output_tokens = optional<std::size_t>(body, "max_tokens");
@@ -350,7 +351,9 @@ InferenceRequest parse_request(const Json& envelope) {
         Json serialized_questions = Json::array();
         std::vector<std::string> seen_keys;
         for (const auto& q : body.at("questions")) {
-            preparation_check(q.is_object(), "Decision questions must be mappings.", 422);
+            preparation_check(
+                q.is_object(), "Decision questions must be mappings.", 422
+            );
             text::DecisionQuestion parsed_q;
             preparation_check(
                 q.contains("key") && q.at("key").is_string()
@@ -369,7 +372,9 @@ InferenceRequest parse_request(const Json& envelope) {
             seen_keys.push_back(parsed_q.key);
             preparation_check(
                 q.contains("instructions") && q.at("instructions").is_string()
-                    && q.at("instructions").get<std::string>().find_first_not_of(" \t\r\n")
+                    && q.at("instructions")
+                               .get<std::string>()
+                               .find_first_not_of(" \t\r\n")
                            != std::string::npos,
                 "Decisions require instructions to be a valid string.",
                 422
@@ -392,23 +397,28 @@ InferenceRequest parse_request(const Json& envelope) {
                 Json wire_opts = Json::array();
                 std::vector<std::string> opt_keys;
                 for (const auto& opt : q.at("options")) {
-                    preparation_check(opt.is_object(), "Choice options must be mappings.", 422);
+                    preparation_check(
+                        opt.is_object(), "Choice options must be mappings.", 422
+                    );
                     preparation_check(
                         opt.contains("key") && opt.at("key").is_string()
-                            && opt.at("key").get<std::string>().find_first_not_of(" \t\r\n")
-                                   != std::string::npos,
+                            && opt.at("key").get<std::string>().find_first_not_of(
+                                   " \t\r\n"
+                               ) != std::string::npos,
                         "Choice options require key to be a valid string.",
                         422
                     );
                     const std::string ok = opt.at("key").get<std::string>();
                     preparation_check(
-                        std::find(opt_keys.begin(), opt_keys.end(), ok) == opt_keys.end(),
+                        std::find(opt_keys.begin(), opt_keys.end(), ok)
+                            == opt_keys.end(),
                         "Choice option keys must be unique.",
                         422
                     );
                     opt_keys.push_back(ok);
                     preparation_check(
-                        opt.contains("description") && opt.at("description").is_string(),
+                        opt.contains("description")
+                            && opt.at("description").is_string(),
                         "Choice options require description to be a valid string.",
                         422
                     );
@@ -449,7 +459,9 @@ InferenceRequest parse_request(const Json& envelope) {
                 wire["true_when"] = parsed_q.true_when;
                 wire["false_when"] = parsed_q.false_when;
             } else {
-                throw RequestError("Decisions support Choice, Score and Noul questions only.", 422);
+                throw RequestError(
+                    "Decisions support Choice, Score and Noul questions only.", 422
+                );
             }
             serialized_questions.push_back(std::move(wire));
             input.questions.push_back(std::move(parsed_q));
@@ -489,7 +501,8 @@ InferenceRequest parse_request(const Json& envelope) {
             mode == "source" || mode == "reference", "Invalid image edit mode", 422
         );
         input.reference = mode == "reference";
-        if (body.contains("reference_images") && !body.at("reference_images").is_null()) {
+        if (body.contains("reference_images")
+            && !body.at("reference_images").is_null()) {
             preparation_check(
                 input.reference,
                 "Additional reference images require reference editing",

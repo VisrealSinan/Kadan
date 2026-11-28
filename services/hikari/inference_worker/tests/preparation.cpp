@@ -193,7 +193,9 @@ void runtime_weight_requirement_units() {
     catalog(data, Json::array({asr}));
     ModelStore legacy(root, data, fetch);
     assert(
-        worker_requirement(kadan::Workload::speech, "qwen3-asr-1.7b", legacy)["preferred"]
+        worker_requirement(
+            kadan::Workload::speech, "qwen3-asr-1.7b", legacy
+        )["preferred"]
         == Json::array({gib + 123, floor + 123})
     );
 
@@ -202,7 +204,9 @@ void runtime_weight_requirement_units() {
     catalog(data, Json::array({asr}));
     ModelStore boundary(root, data, fetch);
     assert(
-        worker_requirement(kadan::Workload::speech, "qwen3-asr-1.7b", boundary)["preferred"][1]
+        worker_requirement(
+            kadan::Workload::speech, "qwen3-asr-1.7b", boundary
+        )["preferred"][1]
         == maximum
     );
     for (const auto too_large : {maximum - floor + 1, maximum}) {
@@ -632,16 +636,21 @@ void typed_request_units() {
         using S = InklingStreamParser::Special;
         InklingStreamParser parser;
         parser.on_special(S::content_thinking);
-        assert(parser.on_text("secret plan").empty());
+        const auto thought = parser.on_chunk("secret plan");
+        assert(thought.text.empty() && thought.thinking == "secret plan");
+        assert(parser.on_text(" more").empty());
         parser.on_special(S::end_message);
         parser.on_special(S::content_text);
-        assert(parser.on_text("  <tool_call>") == "  <tool_call>");
+        const auto visible = parser.on_chunk("  <tool_call>");
+        assert(visible.text == "  <tool_call>" && visible.thinking.empty());
         parser.on_special(S::end_message);
         parser.on_special(S::message_model);
-        assert(parser.on_text("example").empty());
+        const auto skipped = parser.on_chunk("example");
+        assert(skipped.text.empty() && skipped.thinking.empty());
         parser.on_special(S::content_invoke_tool_json);
-        assert(parser.on_text(R"({"name":"example","args":{"text":"</parameter>"}})")
-                   .empty());
+        const auto tool_chunk =
+            parser.on_chunk(R"({"name":"example","args":{"text":"</parameter>"}})");
+        assert(tool_chunk.text.empty() && tool_chunk.thinking.empty());
         parser.on_special(S::end_message);
         const auto calls = parser.finish("unit", true);
         assert(calls.size() == 1 && calls[0]["id"] == "call_unit_0");
@@ -1763,9 +1772,7 @@ void job_units() {
         const auto& input = std::get<ImageRequest>(klein.input);
         assert(klein.model == "flux.2-klein-4b" && input.steps == 4);
         assert(input.width == 1024 && input.height == 1024 && input.seed == 7);
-        assert(
-            klein.configuration.checkpoint == root / "flux.2-klein-4b-revision"
-        );
+        assert(klein.configuration.checkpoint == root / "flux.2-klein-4b-revision");
         bytes(jobs / "klein/one.png", "image-one");
         const auto meta = present_image(klein, {jobs / "klein/one.png"})
                               .at("image")
@@ -1842,7 +1849,10 @@ void job_units() {
         prepare_task(multi_ref, store, files, running);
         const auto& input = std::get<ImageRequest>(multi_ref.input);
         assert(input.reference && input.reference_sources.size() == 1);
-        assert(input.reference_sources[0].width == 256 && input.reference_sources[0].height == 256);
+        assert(
+            input.reference_sources[0].width == 256
+            && input.reference_sources[0].height == 256
+        );
         files.cleanup("multi-reference-image");
     }
     rejects([&] {

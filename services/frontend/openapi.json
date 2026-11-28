@@ -7,6 +7,17 @@
             "title": "Content",
             "type": "string"
           },
+          "reasoning_content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Content"
+          },
           "role": {
             "const": "assistant",
             "default": "assistant",
@@ -922,6 +933,17 @@
             ],
             "title": "Meta"
           },
+          "reasoning_content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Content"
+          },
           "role": {
             "const": "assistant",
             "title": "Role",
@@ -969,6 +991,12 @@
             ],
             "description": "Client-owned opaque conversation ID; omitted IDs never retain prefix state.",
             "title": "Conversation Id"
+          },
+          "include_reasoning": {
+            "default": false,
+            "description": "Stream and return Inkling 2 Mini reasoning_content separately from visible assistant text.",
+            "title": "Include Reasoning",
+            "type": "boolean"
           },
           "max_tokens": {
             "anyOf": [
@@ -1050,9 +1078,13 @@
             "anyOf": [
               {
                 "enum": [
+                  "none",
+                  "minimal",
                   "low",
                   "medium",
-                  "high"
+                  "high",
+                  "xhigh",
+                  "max"
                 ],
                 "type": "string"
               },

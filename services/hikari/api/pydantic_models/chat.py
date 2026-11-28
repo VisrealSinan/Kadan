@@ -208,8 +208,8 @@ class ChatMessage(BaseModel):
             raise ValueError("Only tool messages may specify a tool name")
         parts = self.ordered_content()
         image_count = sum(isinstance(part, ChatImagePart) for part in parts)
-        if image_count and self.role != "user":
-            raise ValueError("Only user messages may contain images")
+        if image_count and self.role not in {"user", "tool"}:
+            raise ValueError("Only user and tool messages may contain images")
         if (
             not any(isinstance(part, ChatTextPart) and part.text for part in parts)
             and not image_count

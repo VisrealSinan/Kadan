@@ -13,6 +13,10 @@ export type AssistantMessage = {
    */
   content: string
   /**
+   * Reasoning Content
+   */
+  reasoning_content?: string | null
+  /**
    * Role
    */
   role?: 'assistant'
@@ -488,6 +492,10 @@ export type CompletionOutputMessage = {
    */
   meta?: string | null
   /**
+   * Reasoning Content
+   */
+  reasoning_content?: string | null
+  /**
    * Role
    */
   role: 'assistant'
@@ -511,6 +519,12 @@ export type CompletionRequest = {
    * Client-owned opaque conversation ID; omitted IDs never retain prefix state.
    */
   conversation_id?: string | null
+  /**
+   * Include Reasoning
+   *
+   * Stream and return Inkling 2 Mini reasoning_content separately from visible assistant text.
+   */
+  include_reasoning?: boolean
   /**
    * Max Tokens
    *
@@ -551,7 +565,8 @@ export type CompletionRequest = {
   /**
    * Reasoning Effort
    */
-  reasoning_effort?: 'low' | 'medium' | 'high' | null
+  reasoning_effort?:
+    'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null
   /**
    * Reasoning Tokens
    *

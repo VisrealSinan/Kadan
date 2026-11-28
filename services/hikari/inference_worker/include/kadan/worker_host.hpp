@@ -34,6 +34,10 @@ struct WorkerChannel {
     void content(const std::string& text) const {
         send({{"id", active}, {"state", "content"}, {"content", text}});
     }
+
+    void reasoning(const std::string& text) const {
+        send({{"id", active}, {"state", "reasoning"}, {"content", text}});
+    }
 };
 
 struct WorkerSpec {

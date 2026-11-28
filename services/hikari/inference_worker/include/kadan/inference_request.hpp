@@ -64,6 +64,7 @@ struct ChatRequest {
     std::optional<std::string> model, conversation_id, weight_variant;
     bool reuse_prefix = true;
     bool stream = false;
+    bool include_reasoning = false;
     bool context_supplied = false;
     std::optional<std::size_t> context_limit;
     std::optional<std::size_t> max_output_tokens;

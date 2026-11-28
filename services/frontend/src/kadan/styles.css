@@ -4584,6 +4584,29 @@ dialog.persona-modal {
 .work-meta-item.is-warn {
   color: var(--warn);
 }
+.work-meta-item.is-danger {
+  color: var(--danger);
+}
+.work-context-meter {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  gap: 5px;
+}
+.work-context-ring {
+  flex-shrink: 0;
+}
+.work-context-ring-track,
+.work-context-ring-fill {
+  fill: none;
+  stroke-width: 2;
+}
+.work-context-ring-track {
+  stroke: var(--line-strong);
+}
+.work-context-ring-fill {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
 .work-meta-btn {
   min-height: 30px;
   padding: 3px 8px;

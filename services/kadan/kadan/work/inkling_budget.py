@@ -1,10 +1,17 @@
-"""Explicit token budgeting and structured working-memory compaction for Inkling Work.
+"""Actual-token-anchored budgeting and two-tier context management for Inkling Work.
 
-Tracks estimated token consumption against Hikari's active `HIKARI_LLM_CONTEXT_LIMIT`
-before every step, never silently truncating or dropping messages. When a coding
-thread approaches context headroom, compacts older turns into a structured
-working-memory handoff (goal, modified files, verified checks, open blockers, next
-steps) and resets cleanly onto the byte-identical immutable static prefix.
+Tracks context usage against Hikari's active `HIKARI_LLM_CONTEXT_LIMIT` by anchoring
+to real token counts returned by Hikari (`stored_tokens` / `prefill_tokens + output_tokens`)
+and estimating only newly appended messages since the last observed step.
+
+Two-tier headroom management:
+- Tier 1 (`prune_history_for_headroom`, trigger 78%): zero-LLM-cost pruning that
+  drops `reasoning_content` from earlier completed user turns (strictly preserving
+  interleaved reasoning in the active turn) and collapses stale oversized tool outputs
+  older than the recent tail into 1-line stubs.
+- Tier 2 (`partition_messages_for_compaction` + `rebuild_compacted_messages`, trigger
+  86%): structured working-memory compaction onto the immutable static system prefix
+  without ever silently truncating or splitting tool-call groups.
 """
 
 from __future__ import annotations
@@ -19,14 +26,18 @@ DEFAULT_CONTEXT_LIMIT = 65_536
 MIN_CONTEXT_LIMIT = 4_096
 MAX_CONTEXT_LIMIT = 1_048_576
 
-# Conservative code/JSON token estimate so we compact before hitting Hikari's hard limit.
+# Conservative code/JSON token estimate for unmeasured deltas.
 CHARS_PER_TOKEN = 3.2
 IMAGE_TOKEN_ESTIMATE = 768
 MESSAGE_OVERHEAD_TOKENS = 12
-DEFAULT_OUTPUT_RESERVE_TOKENS = 4_096
-COMPACTION_TRIGGER_RATIO = 0.72
+DEFAULT_OUTPUT_RESERVE_TOKENS = 8_192
+PRUNE_TRIGGER_RATIO = 0.78
+PRUNE_TARGET_RATIO = 0.68
+COMPACTION_TRIGGER_RATIO = 0.86
 COMPACTION_MAX_SUMMARY_CHARS = 6_000
 COMPACTION_RECENT_TAIL_GROUPS = 2
+PRUNE_KEEP_RECENT_GROUPS = 6
+PRUNE_TOOL_OUTPUT_MIN_CHARS = 1_200
 
 COMPACTION_HANDOFF_PREFIX = (
     "[Working-memory compaction checkpoint]\n"
@@ -61,6 +72,9 @@ def estimate_text_tokens(text: str) -> int:
 
 def estimate_message_tokens(message: dict[str, Any]) -> int:
     tokens = MESSAGE_OVERHEAD_TOKENS
+    reasoning = message.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        tokens += estimate_text_tokens(reasoning) + 4
     content = message.get("content")
     if isinstance(content, str):
         tokens += estimate_text_tokens(content)
@@ -89,6 +103,42 @@ def estimate_messages_tokens(
     return tools_tokens + sum(estimate_message_tokens(msg) for msg in messages)
 
 
+@dataclass
+class TokenAnchor:
+    """Anchors prompt token estimates to the latest real Hikari token count."""
+
+    known_tokens: int = 0
+    message_count: int = 0
+
+    def update(self, *, known_tokens: int, message_count: int) -> None:
+        if known_tokens > 0 and message_count > 0:
+            self.known_tokens = int(known_tokens)
+            self.message_count = int(message_count)
+
+    def reset(self) -> None:
+        self.known_tokens = 0
+        self.message_count = 0
+
+
+def estimate_anchored_tokens(
+    messages: Sequence[dict[str, Any]],
+    *,
+    tools_tokens: int = 0,
+    anchor: TokenAnchor | None = None,
+) -> int:
+    """Use real Hikari tokens as base when valid, estimating only appended deltas."""
+    if (
+        anchor is not None
+        and anchor.known_tokens > 0
+        and 0 < anchor.message_count <= len(messages)
+    ):
+        delta = sum(
+            estimate_message_tokens(msg) for msg in messages[anchor.message_count :]
+        )
+        return anchor.known_tokens + delta
+    return estimate_messages_tokens(messages, tools_tokens=tools_tokens)
+
+
 @dataclass(frozen=True)
 class BudgetSnapshot:
     context_limit: int
@@ -98,6 +148,7 @@ class BudgetSnapshot:
     available_prompt_tokens: int
     headroom_tokens: int
     utilization: float
+    needs_prune: bool
     needs_compaction: bool
     exceeds_limit: bool
 
@@ -110,6 +161,7 @@ class BudgetSnapshot:
             "available_prompt_tokens": self.available_prompt_tokens,
             "headroom_tokens": self.headroom_tokens,
             "utilization": round(self.utilization, 3),
+            "needs_prune": self.needs_prune,
             "needs_compaction": self.needs_compaction,
             "exceeds_limit": self.exceeds_limit,
         }
@@ -121,12 +173,16 @@ def compute_budget_snapshot(
     context_limit: int,
     tools_tokens: int,
     reserved_output_tokens: int = DEFAULT_OUTPUT_RESERVE_TOKENS,
+    prune_ratio: float = PRUNE_TRIGGER_RATIO,
     compaction_ratio: float = COMPACTION_TRIGGER_RATIO,
+    anchor: TokenAnchor | None = None,
 ) -> BudgetSnapshot:
     limit = clamp_context_limit(context_limit)
-    reserve = min(reserved_output_tokens, max(512, limit // 4))
+    reserve = min(reserved_output_tokens, max(1024, limit // 4))
     available = max(512, limit - reserve)
-    prompt_tokens = estimate_messages_tokens(messages, tools_tokens=tools_tokens)
+    prompt_tokens = estimate_anchored_tokens(
+        messages, tools_tokens=tools_tokens, anchor=anchor
+    )
     headroom = available - prompt_tokens
     utilization = prompt_tokens / available
     return BudgetSnapshot(
@@ -137,6 +193,7 @@ def compute_budget_snapshot(
         available_prompt_tokens=available,
         headroom_tokens=headroom,
         utilization=utilization,
+        needs_prune=utilization >= prune_ratio,
         needs_compaction=utilization >= compaction_ratio,
         exceeds_limit=prompt_tokens > available,
     )
@@ -209,7 +266,6 @@ class WorkingMemoryTracker:
         else:
             lines.append("- None noted.")
 
-        # Extract brief highlights from the dropped messages for continuity.
         recent_notes: list[str] = []
         for msg in dropped_messages[-6:]:
             role = msg.get("role")
@@ -218,7 +274,7 @@ class WorkingMemoryTracker:
                 recent_notes.append(f"- ({role}) {content[:220]}")
         lines.extend(["", "## Next steps"])
         if self.unverified_edits:
-            lines.append("- Verify modified files with relevant tests/lint checks.")
+            lines.append("- Verify modified files if appropriate before concluding.")
         if recent_notes:
             lines.append("- Recent compacted context:")
             lines.extend(recent_notes[-4:])
@@ -296,6 +352,111 @@ def _group_atomic_messages(
             groups.append([msg])
             idx += 1
     return groups
+
+
+def prune_history_for_headroom(
+    messages: Sequence[dict[str, Any]],
+    *,
+    context_limit: int,
+    tools_tokens: int,
+    target_ratio: float = PRUNE_TARGET_RATIO,
+    keep_recent_groups: int = PRUNE_KEEP_RECENT_GROUPS,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Tier-1 zero-LLM pruning: strip older turns' reasoning and stale huge tool outputs.
+
+    Strictly preserves `messages[0]` (immutable system prompt) and all `reasoning_content`
+    within the active user turn.
+    """
+    if len(messages) <= 2 or messages[0].get("role") != "system":
+        return list(messages), {"changed": False}
+
+    before_tokens = estimate_messages_tokens(messages, tools_tokens=tools_tokens)
+    limit = clamp_context_limit(context_limit)
+    reserve = min(DEFAULT_OUTPUT_RESERVE_TOKENS, max(1024, limit // 4))
+    target_tokens = int(max(512, limit - reserve) * target_ratio)
+
+    # Identify index of the last user message so active-turn interleaved thinking stays untouched.
+    last_user_idx = 0
+    for idx, msg in enumerate(messages):
+        if idx > 0 and msg.get("role") == "user":
+            last_user_idx = idx
+
+    pruned: list[dict[str, Any]] = [dict(msg) for msg in messages]
+    stripped_reasoning = 0
+    pruned_tool_outputs = 0
+
+    # Pass 1: Strip reasoning_content from assistant messages in earlier completed user turns.
+    for idx in range(1, last_user_idx):
+        msg = pruned[idx]
+        if msg.get("role") == "assistant" and msg.get("reasoning_content"):
+            msg.pop("reasoning_content", None)
+            stripped_reasoning += 1
+
+    current_tokens = estimate_messages_tokens(pruned, tools_tokens=tools_tokens)
+
+    # Pass 2: Collapse oversized tool results (and old tool images) outside the recent tail.
+    if current_tokens > target_tokens:
+        groups = _group_atomic_messages(pruned[1:])
+        cutoff_group = max(0, len(groups) - keep_recent_groups)
+        rebuilt: list[dict[str, Any]] = [pruned[0]]
+        for g_idx, group in enumerate(groups):
+            if g_idx < cutoff_group:
+                for msg in group:
+                    if msg.get("role") == "tool":
+                        tool_name = str(msg.get("name") or "tool")
+                        content = msg.get("content")
+                        if (
+                            isinstance(content, str)
+                            and len(content) > PRUNE_TOOL_OUTPUT_MIN_CHARS
+                        ):
+                            first_line = next(
+                                (
+                                    ln.strip()
+                                    for ln in content.splitlines()
+                                    if ln.strip()
+                                ),
+                                "",
+                            )[:120]
+                            msg = {
+                                **msg,
+                                "content": (
+                                    f"[Earlier {tool_name} output ({len(content)} chars) pruned "
+                                    f"to preserve context headroom. Summary: {first_line}]"
+                                ),
+                            }
+                            pruned_tool_outputs += 1
+                        elif isinstance(content, list) and any(
+                            isinstance(p, dict) and p.get("type") == "image_url"
+                            for p in content
+                        ):
+                            text_summary = _plain_message_text(msg)[:200]
+                            msg = {
+                                **msg,
+                                "content": (
+                                    f"[Earlier {tool_name} image pruned to preserve context headroom: "
+                                    f"{text_summary}]"
+                                ),
+                            }
+                            pruned_tool_outputs += 1
+                    rebuilt.append(msg)
+            else:
+                rebuilt.extend(group)
+        pruned = rebuilt
+        current_tokens = estimate_messages_tokens(pruned, tools_tokens=tools_tokens)
+
+    changed = (stripped_reasoning > 0 or pruned_tool_outputs > 0) and (
+        current_tokens < before_tokens
+    )
+    return (
+        pruned if changed else list(messages),
+        {
+            "changed": changed,
+            "stripped_reasoning": stripped_reasoning,
+            "pruned_tool_outputs": pruned_tool_outputs,
+            "before_tokens": before_tokens,
+            "after_tokens": current_tokens if changed else before_tokens,
+        },
+    )
 
 
 def partition_messages_for_compaction(

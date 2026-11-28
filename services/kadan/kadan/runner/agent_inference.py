@@ -321,6 +321,7 @@ class HikariChatModel(BaseChatModel):
                         if not isinstance(delta, dict) or set(delta) - {
                             "role",
                             "content",
+                            "reasoning_content",
                             "tool_calls",
                         }:
                             raise ValueError("Expected text delta")
@@ -606,9 +607,8 @@ class AgentInference:
             "between 0.0 (definitely false) and 1.0 (definitely true). "
             "No markdown fences, explanation, or extra keys."
         )
-        user_prompt = (
-            f"Context:\n{cleaned_state[:7500]}\n\n"
-            "Criteria:\n" + "\n".join(criteria_lines)
+        user_prompt = f"Context:\n{cleaned_state[:7500]}\n\nCriteria:\n" + "\n".join(
+            criteria_lines
         )
         raw = await self.complete_text(
             [

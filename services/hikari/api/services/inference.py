@@ -45,7 +45,13 @@ class InferenceStream:
             raise InferenceFailure(self.job.stream_error, 502)
         yield {
             key: result[key]
-            for key in ("finish_reason", "timing", "cache", "tool_calls")
+            for key in (
+                "finish_reason",
+                "timing",
+                "cache",
+                "tool_calls",
+                "reasoning_content",
+            )
             if key in result
         }
 
@@ -145,9 +151,7 @@ class InferenceService:
         if not workers or checkpoint is None:
             error = "The language worker is unavailable."
         elif checkpoint.status != "complete":
-            error = (
-                "Download Chat & thinking in Kadan Server → AI models first."
-            )
+            error = "Download Chat & thinking in Kadan Server → AI models first."
         elif any(not worker.residency_known for worker in workers):
             error = "Language-model cleanup is unconfirmed."
         active = [

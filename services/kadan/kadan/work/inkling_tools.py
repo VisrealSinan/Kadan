@@ -1,14 +1,24 @@
-"""Compact, low-ambiguity coding tool surface tailored for Inkling 2 Mini.
+"""Lean, low-friction coding tool surface tailored for Inkling 2 Mini.
 
-Every tool schema is canonical and immutable so Hikari's static system+tool prefix
-stays strictly byte-identical across turns and threads. Tool outputs are capped with
-head/tail preservation before entering durable prompt history, and malformed arguments
-or failed edits return structured self-correction diagnostics instead of aborting.
+Every tool schema is hand-crafted, minimal, and canonical (~650 tokens vs ~1,774
+tokens for verbose auto-generated schemas) so Hikari's static system+tool prefix
+stays strictly byte-identical and lightweight across turns and threads.
+
+Capabilities:
+- 9 crisp coding tools: read_file, find_files, search_text, edit_file, write_file
+  (with optional append), run_command, git_inspect, view_image (native mmproj
+  multimodal tool result), and ask_user.
+- Null-tolerant argument normalization so explicit `null` for optional fields never
+  causes needless validation failures.
+- Trailing-whitespace-tolerant unique edit fallback plus nearby-line mismatch hints.
+- Proper recursive `**/` glob matching in find_files.
+- Head/tail bounded output capture (24k chars) and clean process-group teardown.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import difflib
 import fnmatch
 import json
@@ -17,19 +27,24 @@ import re
 import shutil
 import signal
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..runner.agent_inference import unique_fields
 
-MAX_TOOL_RESULT_CHARS = 12_000
-MAX_READ_LINES = 300
-MAX_FIND_RESULTS = 100
-MAX_SEARCH_MATCHES = 50
-DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
-MAX_COMMAND_TIMEOUT_SECONDS = 300
+MAX_TOOL_RESULT_CHARS = 24_000
+DEFAULT_READ_LINES = 300
+MAX_READ_LINES = 600
+MAX_FIND_RESULTS = 150
+MAX_SEARCH_MATCHES = 80
+DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
+MAX_COMMAND_TIMEOUT_SECONDS = 600
+MAX_VIEW_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_VIEW_IMAGE_PIXELS = 16_777_216
 
 IGNORED_DIRS = frozenset(
     {
@@ -48,174 +63,95 @@ IGNORED_DIRS = frozenset(
     }
 )
 
+READ_ONLY_TOOLS = frozenset(
+    {"read_file", "find_files", "search_text", "git_inspect", "view_image"}
+)
 
-class _StrictToolArgs(BaseModel):
+
+class _InklingToolArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-
-class ReadFileArgs(_StrictToolArgs):
-    path: str = Field(
-        min_length=1,
-        max_length=1024,
-        description="Relative path to the file inside the workspace.",
-    )
-    start_line: int = Field(
-        default=1,
-        ge=1,
-        description="1-based first line number to read (default 1).",
-    )
-    end_line: int | None = Field(
-        default=None,
-        ge=1,
-        description="1-based last line number (inclusive). Defaults to start_line + 199.",
-    )
-
-
-class FindFilesArgs(_StrictToolArgs):
-    pattern: str = Field(
-        default="**/*",
-        min_length=1,
-        max_length=256,
-        description="Glob pattern relative to path (for example '**/*.py' or '*.tsx').",
-    )
-    path: str = Field(
-        default=".",
-        min_length=1,
-        max_length=1024,
-        description="Subdirectory to search within (default '.').",
-    )
-    max_results: int = Field(
-        default=80,
-        ge=1,
-        le=MAX_FIND_RESULTS,
-        description="Maximum number of file paths to return.",
-    )
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_null_defaults(cls, data: Any) -> Any:
+        """Allow explicit null for optional fields that have a non-None default."""
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        for name, field_info in cls.model_fields.items():
+            if (
+                name in cleaned
+                and cleaned[name] is None
+                and not field_info.is_required()
+                and (
+                    field_info.default is not None
+                    or field_info.default_factory is not None
+                )
+            ):
+                cleaned.pop(name)
+        return cleaned
 
 
-class SearchTextArgs(_StrictToolArgs):
-    query: str = Field(
-        min_length=1,
-        max_length=512,
-        description="Text or regex pattern to search for.",
-    )
-    path: str = Field(
-        default=".",
-        min_length=1,
-        max_length=1024,
-        description="Subdirectory or file to search within (default '.').",
-    )
-    glob: str | None = Field(
-        default=None,
-        max_length=128,
-        description="Optional filename glob filter (for example '*.py').",
-    )
-    is_regex: bool = Field(
-        default=False,
-        description="Treat query as a regular expression when true.",
-    )
-    case_sensitive: bool = Field(
-        default=False,
-        description="Match case strictly when true.",
-    )
-    max_matches: int = Field(
-        default=40,
-        ge=1,
-        le=MAX_SEARCH_MATCHES,
-        description="Maximum number of matching lines to return.",
-    )
+class ReadFileArgs(_InklingToolArgs):
+    path: str = Field(min_length=1, max_length=1024)
+    start_line: int = Field(default=1, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
 
 
-class EditFileArgs(_StrictToolArgs):
-    path: str = Field(
-        min_length=1,
-        max_length=1024,
-        description="Relative path to an existing file to edit.",
-    )
-    old_text: str = Field(
-        min_length=1,
-        max_length=100_000,
-        description="Exact existing text to replace (must match uniquely unless replace_all is true).",
-    )
-    new_text: str = Field(
-        max_length=100_000,
-        description="Replacement text (empty string deletes old_text).",
-    )
-    replace_all: bool = Field(
-        default=False,
-        description="Replace every occurrence of old_text when true.",
-    )
+class FindFilesArgs(_InklingToolArgs):
+    pattern: str = Field(default="**/*", min_length=1, max_length=256)
+    path: str = Field(default=".", min_length=1, max_length=1024)
+    max_results: int = Field(default=100, ge=1, le=MAX_FIND_RESULTS)
 
 
-class WriteFileArgs(_StrictToolArgs):
-    path: str = Field(
-        min_length=1,
-        max_length=1024,
-        description="Relative path to create or overwrite inside the workspace.",
-    )
-    content: str = Field(
-        max_length=200_000,
-        description="Complete file content to write.",
-    )
+class SearchTextArgs(_InklingToolArgs):
+    query: str = Field(min_length=1, max_length=512)
+    path: str = Field(default=".", min_length=1, max_length=1024)
+    glob: str | None = Field(default=None, max_length=128)
+    is_regex: bool = Field(default=False)
+    case_sensitive: bool = Field(default=False)
+    max_matches: int = Field(default=50, ge=1, le=MAX_SEARCH_MATCHES)
 
 
-class RunCommandArgs(_StrictToolArgs):
-    command: str = Field(
-        min_length=1,
-        max_length=4000,
-        description="Shell command to run inside the workspace.",
-    )
-    cwd: str | None = Field(
-        default=None,
-        max_length=1024,
-        description="Optional subdirectory relative to workspace root.",
-    )
+class EditFileArgs(_InklingToolArgs):
+    path: str = Field(min_length=1, max_length=1024)
+    old_text: str = Field(min_length=1, max_length=200_000)
+    new_text: str = Field(max_length=200_000)
+    replace_all: bool = Field(default=False)
+
+
+class WriteFileArgs(_InklingToolArgs):
+    path: str = Field(min_length=1, max_length=1024)
+    content: str = Field(max_length=500_000)
+    append: bool = Field(default=False)
+
+
+class RunCommandArgs(_InklingToolArgs):
+    command: str = Field(min_length=1, max_length=8000)
+    cwd: str | None = Field(default=None, max_length=1024)
     timeout_seconds: int = Field(
         default=DEFAULT_COMMAND_TIMEOUT_SECONDS,
         ge=1,
         le=MAX_COMMAND_TIMEOUT_SECONDS,
-        description="Maximum execution time in seconds (default 60, max 300).",
     )
 
 
-class GitInspectArgs(_StrictToolArgs):
-    mode: Literal["status", "diff", "log"] = Field(
-        default="status",
-        description="Git view to inspect: 'status', 'diff', or 'log'.",
-    )
-    path: str | None = Field(
-        default=None,
-        max_length=1024,
-        description="Optional relative file or directory path filter.",
-    )
-    staged: bool = Field(
-        default=False,
-        description="When mode is 'diff', inspect staged changes (--cached).",
-    )
-    max_commits: int = Field(
-        default=10,
-        ge=1,
-        le=30,
-        description="When mode is 'log', maximum number of commits to show.",
-    )
+class GitInspectArgs(_InklingToolArgs):
+    mode: Literal["status", "diff", "log"] = Field(default="status")
+    path: str | None = Field(default=None, max_length=1024)
+    staged: bool = Field(default=False)
+    max_commits: int = Field(default=10, ge=1, le=30)
 
 
-class AskUserArgs(_StrictToolArgs):
-    question: str = Field(
-        min_length=1,
-        max_length=4000,
-        description="Clear, plain-language question for the user.",
-    )
-    title: str = Field(
-        default="Question",
-        min_length=1,
-        max_length=120,
-        description="Short heading shown on the question card.",
-    )
-    options: list[str] = Field(
-        default_factory=list,
-        max_length=8,
-        description="Optional short choices the user can click.",
-    )
+class ViewImageArgs(_InklingToolArgs):
+    path: str = Field(min_length=1, max_length=1024)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class AskUserArgs(_InklingToolArgs):
+    question: str = Field(min_length=1, max_length=4000)
+    title: str = Field(default="Question", min_length=1, max_length=120)
+    options: list[str] = Field(default_factory=list, max_length=8)
 
 
 TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
@@ -226,83 +162,182 @@ TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
     "write_file": WriteFileArgs,
     "run_command": RunCommandArgs,
     "git_inspect": GitInspectArgs,
+    "view_image": ViewImageArgs,
     "ask_user": AskUserArgs,
 }
 
-_TOOL_DESCRIPTIONS: dict[str, str] = {
-    "read_file": (
-        "Read lines from a workspace file with 1-based line numbers. "
-        "Use explicit line ranges for large files."
-    ),
-    "find_files": (
-        "List files in the workspace matching a glob pattern, skipping .git and build folders."
-    ),
-    "search_text": (
-        "Search text or regex patterns across workspace files, returning path:line matches."
-    ),
-    "edit_file": (
-        "Replace an exact snippet in an existing file. Returns nearby lines on mismatch so you can self-correct."
-    ),
-    "write_file": (
-        "Create a new file or overwrite an existing file with complete contents."
-    ),
-    "run_command": (
-        "Execute a shell command scoped to the workspace with bounded output capture and timeout."
-    ),
-    "git_inspect": (
-        "Inspect repository status, diff, or recent commit log without running arbitrary shell commands."
-    ),
-    "ask_user": (
-        "Pause and ask the user a clarifying question when blocked or when a product decision is needed."
-    ),
-}
 
-
-def _compact_schema(model: type[BaseModel]) -> dict[str, Any]:
-    """Build a minimal, deterministic JSON schema without redundant titles."""
-    raw = model.model_json_schema()
-    properties: dict[str, Any] = {}
-    for prop_name in sorted(raw.get("properties", {})):
-        prop = dict(raw["properties"][prop_name])
-        prop.pop("title", None)
-        properties[prop_name] = prop
-    schema: dict[str, Any] = {
+def _fn_schema(
+    name: str,
+    description: str,
+    properties: dict[str, Any],
+    required: list[str] | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
         "type": "object",
-        "properties": properties,
+        "properties": {k: properties[k] for k in sorted(properties)},
         "additionalProperties": False,
     }
-    required = raw.get("required")
     if required:
-        schema["required"] = sorted(required)
-    return schema
+        params["required"] = sorted(required)
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": params,
+        },
+    }
 
 
-def _build_static_tool_schemas() -> tuple[dict[str, Any], ...]:
-    schemas: list[dict[str, Any]] = []
-    for name in (
+# Hand-crafted minimal, immutable schemas (~650 tokens total vs ~1,774 from Pydantic).
+INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
+    _fn_schema(
         "read_file",
+        "Read 1-based line ranges from a workspace file (up to 600 lines per call).",
+        {
+            "path": {"type": "string", "description": "Workspace file path."},
+            "start_line": {
+                "type": "integer",
+                "description": "1-based start line (default 1).",
+            },
+            "end_line": {
+                "type": "integer",
+                "description": "1-based inclusive end line.",
+            },
+        },
+        required=["path"],
+    ),
+    _fn_schema(
         "find_files",
+        "List workspace files matching a glob pattern (skips .git and build dirs).",
+        {
+            "pattern": {
+                "type": "string",
+                "description": "Glob pattern (default '**/*').",
+            },
+            "path": {"type": "string", "description": "Subdirectory (default '.')."},
+            "max_results": {
+                "type": "integer",
+                "description": "Max files (default 100).",
+            },
+        },
+    ),
+    _fn_schema(
         "search_text",
+        "Search text or regex across workspace files, returning path:line matches.",
+        {
+            "query": {"type": "string", "description": "Search text or regex."},
+            "path": {
+                "type": "string",
+                "description": "Subdirectory or file (default '.').",
+            },
+            "glob": {
+                "type": "string",
+                "description": "Optional filename glob (e.g. '*.py').",
+            },
+            "is_regex": {"type": "boolean", "description": "Treat query as regex."},
+            "case_sensitive": {
+                "type": "boolean",
+                "description": "Match case strictly.",
+            },
+            "max_matches": {"type": "integer", "description": "Max hits (default 50)."},
+        },
+        required=["query"],
+    ),
+    _fn_schema(
         "edit_file",
+        "Replace an exact snippet in an existing file. Returns nearby lines on mismatch.",
+        {
+            "path": {"type": "string", "description": "Existing file path."},
+            "old_text": {"type": "string", "description": "Existing text to replace."},
+            "new_text": {"type": "string", "description": "Replacement text."},
+            "replace_all": {
+                "type": "boolean",
+                "description": "Replace every occurrence.",
+            },
+        },
+        required=["path", "old_text", "new_text"],
+    ),
+    _fn_schema(
         "write_file",
+        "Create, overwrite, or append to a file inside the workspace.",
+        {
+            "path": {"type": "string", "description": "File path to write."},
+            "content": {
+                "type": "string",
+                "description": "File content to write or append.",
+            },
+            "append": {
+                "type": "boolean",
+                "description": "Append to existing file instead of overwriting.",
+            },
+        },
+        required=["path", "content"],
+    ),
+    _fn_schema(
         "run_command",
+        "Run a shell command in the workspace with timeout and bounded output.",
+        {
+            "command": {"type": "string", "description": "Shell command to run."},
+            "cwd": {
+                "type": "string",
+                "description": "Optional workspace subdirectory.",
+            },
+            "timeout_seconds": {
+                "type": "integer",
+                "description": "Timeout in seconds (default 120, max 600).",
+            },
+        },
+        required=["command"],
+    ),
+    _fn_schema(
         "git_inspect",
+        "Read-only Git status, diff, or commit log.",
+        {
+            "mode": {"type": "string", "enum": ["status", "diff", "log"]},
+            "path": {"type": "string", "description": "Optional path filter."},
+            "staged": {
+                "type": "boolean",
+                "description": "Show staged diff (--cached).",
+            },
+            "max_commits": {
+                "type": "integer",
+                "description": "Max commits for log (default 10).",
+            },
+        },
+    ),
+    _fn_schema(
+        "view_image",
+        "Inspect a PNG or JPEG image in the workspace (e.g. rendered UI or game screenshot) using vision.",
+        {
+            "path": {
+                "type": "string",
+                "description": "Path to a PNG or JPEG file in the workspace.",
+            },
+            "note": {
+                "type": "string",
+                "description": "Optional note about what to inspect.",
+            },
+        },
+        required=["path"],
+    ),
+    _fn_schema(
         "ask_user",
-    ):
-        schemas.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": _TOOL_DESCRIPTIONS[name],
-                    "parameters": _compact_schema(TOOL_ARG_MODELS[name]),
-                },
-            }
-        )
-    return tuple(schemas)
+        "Pause and ask the user a clarifying question when blocked on a decision.",
+        {
+            "question": {"type": "string", "description": "Plain-language question."},
+            "title": {"type": "string", "description": "Short heading."},
+            "options": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional clickable choices.",
+            },
+        },
+        required=["question"],
+    ),
+)
 
-
-INKLING_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = _build_static_tool_schemas()
 INKLING_TOOL_NAMES: tuple[str, ...] = tuple(
     item["function"]["name"] for item in INKLING_TOOL_SCHEMAS
 )
@@ -407,7 +442,8 @@ def validate_tool_arguments(
 def resolve_workspace_path(working_dir: Path, path_str: str) -> Path:
     """Resolve `path_str` inside `working_dir`, preventing symlink or '..' escape."""
     root = working_dir.resolve()
-    raw = Path(path_str)
+    cleaned = path_str.strip()
+    raw = Path(cleaned)
     candidate = (raw if raw.is_absolute() else root / raw).resolve()
     if not candidate.is_relative_to(root):
         raise ValueError(f"Path '{path_str}' is outside the project workspace.")
@@ -421,6 +457,40 @@ def _relative_display(root: Path, target: Path) -> str:
         return str(target)
 
 
+def glob_matches(rel_posix: str, pattern: str) -> bool:
+    """Match a POSIX relative path against a glob pattern with proper `**/` semantics."""
+    pat = pattern.strip().lstrip("./")
+    if not pat or pat in ("*", "**", "**/*"):
+        return True
+    path_parts = tuple(p for p in rel_posix.split("/") if p)
+    pat_parts = tuple(p for p in pat.split("/") if p)
+
+    # Simple filename-only pattern (no `/`) matches either basename or full path.
+    if len(pat_parts) == 1 and pat_parts[0] != "**":
+        return fnmatch.fnmatch(path_parts[-1], pat_parts[0]) or fnmatch.fnmatch(
+            rel_posix, pat_parts[0]
+        )
+
+    def _match(pi: int, qi: int) -> bool:
+        while qi < len(pat_parts):
+            seg = pat_parts[qi]
+            if seg == "**":
+                # Zero or more path segments.
+                if qi + 1 == len(pat_parts):
+                    return True
+                for next_pi in range(pi, len(path_parts) + 1):
+                    if _match(next_pi, qi + 1):
+                        return True
+                return False
+            if pi >= len(path_parts) or not fnmatch.fnmatch(path_parts[pi], seg):
+                return False
+            pi += 1
+            qi += 1
+        return pi == len(path_parts)
+
+    return _match(0, 0)
+
+
 def find_nearby_lines(
     content: str, needle: str, *, max_candidates: int = 2, context_lines: int = 2
 ) -> list[dict[str, Any]]:
@@ -432,7 +502,6 @@ def find_nearby_lines(
     window = max(1, min(len(needle_lines), len(file_lines)))
     needle_norm = "\n".join(line.strip() for line in needle_lines)
     scored: list[tuple[float, int, int]] = []
-    # Scan bounded windows (cap iterations on huge files).
     step = 1 if len(file_lines) <= 2000 else max(1, len(file_lines) // 2000)
     for idx in range(0, len(file_lines) - window + 1, step):
         chunk = "\n".join(line.strip() for line in file_lines[idx : idx + window])
@@ -465,6 +534,40 @@ def find_nearby_lines(
     return results
 
 
+def _find_trailing_ws_unique_span(content: str, needle: str) -> tuple[int, int] | None:
+    """If `needle` misses only due to trailing whitespace per line, find its unique byte span."""
+    needle_lines = needle.splitlines()
+    if not needle_lines:
+        return None
+    norm_needle = [line.rstrip(" \t") for line in needle_lines]
+    file_lines_ke = content.splitlines(keepends=True)
+    if len(file_lines_ke) < len(norm_needle):
+        return None
+    norm_file = [line.rstrip("\r\n").rstrip(" \t") for line in file_lines_ke]
+    window = len(norm_needle)
+
+    matches: list[int] = []
+    for idx in range(len(norm_file) - window + 1):
+        if norm_file[idx : idx + window] == norm_needle:
+            matches.append(idx)
+            if len(matches) > 1:
+                return None
+    if len(matches) != 1:
+        return None
+
+    start_line = matches[0]
+    start_char = sum(len(file_lines_ke[i]) for i in range(start_line))
+    end_char = sum(len(file_lines_ke[i]) for i in range(start_line + window))
+    # Preserve the trailing newline behavior of `needle`.
+    if not needle.endswith(("\n", "\r")):
+        last_line = file_lines_ke[start_line + window - 1]
+        if last_line.endswith("\r\n"):
+            end_char -= 2
+        elif last_line.endswith(("\n", "\r")):
+            end_char -= 1
+    return start_char, end_char
+
+
 @dataclass
 class ToolExecutionResult:
     ok: bool
@@ -473,6 +576,7 @@ class ToolExecutionResult:
     truncated: bool = False
     file_change: tuple[str, Literal["created", "modified"]] | None = None
     exit_code: int | None = None
+    image_data_url: str | None = None
     data: dict[str, Any] = field(default_factory=dict)
 
 
@@ -529,6 +633,9 @@ class InklingToolset:
         if tool_name == "git_inspect":
             assert isinstance(args, GitInspectArgs)
             return await self._git_inspect(args)
+        if tool_name == "view_image":
+            assert isinstance(args, ViewImageArgs)
+            return await asyncio.to_thread(self._view_image, args)
         return ToolExecutionResult(
             ok=False,
             is_error=True,
@@ -564,13 +671,20 @@ class InklingToolset:
             return ToolExecutionResult(
                 ok=False,
                 is_error=True,
-                output=f"'{args.path}' appears to be a binary file ({len(raw)} bytes).",
+                output=(
+                    f"'{args.path}' appears to be a binary file ({len(raw)} bytes). "
+                    "Use view_image if it is a PNG or JPEG image."
+                ),
             )
         text = raw.decode("utf-8", errors="replace")
         lines = text.splitlines()
         total_lines = len(lines)
         start = args.start_line
-        requested_end = args.end_line if args.end_line is not None else start + 199
+        requested_end = (
+            args.end_line
+            if args.end_line is not None
+            else start + DEFAULT_READ_LINES - 1
+        )
         if requested_end < start:
             return ToolExecutionResult(
                 ok=False,
@@ -620,9 +734,7 @@ class InklingToolset:
             for fname in sorted(filenames):
                 full = current / fname
                 rel_to_base = full.relative_to(base).as_posix()
-                if fnmatch.fnmatch(rel_to_base, pattern) or (
-                    pattern.startswith("**/") and fnmatch.fnmatch(fname, pattern[3:])
-                ):
+                if glob_matches(rel_to_base, pattern):
                     matches.append(_relative_display(self.working_dir, full))
                     if len(matches) >= args.max_results:
                         truncated = True
@@ -786,6 +898,18 @@ class InklingToolset:
         rel = _relative_display(self.working_dir, target)
         count = content.count(args.old_text)
         if count == 0:
+            # Safe trailing-whitespace fallback when the span matches uniquely.
+            if not args.replace_all:
+                span = _find_trailing_ws_unique_span(content, args.old_text)
+                if span is not None:
+                    start, end = span
+                    updated = content[:start] + args.new_text + content[end:]
+                    target.write_text(updated, encoding="utf-8")
+                    return ToolExecutionResult(
+                        ok=True,
+                        output=f"Edited {rel} (1 replacement, matched ignoring trailing whitespace).",
+                        file_change=(rel, "modified"),
+                    )
             nearby = find_nearby_lines(content, args.old_text)
             diagnostic = {
                 "ok": False,
@@ -806,7 +930,6 @@ class InklingToolset:
                 ok=False, is_error=True, output=output, truncated=capped
             )
         if count > 1 and not args.replace_all:
-            # Find 1-based line numbers of all matches for disambiguation.
             match_lines: list[int] = []
             offset = 0
             while True:
@@ -852,6 +975,19 @@ class InklingToolset:
             return ToolExecutionResult(ok=False, is_error=True, output=str(exc))
         existed = target.exists()
         target.parent.mkdir(parents=True, exist_ok=True)
+        if args.append and existed:
+            with target.open("a", encoding="utf-8") as handle:
+                handle.write(args.content)
+            total_text = target.read_text(encoding="utf-8", errors="replace")
+            rel = _relative_display(self.working_dir, target)
+            return ToolExecutionResult(
+                ok=True,
+                output=(
+                    f"Appended {len(args.content)} chars to {rel} "
+                    f"(now {len(total_text.splitlines())} lines, {len(total_text)} chars)."
+                ),
+                file_change=(rel, "modified"),
+            )
         target.write_text(args.content, encoding="utf-8")
         rel = _relative_display(self.working_dir, target)
         change_type: Literal["created", "modified"] = (
@@ -862,6 +998,75 @@ class InklingToolset:
             ok=True,
             output=f"{'Updated' if existed else 'Created'} {rel} ({line_count} lines, {len(args.content)} chars).",
             file_change=(rel, change_type),
+        )
+
+    def _view_image(self, args: ViewImageArgs) -> ToolExecutionResult:
+        try:
+            target = resolve_workspace_path(self.working_dir, args.path)
+        except ValueError as exc:
+            return ToolExecutionResult(ok=False, is_error=True, output=str(exc))
+        if not target.is_file():
+            return ToolExecutionResult(
+                ok=False,
+                is_error=True,
+                output=f"Image file not found: {args.path}",
+            )
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            return ToolExecutionResult(
+                ok=False,
+                is_error=True,
+                output=f"Could not read '{args.path}': {exc}",
+            )
+        if not raw or len(raw) > MAX_VIEW_IMAGE_BYTES:
+            return ToolExecutionResult(
+                ok=False,
+                is_error=True,
+                output=f"Image '{args.path}' is empty or exceeds the 20 MiB limit.",
+            )
+        try:
+            with Image.open(BytesIO(raw)) as img:
+                fmt = (img.format or "").upper()
+                if fmt not in ("PNG", "JPEG"):
+                    return ToolExecutionResult(
+                        ok=False,
+                        is_error=True,
+                        output=f"Unsupported image format '{fmt or 'unknown'}'. Only PNG and JPEG are supported.",
+                    )
+                width, height = img.size
+                if width <= 0 or height <= 0 or width * height > MAX_VIEW_IMAGE_PIXELS:
+                    return ToolExecutionResult(
+                        ok=False,
+                        is_error=True,
+                        output=f"Image '{args.path}' dimensions ({width}x{height}) exceed the 16 megapixel limit.",
+                    )
+                img.load()
+                if fmt == "PNG":
+                    png_bytes = raw
+                else:
+                    buf = BytesIO()
+                    img.convert("RGB").save(buf, format="PNG")
+                    png_bytes = buf.getvalue()
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+            return ToolExecutionResult(
+                ok=False,
+                is_error=True,
+                output=f"Could not decode image '{args.path}': {exc}",
+            )
+
+        data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode(
+            "ascii"
+        )
+        rel = _relative_display(self.working_dir, target)
+        note_suffix = (
+            f" ({args.note.strip()})" if args.note and args.note.strip() else ""
+        )
+        return ToolExecutionResult(
+            ok=True,
+            output=f"Loaded image {rel} ({width}x{height} {fmt}){note_suffix}.",
+            image_data_url=data_url,
+            data={"path": rel, "width": width, "height": height, "format": fmt},
         )
 
     async def _run_command(self, args: RunCommandArgs) -> ToolExecutionResult:

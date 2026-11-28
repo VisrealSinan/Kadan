@@ -100,7 +100,7 @@ class CompletionRequestTests(unittest.TestCase):
             )
 
     def test_reasoning_effort_accepts_valid_levels_and_rejects_unknown_controls(self):
-        for level in ("low", "medium", "high"):
+        for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
             body = CompletionRequest(
                 messages=[{"role": "user", "content": "Hello"}],
                 reasoning_effort=level,
@@ -117,6 +117,34 @@ class CompletionRequestTests(unittest.TestCase):
                         **{field: value},
                     )
                 self.assertEqual(error.exception.errors()[0]["type"], "extra_forbidden")
+
+    def test_tool_message_accepts_multimodal_image_parts(self):
+        from api.pydantic_models.chat import ChatImagePart
+
+        with patch(
+            "api.pydantic_models.chat.normalize_image_data_url",
+            side_effect=lambda url: url,
+        ):
+            request = CompletionRequest(
+                messages=[
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_img",
+                        "name": "view_image",
+                        "content": [
+                            {"type": "text", "text": "Screenshot 1280x720"},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": "data:image/png;base64,abc"},
+                            },
+                        ],
+                    }
+                ]
+            )
+            parts = request.messages[0].ordered_content()
+            self.assertEqual(parts[0].text, "Screenshot 1280x720")
+            self.assertIsInstance(parts[1], ChatImagePart)
+            self.assertEqual(parts[1].image_url.url, "data:image/png;base64,abc")
 
     def test_sampling_parameters_validate_and_forward_to_chat_task(self):
         from api.pydantic_models.inference_task import ChatTask
@@ -343,6 +371,72 @@ class CompletionResponseTests(unittest.IsolatedAsyncioTestCase):
                         for event in events[:-1]
                     )
                 )
+
+    async def test_include_reasoning_streams_deltas_preserves_json_and_attaches_timing(
+        self,
+    ):
+        from api.routes.v1.chat.completions import completion_response
+
+        async def stream():
+            yield {"reasoning_delta": "Step 1: inspect files. "}
+            yield {"reasoning_delta": "Step 2: edit."}
+            yield {"content": "Done."}
+            yield {
+                "finish_reason": "stop",
+                "cache": {"hit": True, "stored_tokens": 320, "reason": "live_hit"},
+                "timing": {
+                    "prefill_ms": 14.5,
+                    "thinking_tokens": 12,
+                    "output_tokens": 3,
+                },
+            }
+
+        identity = {"id": "chatcmpl-reason", "created": 1, "model": "inkling"}
+        frames = [
+            frame async for frame in chunks(stream(), identity, include_reasoning=True)
+        ]
+        events = [json.loads(frame.removeprefix("data: ")) for frame in frames[:-1]]
+        reasoning_text = "".join(
+            event["choices"][0]["delta"].get("reasoning_content", "")
+            for event in events
+        )
+        self.assertEqual(reasoning_text, "Step 1: inspect files. Step 2: edit.")
+        self.assertEqual(
+            events[-1]["timing"],
+            {"prefill_ms": 14.5, "thinking_tokens": 12, "output_tokens": 3},
+        )
+        self.assertEqual(events[-1]["cache"]["stored_tokens"], 320)
+
+        # When include_reasoning=False (default), reasoning deltas are omitted.
+        suppressed = [
+            frame async for frame in chunks(stream(), identity, include_reasoning=False)
+        ]
+        suppressed_events = [
+            json.loads(frame.removeprefix("data: ")) for frame in suppressed[:-1]
+        ]
+        self.assertFalse(
+            any(
+                "reasoning_content" in event["choices"][0]["delta"]
+                for event in suppressed_events
+            )
+        )
+
+        # Non-streaming JSON response includes reasoning_content when present.
+        response = completion_response(
+            identity,
+            {
+                "text": "Done.",
+                "reasoning_content": "Thought through it.",
+                "finish_reason": "stop",
+            },
+        ).model_dump()
+        self.assertEqual(
+            response["message"]["reasoning_content"], "Thought through it."
+        )
+        self.assertEqual(
+            response["choices"][0]["message"]["reasoning_content"],
+            "Thought through it.",
+        )
 
 
 class SubscriptionCompletionTests(unittest.IsolatedAsyncioTestCase):

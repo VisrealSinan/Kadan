@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from api.pydantic_models.chat import ChatMessage, ChatTool
 from api.pydantic_models.inference_task import (
     LlmModel,
+    ReasoningEffort,
     WeightVariant,
     inkling_model_variant,
 )
@@ -34,6 +35,10 @@ class CompletionRequest(BaseModel):
         description="Optional local Inkling 2 Mini weight variant ('base' or 'abliterated') hot-swapped in place without reloading the language worker; omitted uses the configured default.",
     )
     stream: bool = False
+    include_reasoning: bool = Field(
+        default=False,
+        description="Stream and return Inkling 2 Mini reasoning_content separately from visible assistant text.",
+    )
     conversation_id: str | None = Field(
         default=None,
         min_length=1,
@@ -55,7 +60,7 @@ class CompletionRequest(BaseModel):
         strict=True,
         description="Reasoning is closed after this many tokens so the reply keeps its share of max_tokens.",
     )
-    reasoning_effort: Literal["low", "medium", "high"] | None = None
+    reasoning_effort: ReasoningEffort | None = None
     temperature: float | None = Field(
         default=None,
         ge=0.0,
@@ -148,6 +153,9 @@ class OutputToolCall(BaseModel):
 class AssistantMessage(BaseModel):
     role: Literal["assistant"] = "assistant"
     content: str
+    reasoning_content: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     tool_calls: list[OutputToolCall] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -174,6 +182,9 @@ class CompletionOutputMessage(BaseModel):
     role: Literal["assistant"]
     text: str
     meta: str | None = None
+    reasoning_content: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     tool_calls: list[OutputToolCall] | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -245,13 +256,21 @@ def observe_generation(measurement, event):
             measurement[target] = cache[source]
 
 
-async def chunks(stream, identity, measurement=None, request_started=None):
+async def chunks(
+    stream,
+    identity,
+    measurement=None,
+    request_started=None,
+    *,
+    include_reasoning: bool = False,
+):
     measurement = {} if measurement is None else measurement
 
-    def chunk(delta, finish_reason=None, cache=None):
+    def chunk(delta, finish_reason=None, cache=None, timing=None):
         return event_frame(
             {
                 **({"cache": cache} if cache is not None else {}),
+                **({"timing": timing} if timing is not None else {}),
                 **identity,
                 "object": "chat.completion.chunk",
                 "choices": [
@@ -263,6 +282,7 @@ async def chunks(stream, identity, measurement=None, request_started=None):
     yield chunk({"role": "assistant", "content": ""})
     finish = None
     cache = None
+    timing = None
     next_call = 0
     try:
         async for event in stream:
@@ -275,6 +295,8 @@ async def chunks(stream, identity, measurement=None, request_started=None):
                 measurement["stream_ttft_ms"] = (
                     time.monotonic() - request_started
                 ) * 1000
+            if include_reasoning and event.get("reasoning_delta"):
+                yield chunk({"reasoning_content": event["reasoning_delta"]})
             if "content" in event:
                 yield chunk({"content": event["content"]})
             if event.get("tool_calls"):
@@ -286,11 +308,13 @@ async def chunks(stream, identity, measurement=None, request_started=None):
                 yield chunk({"tool_calls": calls})
             if "cache" in event:
                 cache = event["cache"]
+            if "timing" in event:
+                timing = event["timing"]
             if "finish_reason" in event:
                 finish = event["finish_reason"]
         if finish not in ("stop", "length", "tool_calls"):
             raise InferenceFailure("Generation ended without a terminal event.", 502)
-        yield chunk({}, finish, cache)
+        yield chunk({}, finish, cache, timing)
         yield "data: [DONE]\n\n"
     except InferenceFailure as exc:
         yield event_frame(
@@ -338,6 +362,7 @@ async def create_completion(body: CompletionRequest, request: Request):
                 identity,
                 measurement,
                 request.scope.get("kadan_request_started", time.monotonic()),
+                include_reasoning=body.include_reasoning,
             ),
             stream,
         )
@@ -351,15 +376,21 @@ async def create_completion(body: CompletionRequest, request: Request):
 
 def completion_response(identity, result):
     text = result["text"]
+    reasoning = result.get("reasoning_content") or None
     return CompletionResponse(
         **identity,
         message=CompletionOutputMessage(
-            role="assistant", text=text, tool_calls=result.get("tool_calls") or None
+            role="assistant",
+            text=text,
+            reasoning_content=reasoning,
+            tool_calls=result.get("tool_calls") or None,
         ),
         choices=[
             CompletionChoice(
                 message=AssistantMessage(
-                    content=text, tool_calls=result.get("tool_calls") or None
+                    content=text,
+                    reasoning_content=reasoning,
+                    tool_calls=result.get("tool_calls") or None,
                 ),
                 finish_reason=result["finish_reason"],
             )

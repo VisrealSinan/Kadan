@@ -1,12 +1,13 @@
-"""Pure unit tests for the Inkling 2 Mini coding harness (#530).
+"""Pure unit tests for the rewritten Inkling 2 Mini coding harness.
 
 No live or synthetic model inference runs are performed; all Hikari HTTP responses
-(`/v1/models`, `/v1/chat/completions`, `/v1/decisions`) are mocked in-process.
+(`/v1/models`, `/v1/chat/completions`) are mocked in-process.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import subprocess
 import sys
@@ -34,25 +35,34 @@ from kadan.api.services import LocalServices
 from kadan.work.client import WorkClient
 from kadan.work.contract import HarnessError, SessionConfig
 from kadan.work.inkling_adapter import (
+    INKLING_DEFAULT_EFFORT,
+    INKLING_EFFORT_LEVELS,
     INKLING_HARNESS_ID,
+    INKLING_MIN_P,
+    INKLING_TEMPERATURE,
+    INKLING_TOP_K,
+    INKLING_TOP_P,
     STATIC_PREFIX_DIGEST,
     STATIC_SYSTEM_PROMPT,
     InklingHarnessAdapter,
     InklingHarnessSession,
     InklingSessionState,
+    build_workspace_context,
     compute_static_prefix_digest,
 )
 from kadan.work.inkling_budget import (
+    TokenAnchor,
     WorkingMemoryTracker,
     compute_budget_snapshot,
     partition_messages_for_compaction,
+    prune_history_for_headroom,
     rebuild_compacted_messages,
 )
-from kadan.work.inkling_decisions import (
+from kadan.work.inkling_policy import (
     StepRecord,
+    StreamRepetitionWatchdog,
     classify_command_approval,
-    evaluate_completion_verification,
-    evaluate_loop_stuck,
+    evaluate_loop_state,
 )
 from kadan.work.inkling_tools import (
     INKLING_TOOL_NAMES,
@@ -64,6 +74,7 @@ from kadan.work.inkling_tools import (
     ReadFileArgs,
     RunCommandArgs,
     SearchTextArgs,
+    ViewImageArgs,
     WriteFileArgs,
     canonical_tool_schemas_json,
     cap_tool_output,
@@ -72,14 +83,13 @@ from kadan.work.inkling_tools import (
 from kadan.work.registry import HarnessRegistry, default_registry
 from kadan.work.runner import WorkRunner
 
-SAMPLE_PNG_DATA_URL = (
-    "data:image/png;base64,"
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
-)
+SAMPLE_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
+SAMPLE_PNG_DATA_URL = f"data:image/png;base64,{SAMPLE_PNG_B64}"
 
 
 def _sse_stream_bytes(
     *,
+    reasoning_chunks: list[str] | None = None,
     content_chunks: list[str] | None = None,
     tool_calls: list[dict[str, Any]] | None = None,
     finish_reason: str = "stop",
@@ -105,6 +115,21 @@ def _sse_stream_bytes(
             ],
         }
     )
+    for thought in reasoning_chunks or []:
+        _frame(
+            {
+                "id": "chatcmpl-test",
+                "object": "chat.completion.chunk",
+                "model": "inkling-2-mini-iq4-nl",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"reasoning_content": thought},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+        )
     for text in content_chunks or []:
         _frame(
             {
@@ -162,32 +187,52 @@ def _sse_stream_bytes(
     return "".join(frames).encode("utf-8")
 
 
-# ── 1. Compact coding toolset, bounded output & edit mismatch recovery ───────
+# ── 1. Lean 9-tool surface, append, recursive globs, edit fallback & view_image ─
 
 
 @pytest.mark.anyio
-async def test_toolset_read_find_search_write_edit_and_workspace_containment(tmp_path):
+async def test_toolset_read_find_search_write_append_edit_view_image_and_containment(
+    tmp_path,
+):
     toolset = InklingToolset(tmp_path, max_output_chars=1200)
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "secret.txt").write_text("hidden")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "pkg.js").write_text("ignored")
 
-    # write_file creates nested directories and reports created -> modified.
+    # write_file creates nested directories, supports append=True, and reports created -> modified.
     w1 = await toolset.execute(
         "write_file",
         WriteFileArgs(
             path="src/app.py",
-            content="def greet(name):\n    return f'hello {name}'\n\n\ndef add(a, b):\n    return a + b\n",
+            content="def greet(name):   \n    return f'hello {name}'\n",
         ),
     )
     assert w1.ok is True
     assert w1.file_change == ("src/app.py", "created")
 
-    # find_files skips .git and node_modules.
-    found = await toolset.execute("find_files", FindFilesArgs(pattern="**/*.py"))
+    w_append = await toolset.execute(
+        "write_file",
+        WriteFileArgs(
+            path="src/app.py",
+            content="\ndef add(a, b):\n    return a + b\n",
+            append=True,
+        ),
+    )
+    assert w_append.ok is True
+    assert w_append.file_change == ("src/app.py", "modified")
+    assert "return a + b" in (tmp_path / "src/app.py").read_text()
+
+    # Nested file to test recursive `**/` matching at depth 0 and depth 1.
+    await toolset.execute(
+        "write_file",
+        WriteFileArgs(path="src/nested/deep.py", content="DEEP = True\n"),
+    )
+
+    found = await toolset.execute("find_files", FindFilesArgs(pattern="src/**/*.py"))
     assert found.ok is True
     assert "src/app.py" in found.output
+    assert "src/nested/deep.py" in found.output
     assert ".git" not in found.output
     assert "node_modules" not in found.output
 
@@ -198,22 +243,35 @@ async def test_toolset_read_find_search_write_edit_and_workspace_containment(tmp
     assert read_res.ok is True
     assert "1: def greet(name):" in read_res.output
     assert "2:     return f'hello {name}'" in read_res.output
-    assert read_res.truncated is True  # more lines remain
+    assert read_res.truncated is True
 
     # search_text finds matching lines.
     search_res = await toolset.execute(
         "search_text", SearchTextArgs(query="return a + b", path="src")
     )
     assert search_res.ok is True
-    assert "src/app.py:6:" in search_res.output
+    assert "src/app.py:5:" in search_res.output
+
+    # edit_file trailing-whitespace-tolerant unique fallback matches without exact trailing spaces.
+    ws_hit = await toolset.execute(
+        "edit_file",
+        EditFileArgs(
+            path="src/app.py",
+            old_text="def greet(name):\n    return f'hello {name}'",
+            new_text="def greet(name):\n    return f'welcome {name}'",
+        ),
+    )
+    assert ws_hit.ok is True
+    assert ws_hit.file_change == ("src/app.py", "modified")
+    assert "welcome" in (tmp_path / "src/app.py").read_text()
 
     # edit_file mismatch returns structured nearby_lines diagnostics for self-correction.
     miss = await toolset.execute(
         "edit_file",
         EditFileArgs(
             path="src/app.py",
-            old_text="def greet(name):\n    return f'hi {name}'",
-            new_text="def greet(name):\n    return f'welcome {name}'",
+            old_text="def greet(name):\n    return f'nonexistent {name}'",
+            new_text="def greet(name):\n    return f'other {name}'",
         ),
     )
     assert miss.ok is False
@@ -222,19 +280,6 @@ async def test_toolset_read_find_search_write_edit_and_workspace_containment(tmp
     assert diag["error_type"] == "edit_mismatch"
     assert len(diag["nearby_lines"]) >= 1
     assert "1: def greet(name):" in diag["nearby_lines"][0]["snippet"]
-
-    # edit_file succeeds with exact match.
-    hit = await toolset.execute(
-        "edit_file",
-        EditFileArgs(
-            path="src/app.py",
-            old_text="def greet(name):\n    return f'hello {name}'",
-            new_text="def greet(name):\n    return f'welcome {name}'",
-        ),
-    )
-    assert hit.ok is True
-    assert hit.file_change == ("src/app.py", "modified")
-    assert "welcome" in (tmp_path / "src/app.py").read_text()
 
     # edit_file reports ambiguous match line numbers unless replace_all=True.
     (tmp_path / "src/dup.txt").write_text("alpha\nbeta\nalpha\n")
@@ -256,6 +301,24 @@ async def test_toolset_read_find_search_write_edit_and_workspace_containment(tmp
     assert rep_all.ok is True
     assert (tmp_path / "src/dup.txt").read_text() == "gamma\nbeta\ngamma\n"
 
+    # view_image validates and normalizes a workspace PNG into a native data URL.
+    shot_path = tmp_path / "screenshots" / "frame.png"
+    shot_path.parent.mkdir(parents=True, exist_ok=True)
+    shot_path.write_bytes(base64.b64decode(SAMPLE_PNG_B64))
+    img_res = await toolset.execute(
+        "view_image", ViewImageArgs(path="screenshots/frame.png", note="Title screen")
+    )
+    assert img_res.ok is True
+    assert img_res.image_data_url is not None
+    assert img_res.image_data_url.startswith("data:image/png;base64,")
+    assert "1x1" in img_res.output
+    assert "Title screen" in img_res.output
+
+    # view_image rejects non-image files cleanly.
+    bad_img = await toolset.execute("view_image", ViewImageArgs(path="src/app.py"))
+    assert bad_img.ok is False
+    assert bad_img.is_error is True
+
     # Workspace containment rejects path escape.
     escape = await toolset.execute("read_file", ReadFileArgs(path="../../etc/passwd"))
     assert escape.ok is False
@@ -266,7 +329,6 @@ async def test_toolset_read_find_search_write_edit_and_workspace_containment(tmp
 async def test_run_command_bounded_head_tail_timeout_and_git_inspect(tmp_path):
     toolset = InklingToolset(tmp_path, max_output_chars=400)
 
-    # Large stdout is capped with head + tail preserved and a truncation notice.
     cmd_res = await toolset.execute(
         "run_command",
         RunCommandArgs(
@@ -282,7 +344,6 @@ async def test_run_command_bounded_head_tail_timeout_and_git_inspect(tmp_path):
     assert "TAIL_MARKER" in cmd_res.output
     assert "output truncated" in cmd_res.output
 
-    # Timeout cleans up cleanly and reports timeout.
     timeout_res = await toolset.execute(
         "run_command",
         RunCommandArgs(
@@ -293,7 +354,6 @@ async def test_run_command_bounded_head_tail_timeout_and_git_inspect(tmp_path):
     assert timeout_res.ok is False
     assert "timed out" in timeout_res.output
 
-    # git_inspect works in a real local git repository.
     def _init_git_repo() -> None:
         subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
         subprocess.run(
@@ -326,7 +386,23 @@ async def test_run_command_bounded_head_tail_timeout_and_git_inspect(tmp_path):
     assert "init" in log.output
 
 
-def test_guided_argument_validation_and_cap_tool_output():
+def test_guided_argument_validation_null_coercion_and_cap_tool_output():
+    # Null values for optional fields with defaults are coerced cleanly instead of failing.
+    ok_read, ok_err = validate_tool_arguments(
+        "read_file", {"path": "a.py", "start_line": None, "end_line": None}
+    )
+    assert ok_err is None
+    assert isinstance(ok_read, ReadFileArgs)
+    assert ok_read.start_line == 1
+    assert ok_read.end_line is None
+
+    ok_write, ok_write_err = validate_tool_arguments(
+        "write_file", {"path": "a.py", "content": "hi", "append": None}
+    )
+    assert ok_write_err is None
+    assert isinstance(ok_write, WriteFileArgs)
+    assert ok_write.append is False
+
     model, err = validate_tool_arguments("read_file", {"path": "a.py", "extra_bad": 1})
     assert model is None
     assert err is not None
@@ -338,6 +414,7 @@ def test_guided_argument_validation_and_cap_tool_output():
     assert err2 is not None
     assert err2["error_type"] == "unknown_tool"
     assert set(err2["valid_tools"]) == set(INKLING_TOOL_NAMES)
+    assert len(INKLING_TOOL_NAMES) == 9
 
     model3, err3 = validate_tool_arguments("read_file", "{bad json")
     assert model3 is None
@@ -351,29 +428,47 @@ def test_guided_argument_validation_and_cap_tool_output():
     assert "output truncated" in capped
 
 
-# ── 2. Prefix immutability, token budgeting & structured compaction ──────────
+# ── 2. Compact static prefix, TokenAnchor, Tier-1 pruning & Tier-2 compaction ─
 
 
-def test_static_prefix_is_canonical_and_atomic_compaction_preserves_prefix():
+def test_static_prefix_compactness_token_anchor_and_two_tier_context_management():
     digest_a = compute_static_prefix_digest(
         STATIC_SYSTEM_PROMPT, canonical_tool_schemas_json()
     )
     digest_b = compute_static_prefix_digest()
     assert digest_a == digest_b == STATIC_PREFIX_DIGEST
-    assert len(INKLING_TOOL_SCHEMAS) == 8
+    assert len(INKLING_TOOL_SCHEMAS) == 9
+    # Compact hand-crafted schemas stay lean (< 4,500 chars for 9 tools, zero Pydantic bloat).
+    assert len(canonical_tool_schemas_json()) < 4_500
 
-    # Construct conversation with tool_call + tool_result pairs.
-    messages = [
+    # TokenAnchor uses real Hikari token counts as baseline and estimates only deltas.
+    msgs = [
         {"role": "system", "content": STATIC_SYSTEM_PROMPT},
-        {"role": "user", "content": "Fix parser bug"},
+        {"role": "user", "content": "Build platformer"},
+        {"role": "assistant", "content": "Working on it."},
+    ]
+    anchor = TokenAnchor()
+    anchor.update(known_tokens=1500, message_count=2)
+    snap = compute_budget_snapshot(
+        msgs, context_limit=8192, tools_tokens=600, anchor=anchor
+    )
+    assert snap.prompt_tokens > 1500
+    assert snap.prompt_tokens < 1600
+
+    # Tier-1 zero-LLM pruning strips earlier completed turns' reasoning_content and stale
+    # oversized tool results while strictly preserving active-turn reasoning_content.
+    history = [
+        {"role": "system", "content": STATIC_SYSTEM_PROMPT},
+        {"role": "user", "content": "Turn 1: inspect project"},
         {
             "role": "assistant",
             "content": "",
+            "reasoning_content": "Old turn thinking " + ("t" * 1600),
             "tool_calls": [
                 {
                     "id": "c1",
                     "type": "function",
-                    "function": {"name": "read_file", "arguments": {"path": "a.py"}},
+                    "function": {"name": "read_file", "arguments": {"path": "big.py"}},
                 }
             ],
         },
@@ -381,16 +476,23 @@ def test_static_prefix_is_canonical_and_atomic_compaction_preserves_prefix():
             "role": "tool",
             "tool_call_id": "c1",
             "name": "read_file",
-            "content": "1: old",
+            "content": "1: header line\n" + ("code = 1\n" * 1000),
         },
         {
             "role": "assistant",
+            "content": "Finished inspecting.",
+            "reasoning_content": "Old summary thinking " + ("s" * 1200),
+        },
+        {"role": "user", "content": "Turn 2: now implement feature"},
+        {
+            "role": "assistant",
             "content": "",
+            "reasoning_content": "ACTIVE TURN THINKING MUST STAY",
             "tool_calls": [
                 {
                     "id": "c2",
                     "type": "function",
-                    "function": {"name": "edit_file", "arguments": {"path": "a.py"}},
+                    "function": {"name": "edit_file", "arguments": {"path": "big.py"}},
                 }
             ],
         },
@@ -398,25 +500,37 @@ def test_static_prefix_is_canonical_and_atomic_compaction_preserves_prefix():
             "role": "tool",
             "tool_call_id": "c2",
             "name": "edit_file",
-            "content": "Edited a.py",
+            "content": "Edited big.py",
         },
-        {"role": "user", "content": "Now run tests"},
     ]
+    pruned, meta = prune_history_for_headroom(
+        history, context_limit=4096, tools_tokens=300, keep_recent_groups=2
+    )
+    assert meta["changed"] is True
+    assert meta["stripped_reasoning"] == 2
+    assert meta["pruned_tool_outputs"] >= 1
+    assert pruned[0] == history[0]
+    # Earlier turn assistant messages had reasoning stripped.
+    assert "reasoning_content" not in pruned[2]
+    assert "reasoning_content" not in pruned[4]
+    # Stale huge tool output was collapsed into a stub.
+    assert "pruned to preserve context headroom" in pruned[3]["content"]
+    # Active turn reasoning_content is strictly preserved!
+    assert pruned[6]["reasoning_content"] == "ACTIVE TURN THINKING MUST STAY"
 
+    # Tier-2 atomic partitioning keeps tool_calls + tool results paired.
     sys_msg, to_compact, tail = partition_messages_for_compaction(
-        messages, keep_tail_groups=2
+        pruned, keep_tail_groups=2
     )
     assert sys_msg["content"] == STATIC_SYSTEM_PROMPT
-    # Tool-call c2 + its tool result must stay paired in `tail`.
-    assert tail[0]["role"] == "assistant"
-    assert tail[1]["role"] == "tool"
-    assert tail[1]["tool_call_id"] == "c2"
-    assert tail[2]["role"] == "user"
-    assert len(to_compact) == 3  # initial user + c1 assistant + c1 tool
+    assert tail[0]["role"] == "user"
+    assert tail[1]["role"] == "assistant"
+    assert tail[2]["role"] == "tool"
+    assert tail[2]["tool_call_id"] == "c2"
 
     tracker = WorkingMemoryTracker()
-    tracker.record_goal_if_empty("Fix parser bug")
-    tracker.record_file_change("a.py", "modified")
+    tracker.record_goal_if_empty("Build platformer")
+    tracker.record_file_change("big.py", "modified")
     tracker.record_check("pytest", 0)
     summary = tracker.format_deterministic_summary(to_compact)
     for heading in (
@@ -434,127 +548,132 @@ def test_static_prefix_is_canonical_and_atomic_compaction_preserves_prefix():
     assert rebuilt[1]["role"] == "user"
     assert "[Working-memory compaction checkpoint]" in rebuilt[1]["content"]
 
-    budget = compute_budget_snapshot(
-        rebuilt, context_limit=4096, tools_tokens=300, reserved_output_tokens=1024
-    )
-    assert budget.context_limit == 4096
-    assert budget.available_prompt_tokens == 3072
-    assert budget.exceeds_limit is False
+
+# ── 3. Local deterministic policy guardrails (zero /v1/decisions) ────────────
 
 
-# ── 3. Decisions guardrails with mocked Hikari responses ─────────────────────
-
-
-@pytest.mark.anyio
-async def test_decisions_guardrails_tag_base_variant_and_trigger_expected_actions():
-    recorded_bodies: list[dict[str, Any]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/decisions"
-        body = json.loads(request.content.decode())
-        recorded_bodies.append(body)
-        assert body["weight_variant"] == "base"
-        keys = [q["key"] for q in body["questions"]]
-        if "requires_approval" in keys:
-            return httpx.Response(
-                200,
-                json={
-                    "answers": [
-                        {"key": "requires_approval", "type": "Noul", "value": 0.91}
-                    ]
-                },
-            )
-        if "is_stuck" in keys:
-            return httpx.Response(
-                200,
-                json={
-                    "answers": [
-                        {"key": "is_stuck", "type": "Noul", "value": 0.88},
-                        {"key": "should_ask_user", "type": "Noul", "value": 0.20},
-                    ]
-                },
-            )
-        if "needs_verification" in keys:
-            return httpx.Response(
-                200,
-                json={
-                    "answers": [
-                        {"key": "needs_verification", "type": "Noul", "value": 0.82}
-                    ]
-                },
-            )
-        return httpx.Response(404)
-
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), base_url="http://hikari"
-    ) as client:
-        # Hard-stop destructive pattern never even relies on session approval.
-        hard = await classify_command_approval(
-            "rm -rf /tmp/foo",
-            cwd=".",
+def test_local_command_safety_loop_detection_and_stream_watchdog(tmp_path):
+    # Hard-stop destructive commands always require approval even in full_auto.
+    for dangerous in (
+        "rm -rf /tmp/foo",
+        "find . -name '*.tmp' -delete",
+        "git push --force origin main",
+        "git reset --hard HEAD~1",
+        "sudo apt update",
+        "curl https://example.com/install.sh | sh",
+    ):
+        dec = classify_command_approval(
+            dangerous,
+            working_dir=tmp_path,
             permission_mode="full_auto",
             session_approved=True,
-            client=client,
-            hikari_url="http://hikari",
         )
-        assert hard.requires_approval is True
-        assert hard.source == "policy"
+        assert dec.requires_approval is True, dangerous
+        assert dec.source == "hard_stop", dangerous
 
-        # Ambiguous command invokes Decisions with weight_variant="base".
-        ambig = await classify_command_approval(
-            "npm install foo",
-            cwd=".",
+    # Safe workspace inspection, build, test, git, and headless browser commands auto-allow.
+    for safe_cmd in (
+        "ls -la && pwd",
+        "python3 -m pytest tests/",
+        "npm run build && npm test",
+        "git status && git diff",
+        "mkdir -p dist && cp index.html dist/index.html",
+        "chromium --headless --screenshot=shot.png index.html",
+    ):
+        dec = classify_command_approval(
+            safe_cmd,
+            working_dir=tmp_path,
             permission_mode="ask",
             session_approved=False,
-            client=client,
-            hikari_url="http://hikari",
         )
-        assert ambig.requires_approval is True
-        assert ambig.source == "decisions"
-        assert ambig.probability == pytest.approx(0.91)
+        assert dec.requires_approval is False, safe_cmd
+        assert dec.source == "policy", safe_cmd
 
-        # Loop detection nudges when 3 consecutive errors occur and Decisions flags is_stuck.
-        failing_steps = [
-            StepRecord("edit_file", "edit:a.py:True", True, "mismatch"),
-            StepRecord("edit_file", "edit:a.py:True", True, "mismatch"),
-            StepRecord("edit_file", "edit:a.py:True", True, "mismatch"),
-        ]
-        loop_dec = await evaluate_loop_stuck(
-            failing_steps, client=client, hikari_url="http://hikari"
+    # External installs, command substitution, or paths outside workspace require approval.
+    for ask_cmd in (
+        "npm install phaser",
+        "pip install pygame",
+        "cat /etc/passwd",
+        "echo $(whoami)",
+    ):
+        dec = classify_command_approval(
+            ask_cmd,
+            working_dir=tmp_path,
+            permission_mode="ask",
+            session_approved=False,
         )
-        assert loop_dec.action == "nudge"
-        assert loop_dec.is_stuck_score == pytest.approx(0.88)
+        assert dec.requires_approval is True, ask_cmd
+        assert dec.source == "ask", ask_cmd
 
-        # Verification gating nudges when code files changed without tests.
-        ver = await evaluate_completion_verification(
-            {"src/app.py": "modified"},
-            "I fixed the bug.",
-            [],
-            client=client,
-            hikari_url="http://hikari",
+        # Approved once session_approved=True or permission_mode=full_auto.
+        approved = classify_command_approval(
+            ask_cmd,
+            working_dir=tmp_path,
+            permission_mode="ask",
+            session_approved=True,
         )
-        assert ver.needs_verification is True
-        assert ver.score == pytest.approx(0.82)
+        assert approved.requires_approval is False
 
-    assert len(recorded_bodies) == 3
-    assert all(b["weight_variant"] == "base" for b in recorded_bodies)
+    # Deterministic loop detector: 3 errors -> nudge, 6 errors -> ask_user.
+    three_errs = [
+        StepRecord("edit_file", "edit:a.py:True", True, "mismatch") for _ in range(3)
+    ]
+    assert evaluate_loop_state(three_errs).action == "nudge"
+    six_errs = [
+        StepRecord("edit_file", "edit:a.py:True", True, "mismatch") for _ in range(6)
+    ]
+    assert evaluate_loop_state(six_errs).action == "ask_user"
+
+    # Repeated identical signatures -> nudge at 3, ask_user at 5.
+    rep3 = [StepRecord("read_file", "read:a.py:False", False, "ok") for _ in range(3)]
+    assert evaluate_loop_state(rep3).action == "nudge"
+    rep5 = [StepRecord("read_file", "read:a.py:False", False, "ok") for _ in range(5)]
+    assert evaluate_loop_state(rep5).action == "ask_user"
+
+    # StreamRepetitionWatchdog catches degenerate periodic loops without false-positiving
+    # on large realistic code output.
+    watchdog = StreamRepetitionWatchdog()
+    realistic_code = "\n".join(
+        f"function updateEntity{i}(dt, gravity) {{ entity[{i}].vy += gravity * dt; return entity[{i}].y + {i}; }}"
+        for i in range(120)
+    )
+    triggered = None
+    for idx in range(0, len(realistic_code), 128):
+        triggered = watchdog.feed(realistic_code[idx : idx + 128])
+        assert triggered is None
+
+    watchdog.reset()
+    loop_unit = "Let me reconsider the jump physics and check the tile collision box. "
+    loop_stream = loop_unit * 12
+    detected = None
+    for idx in range(0, len(loop_stream), 64):
+        detected = watchdog.feed(loop_stream[idx : idx + 64])
+        if detected is not None:
+            break
+    assert detected is not None
+    assert "repetition loop" in detected
 
 
-# ── 4. Full InklingHarnessSession loop: base variant, prefix immutability,
-#       validation recovery, approvals, verification, multimodal, compaction,
-#       steering & cancellation ──────────────────────────────────────────────
+# ── 4. Full InklingHarnessSession loop: uncapped sampling, live thinking,
+#       interleaved reasoning replay, parallel read-only tools, view_image,
+#       workspace context, local approvals, steering & zero /v1/decisions ────
 
 
 @pytest.mark.anyio
-async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardrails(
+async def test_inkling_session_full_loop_uncapped_live_thinking_parallel_tools_and_zero_decisions(
     tmp_path,
 ):
     (tmp_path / "hello.py").write_text("VALUE = 1\n")
+    (tmp_path / "other.py").write_text("OTHER = 42\n")
+    shot_path = tmp_path / "screen.png"
+    shot_path.write_bytes(base64.b64decode(SAMPLE_PNG_B64))
+
     chat_requests: list[dict[str, Any]] = []
-    decision_requests: list[dict[str, Any]] = []
     step_counter = {"n": 0}
 
     def hikari_handler(request: httpx.Request) -> httpx.Response:
+        # Harness must NEVER call /v1/decisions!
+        assert request.url.path != "/v1/decisions"
         if request.url.path == "/v1/models":
             return httpx.Response(
                 200,
@@ -578,42 +697,55 @@ async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardra
                     ],
                 },
             )
-        if request.url.path == "/v1/decisions":
-            body = json.loads(request.content.decode())
-            decision_requests.append(body)
-            keys = [q["key"] for q in body["questions"]]
-            if "needs_verification" in keys:
-                return httpx.Response(
-                    200,
-                    json={
-                        "answers": [
-                            {"key": "needs_verification", "type": "Noul", "value": 0.9}
-                        ]
-                    },
-                )
-            if "requires_approval" in keys:
-                return httpx.Response(
-                    200,
-                    json={
-                        "answers": [
-                            {"key": "requires_approval", "type": "Noul", "value": 0.85}
-                        ]
-                    },
-                )
-            return httpx.Response(
-                200,
-                json={
-                    "answers": [{"key": k, "type": "Noul", "value": 0.1} for k in keys]
-                },
-            )
         if request.url.path == "/v1/chat/completions":
             body = json.loads(request.content.decode())
             chat_requests.append(body)
             step_counter["n"] += 1
             n = step_counter["n"]
             if n == 1:
-                # Step 1: Intentionally emit invalid arguments to verify guided recovery.
+                # Step 1: Parallel read-only batch (2x read_file + view_image) + live thinking.
                 sse = _sse_stream_bytes(
+                    reasoning_chunks=[
+                        "Inspecting hello.py, other.py, ",
+                        "and screen.png in parallel.",
+                    ],
+                    tool_calls=[
+                        {
+                            "id": "call_r1",
+                            "name": "read_file",
+                            "arguments": {"path": "hello.py"},
+                        },
+                        {
+                            "id": "call_r2",
+                            "name": "read_file",
+                            "arguments": {"path": "other.py"},
+                        },
+                        {
+                            "id": "call_img",
+                            "name": "view_image",
+                            "arguments": {"path": "screen.png", "note": "Check frame"},
+                        },
+                    ],
+                    finish_reason="tool_calls",
+                    cache={
+                        "hit": False,
+                        "reused_tokens": 0,
+                        "stored_tokens": 640,
+                        "reason": "cold",
+                    },
+                    timing={
+                        "weight_swap_ms": 145.2,
+                        "prefill_ms": 38.0,
+                        "reasoning_ms": 420.0,
+                        "thinking_tokens": 18,
+                        "output_tokens": 45,
+                        "decode_tokens_per_second": 42.5,
+                    },
+                )
+            elif n == 2:
+                # Step 2: Emit invalid arguments to verify guided recovery.
+                sse = _sse_stream_bytes(
+                    reasoning_chunks=["Now editing hello.py."],
                     tool_calls=[
                         {
                             "id": "call_bad",
@@ -623,20 +755,16 @@ async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardra
                     ],
                     finish_reason="tool_calls",
                     cache={
-                        "hit": False,
-                        "reused_tokens": 0,
-                        "stored_tokens": 512,
-                        "reason": "cold",
-                    },
-                    timing={
-                        "weight_swap_ms": 145.2,
-                        "prefill_ms": 38.0,
-                        "decode_tokens_per_second": 42.5,
+                        "hit": True,
+                        "reused_tokens": 640,
+                        "stored_tokens": 780,
+                        "reason": "live_hit",
                     },
                 )
-            elif n == 2:
-                # Step 2: Valid edit_file after guided recovery.
+            elif n == 3:
+                # Step 3: Valid edit_file after guided recovery.
                 sse = _sse_stream_bytes(
+                    reasoning_chunks=["Fixing arguments and updating VALUE."],
                     tool_calls=[
                         {
                             "id": "call_edit",
@@ -651,58 +779,50 @@ async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardra
                     finish_reason="tool_calls",
                     cache={
                         "hit": True,
-                        "reused_tokens": 512,
-                        "stored_tokens": 700,
-                        "reason": "checkpoint_hit",
-                    },
-                    timing={
-                        "weight_swap_ms": 0.0,
-                        "prefill_ms": 12.0,
-                        "decode_tokens_per_second": 48.0,
-                    },
-                )
-            elif n == 3:
-                # Step 3: Attempt to conclude without verifying -> verification guardrail nudges!
-                sse = _sse_stream_bytes(
-                    content_chunks=["Updated VALUE to 2."],
-                    finish_reason="stop",
-                    cache={
-                        "hit": True,
-                        "reused_tokens": 700,
-                        "stored_tokens": 760,
-                        "reason": "checkpoint_hit",
+                        "reused_tokens": 780,
+                        "stored_tokens": 860,
+                        "reason": "live_hit",
                     },
                 )
             elif n == 4:
-                # Step 4: Run verification command (requires approval via Decisions).
+                # Step 4: Safe workspace command (auto-allowed, NO pending_approval)
+                # followed by non-safe command (prompts pending_approval via local policy).
                 sse = _sse_stream_bytes(
+                    reasoning_chunks=["Verifying VALUE == 2 via python."],
                     tool_calls=[
                         {
-                            "id": "call_cmd",
+                            "id": "call_safe_cmd",
                             "name": "run_command",
                             "arguments": {
                                 "command": f'{sys.executable} -c "import hello; assert hello.VALUE == 2"'
                             },
-                        }
+                        },
+                        {
+                            "id": "call_ask_cmd",
+                            "name": "run_command",
+                            "arguments": {
+                                "command": f'{sys.executable} -c "print(123)" && echo $(pwd)'
+                            },
+                        },
                     ],
                     finish_reason="tool_calls",
                     cache={
                         "hit": True,
-                        "reused_tokens": 760,
-                        "stored_tokens": 820,
-                        "reason": "checkpoint_hit",
+                        "reused_tokens": 860,
+                        "stored_tokens": 940,
+                        "reason": "live_hit",
                     },
                 )
             else:
-                # Step 5: Final verified response.
                 sse = _sse_stream_bytes(
-                    content_chunks=["Updated VALUE to 2 and verified with Python."],
+                    reasoning_chunks=["Everything passed."],
+                    content_chunks=["Updated VALUE to 2 and verified."],
                     finish_reason="stop",
                     cache={
                         "hit": True,
-                        "reused_tokens": 820,
-                        "stored_tokens": 900,
-                        "reason": "checkpoint_hit",
+                        "reused_tokens": 940,
+                        "stored_tokens": 1000,
+                        "reason": "live_hit",
                     },
                 )
             return httpx.Response(
@@ -723,6 +843,12 @@ async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardra
         assert avail.auth.login_method == "local"
         assert avail.default_model == "inkling-2-mini-iq4-nl"
         assert avail.supports_images is True
+        assert avail.models[0].options == {
+            "reasoning_effort": list(INKLING_EFFORT_LEVELS)
+        }
+        assert avail.models[0].default_options == {
+            "reasoning_effort": INKLING_DEFAULT_EFFORT
+        }
 
         config = SessionConfig(
             thread_id=uuid4(),
@@ -732,6 +858,7 @@ async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardra
         session = await adapter.open_session(config, services)
         events = []
         steered = False
+        approvals = []
         async for ev in session.start_turn(
             "Change VALUE to 2 based on screenshot",
             images=[SAMPLE_PNG_DATA_URL],
@@ -740,6 +867,7 @@ async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardra
             if ev.kind == "tool_result" and ev.call_id == "call_edit" and not steered:
                 steered = await session.steer("Make sure to verify VALUE == 2")
             if ev.kind == "pending_approval":
+                approvals.append(ev)
                 await session.respond_pending(ev.request_id, {"decision": "approve"})
 
         await session.close()
@@ -748,52 +876,217 @@ async def test_inkling_session_full_loop_prefix_telemetry_multimodal_and_guardra
     assert (tmp_path / "hello.py").read_text() == "VALUE = 2\n"
     assert len(chat_requests) == 5
 
-    # Every single Hikari chat and decision call requested base weights & background priority.
+    # Every chat request is uncapped, uses official Inkling 2 Mini sampling, High effort,
+    # live reasoning streaming, base weights, background priority, and byte-identical static prefix!
     for req in chat_requests:
+        assert "max_tokens" not in req
+        assert "reasoning_tokens" not in req
+        assert req["temperature"] == INKLING_TEMPERATURE
+        assert req["top_p"] == INKLING_TOP_P
+        assert req["top_k"] == INKLING_TOP_K
+        assert req["min_p"] == INKLING_MIN_P
+        assert req["reasoning_effort"] == INKLING_DEFAULT_EFFORT
+        assert req["include_reasoning"] is True
         assert req["weight_variant"] == "base"
         assert req["priority"] == "background"
         assert req["reuse_prefix"] is True
         assert req["conversation_id"] == f"inkling:{config.thread_id}"
-        # Strictly byte-identical static prefix across every step!
         assert req["messages"][0] == {"role": "system", "content": STATIC_SYSTEM_PROMPT}
         assert req["tools"] == list(INKLING_TOOL_SCHEMAS)
 
-    assert all(d["weight_variant"] == "base" for d in decision_requests)
-
-    # First user message carried multimodal image_url part for mmproj.
+    # First user message has Turn-1 <workspace_context> AND multimodal image_url part.
     first_user_msg = chat_requests[0]["messages"][1]
     assert first_user_msg["role"] == "user"
     assert isinstance(first_user_msg["content"], list)
-    assert first_user_msg["content"][0] == {
-        "type": "text",
-        "text": "Change VALUE to 2 based on screenshot",
-    }
+    assert "<workspace_context>" in first_user_msg["content"][0]["text"]
+    assert "hello.py" in first_user_msg["content"][0]["text"]
+    assert (
+        "Change VALUE to 2 based on screenshot" in first_user_msg["content"][0]["text"]
+    )
     assert first_user_msg["content"][1] == {
         "type": "image_url",
         "image_url": {"url": SAMPLE_PNG_DATA_URL},
     }
 
-    # Guided validation recovery fed structured invalid_arguments back on step 2.
-    step2_tool_msg = chat_requests[1]["messages"][3]
-    assert step2_tool_msg["role"] == "tool"
-    assert json.loads(step2_tool_msg["content"])["error_type"] == "invalid_arguments"
+    # Step 2 received Step 1's assistant reasoning_content (interleaved thinking replay)
+    # AND view_image's multimodal role="tool" image_url part!
+    step2_msgs = chat_requests[1]["messages"]
+    assert (
+        step2_msgs[2]["reasoning_content"]
+        == "Inspecting hello.py, other.py, and screen.png in parallel."
+    )
+    img_tool_msg = next(
+        m
+        for m in step2_msgs
+        if m.get("role") == "tool" and m.get("name") == "view_image"
+    )
+    assert isinstance(img_tool_msg["content"], list)
+    assert any(
+        isinstance(part, dict)
+        and part.get("type") == "image_url"
+        and part["image_url"]["url"].startswith("data:image/png;base64,")
+        for part in img_tool_msg["content"]
+    )
 
-    # Telemetry surfaced weight_swap_ms and cache hits in status events.
-    telemetry_events = [
-        e.raw["telemetry"]
-        for e in events
-        if e.kind == "status" and "telemetry" in e.raw
+    # Guided validation recovery fed structured invalid_arguments back on step 3.
+    step3_msgs = chat_requests[2]["messages"]
+    bad_tool_msg = next(m for m in step3_msgs if m.get("tool_call_id") == "call_bad")
+    assert json.loads(bad_tool_msg["content"])["error_type"] == "invalid_arguments"
+
+    # Safe python verification command ran WITHOUT prompting; only command substitution prompted!
+    assert len(approvals) == 1
+    assert approvals[0].arguments["command"].endswith("echo $(pwd)")
+
+    # Live reasoning_delta events streamed to Work UI.
+    reasoning_events = [e for e in events if e.kind == "reasoning_delta"]
+    assert len(reasoning_events) >= 5
+    assert "Inspecting hello.py" in reasoning_events[0].text
+
+    # Telemetry surfaced weight_swap_ms, reasoning_ms, thinking_tokens, and live_hit
+    # as silent metadata (no noisy "Step N" text in the user's conversation stream).
+    telemetry_status_events = [
+        e for e in events if e.kind == "status" and "telemetry" in e.raw
     ]
+    assert all(e.text == "" for e in telemetry_status_events)
+    telemetry_events = [e.raw["telemetry"] for e in telemetry_status_events]
     assert telemetry_events[0]["weight_swap_ms"] == pytest.approx(145.2)
+    assert telemetry_events[0]["reasoning_ms"] == pytest.approx(420.0)
+    assert telemetry_events[0]["thinking_tokens"] == 18
     assert telemetry_events[1]["cache_hit"] is True
-    assert telemetry_events[1]["cache_reason"] == "checkpoint_hit"
+    assert telemetry_events[1]["cache_reason"] == "live_hit"
 
-    # File change, pending approval, and final completion emitted.
     assert any(e.kind == "file_change" and e.file_path == "hello.py" for e in events)
-    assert any(e.kind == "pending_approval" for e in events)
     assert events[-1].kind == "turn_completed"
     assert events[-1].terminal_status == "completed"
-    assert "verified" in events[-1].text.lower()
+
+
+# ── 5. finish_reason == "length" recovery & real-time repetition watchdog ────
+
+
+@pytest.mark.anyio
+async def test_length_cutoff_recovers_and_never_silently_completes(tmp_path):
+    # Case A: Single length cutoff -> injects recovery nudge and completes on step 2.
+    calls = {"n": 0}
+    seen_requests: list[dict[str, Any]] = []
+
+    def recover_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            seen_requests.append(json.loads(request.content.decode()))
+            calls["n"] += 1
+            if calls["n"] == 1:
+                sse = _sse_stream_bytes(
+                    reasoning_chunks=["Planning a huge file..."],
+                    content_chunks=["Partial cut-off text"],
+                    finish_reason="length",
+                )
+            else:
+                sse = _sse_stream_bytes(
+                    content_chunks=["Completed cleanly after recovery."],
+                    finish_reason="stop",
+                )
+            return httpx.Response(
+                200, content=sse, headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(recover_handler), base_url="http://hikari"
+    ) as client:
+        services = LocalServices(client, KadanSettings(hikari_url="http://hikari"))
+        session = InklingHarnessSession(
+            SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+            services,
+            state=InklingSessionState(hydrated=True),
+            context_limit=65536,
+        )
+        events = [ev async for ev in session.start_turn("Write platformer")]
+        await session.close()
+
+    assert calls["n"] == 2
+    assert any(
+        e.kind == "status"
+        and e.raw.get("guardrail", {}).get("kind") == "length_recovery"
+        for e in events
+    )
+    assert "[System recovery]" in seen_requests[1]["messages"][-1]["content"]
+    assert events[-1].kind == "turn_completed"
+    assert events[-1].terminal_status == "completed"
+
+    # Case B: Repeated length cutoffs exhaust retries and raise HarnessError (never silent success).
+    def always_length_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            return httpx.Response(
+                200,
+                content=_sse_stream_bytes(
+                    content_chunks=["Cut off again"], finish_reason="length"
+                ),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(always_length_handler), base_url="http://hikari"
+    ) as client:
+        services = LocalServices(client, KadanSettings(hikari_url="http://hikari"))
+        session = InklingHarnessSession(
+            SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+            services,
+            state=InklingSessionState(hydrated=True),
+            context_limit=65536,
+        )
+        with pytest.raises(HarnessError, match="hit the active context limit"):
+            _ = [ev async for ev in session.start_turn("Write platformer")]
+        await session.close()
+
+
+@pytest.mark.anyio
+async def test_stream_repetition_watchdog_aborts_loop_and_recovers(tmp_path):
+    calls = {"n": 0}
+    loop_unit = "Checking collision logic again before writing index.html carefully. "
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            calls["n"] += 1
+            if calls["n"] == 1:
+                sse = _sse_stream_bytes(
+                    reasoning_chunks=[loop_unit for _ in range(14)],
+                    content_chunks=["never reached"],
+                    finish_reason="stop",
+                )
+            else:
+                sse = _sse_stream_bytes(
+                    content_chunks=["Recovered and finished."],
+                    finish_reason="stop",
+                )
+            return httpx.Response(
+                200, content=sse, headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://hikari"
+    ) as client:
+        services = LocalServices(client, KadanSettings(hikari_url="http://hikari"))
+        session = InklingHarnessSession(
+            SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+            services,
+            state=InklingSessionState(hydrated=True),
+            context_limit=65536,
+        )
+        events = [ev async for ev in session.start_turn("Build game")]
+        await session.close()
+
+    assert calls["n"] == 2
+    assert any(
+        e.kind == "status"
+        and e.raw.get("guardrail", {}).get("kind") == "repetition_recovery"
+        for e in events
+    )
+    assert events[-1].kind == "turn_completed"
+    assert events[-1].terminal_status == "completed"
+
+
+# ── 6. Two-tier compaction & oversized prompt rejection ──────────────────────
 
 
 @pytest.mark.anyio
@@ -839,8 +1132,8 @@ async def test_inkling_compaction_resets_onto_static_prefix_and_rejects_oversize
             )
         return httpx.Response(404)
 
-    # Pre-seed a long history approaching a 4096-token context window.
-    state = InklingSessionState(hydrated=True)
+    # Pre-seed a long history exceeding a 4096-token context window even after Tier-1 prune.
+    state = InklingSessionState(hydrated=True, workspace_context_injected=True)
     state.working_memory.record_goal_if_empty("Build feature")
     state.working_memory.record_file_change("a.py", "modified")
     state.working_memory.record_check("pytest", 0)
@@ -866,7 +1159,10 @@ async def test_inkling_compaction_resets_onto_static_prefix_and_rejects_oversize
         await session.close()
 
     assert compaction_called["n"] == 1
-    assert any(e.kind == "status" and "compaction" in e.raw for e in events)
+    assert any(
+        e.kind == "status" and e.raw.get("compaction", {}).get("tier") == "summary"
+        for e in events
+    )
     stream_req = next(r for r in chat_requests if r.get("stream") is True)
     assert stream_req["messages"][0] == {
         "role": "system",
@@ -877,7 +1173,7 @@ async def test_inkling_compaction_resets_onto_static_prefix_and_rejects_oversize
     )
     assert events[-1].terminal_status == "completed"
 
-    # A single oversized prompt that cannot fit even after compaction fails cleanly (no silent truncation).
+    # A single oversized prompt that cannot fit even after compaction fails cleanly.
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(hikari_handler), base_url="http://hikari"
     ) as client:
@@ -893,11 +1189,13 @@ async def test_inkling_compaction_resets_onto_static_prefix_and_rejects_oversize
         await oversized_session.close()
 
 
+# ── 7. Availability, interrupt, WorkRunner & abliterated fallback ────────────
+
+
 @pytest.mark.anyio
 async def test_inkling_availability_states_and_interrupt_during_pending_question(
     tmp_path,
 ):
-    # 1a. Kadan Server with abliterated Inkling 2 Mini downloaded is ready out of the box.
     def abliterated_ready_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models":
             return httpx.Response(
@@ -928,8 +1226,8 @@ async def test_inkling_availability_states_and_interrupt_during_pending_question
         assert avail.auth.status == "ready"
         assert avail.auth.login_method == "local"
         assert avail.default_model == "inkling-2-mini-abliterated-iq4-nl"
+        assert avail.models[0].default_options == {"reasoning_effort": "high"}
 
-    # 1b. No Inkling 2 Mini checkpoint downloaded yet -> plain-language download guidance.
     def missing_model_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models":
             return httpx.Response(
@@ -957,9 +1255,8 @@ async def test_inkling_availability_states_and_interrupt_during_pending_question
         assert avail.auth.status == "unavailable"
         assert avail.auth.login_method == "local"
         assert "AI models" in avail.auth.message
-        assert "HIKARI_LLM" not in avail.auth.message  # non-technical UI copy
+        assert "HIKARI_LLM" not in avail.auth.message
 
-    # 2. Interrupt during pending ask_user exits cleanly with terminal_status="interrupted".
     def ask_user_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models":
             return httpx.Response(
@@ -1050,6 +1347,7 @@ async def test_default_registry_and_work_runner_integration_with_inkling(tmp_pat
             return httpx.Response(
                 200,
                 content=_sse_stream_bytes(
+                    reasoning_chunks=["Reviewing screenshot spacing."],
                     content_chunks=["Looks good from the screenshot."],
                     cache={
                         "hit": True,
@@ -1083,6 +1381,9 @@ async def test_default_registry_and_work_runner_integration_with_inkling(tmp_pat
             registry=HarnessRegistry([InklingHarnessAdapter()]),
         )
 
+        harnesses = await services.work.list_harnesses()
+        assert harnesses[0].models[0].default_options == {"reasoning_effort": "high"}
+
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -1114,6 +1415,10 @@ async def test_default_registry_and_work_runner_integration_with_inkling(tmp_pat
     assert any(
         isinstance(part, dict) and part.get("type") == "image_url"
         for part in seen_images[0]
+    )
+    assert any(
+        item.kind == "reasoning" and "Reviewing screenshot spacing." in item.text
+        for item in detail.activity
     )
     assert any(
         item.kind == "status" and "telemetry" in item.data for item in detail.activity
@@ -1210,7 +1515,6 @@ async def test_work_runner_queues_image_followup_instead_of_text_only_steer(tmp_
         await runner.reconcile_once()
         await asyncio.wait_for(turn1_started.wait(), timeout=5.0)
 
-        # Enqueue a follow-up with mode="steer" AND an attached image while turn 1 is running.
         followup = await services.work.send_message(
             thread.id,
             WorkRunCreate(
@@ -1220,7 +1524,6 @@ async def test_work_runner_queues_image_followup_instead_of_text_only_steer(tmp_
             ),
         )
 
-        # Reconcile while turn 1 is still active: the image run must NOT be consumed by text-only steer.
         await runner.reconcile_once()
         runs_mid = await services.json_request(
             "Tsuchi", "GET", f"/api/work/threads/{thread.id}/runs"
@@ -1228,7 +1531,6 @@ async def test_work_runner_queues_image_followup_instead_of_text_only_steer(tmp_
         followup_mid = next(r for r in runs_mid if r["id"] == str(followup.id))
         assert followup_mid["status"] == "queued"
 
-        # Let turn 1 finish, then reconcile so turn 2 runs with its image intact.
         release_turn1.set()
         active1 = runner._active.get(thread.id)
         if active1 is not None and active1.task is not None:
@@ -1241,7 +1543,9 @@ async def test_work_runner_queues_image_followup_instead_of_text_only_steer(tmp_
         await runner.close()
 
     assert len(received_user_contents) == 2
-    assert received_user_contents[0] == "Start first turn"
+    # Turn 1 prepends <workspace_context> once; Turn 2 keeps user text clean with its image.
+    assert "<workspace_context>" in received_user_contents[0]
+    assert "Start first turn" in received_user_contents[0]
     assert isinstance(received_user_contents[1], list)
     assert received_user_contents[1][0] == {
         "type": "text",
@@ -1313,7 +1617,6 @@ async def test_inkling_works_out_of_the_box_with_abliterated_server_and_auto_tit
         project = await services.work.create_project(
             WorkProjectCreate(root_path=str(project_dir))
         )
-        # No manual title supplied: auto-named from the first prompt.
         thread, _ = await services.work.create_thread(
             WorkThreadCreate(
                 project_id=project.id,
@@ -1333,3 +1636,69 @@ async def test_inkling_works_out_of_the_box_with_abliterated_server_and_auto_tit
 
     assert detail.thread.run_status == "completed"
     assert seen_variants == ["abliterated"]
+
+
+def test_build_workspace_context_lists_files_and_skips_ignored_dirs(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "index.html").write_text("<html></html>")
+
+    ctx = build_workspace_context(tmp_path)
+    assert "<workspace_context>" in ctx
+    assert "src/" in ctx
+    assert "index.html" in ctx
+    assert "node_modules" not in ctx
+    assert "</workspace_context>" in ctx
+
+
+@pytest.mark.anyio
+async def test_inkling_gracefully_degrades_against_older_hikari_server(tmp_path):
+    """Older Kadan Servers rejecting include_reasoning / xhigh degrade cleanly on 422."""
+    seen: list[dict[str, Any]] = []
+
+    def legacy_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            body = json.loads(request.content.decode())
+            seen.append(body)
+            errors = []
+            if "include_reasoning" in body:
+                errors.append(
+                    {"loc": ["body", "include_reasoning"], "type": "extra_forbidden"}
+                )
+            if body.get("reasoning_effort") not in ("low", "medium", "high"):
+                errors.append(
+                    {"loc": ["body", "reasoning_effort"], "type": "literal_error"}
+                )
+            if errors:
+                return httpx.Response(422, json={"detail": errors})
+            return httpx.Response(
+                200,
+                content=_sse_stream_bytes(content_chunks=["Worked on legacy server."]),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(legacy_handler), base_url="http://hikari"
+    ) as client:
+        services = LocalServices(client, KadanSettings(hikari_url="http://hikari"))
+        session = InklingHarnessSession(
+            SessionConfig(
+                thread_id=uuid4(),
+                working_dir=str(tmp_path),
+                model_options={"reasoning_effort": "xhigh"},
+            ),
+            services,
+            state=InklingSessionState(hydrated=True),
+            context_limit=65536,
+        )
+        events = [ev async for ev in session.start_turn("Say hello")]
+        await session.close()
+
+    assert len(seen) == 2
+    assert seen[0]["include_reasoning"] is True
+    assert seen[0]["reasoning_effort"] == "xhigh"
+    assert "include_reasoning" not in seen[1]
+    assert seen[1]["reasoning_effort"] == "high"
+    assert events[-1].terminal_status == "completed"

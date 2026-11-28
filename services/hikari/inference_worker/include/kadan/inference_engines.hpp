@@ -54,10 +54,12 @@ private:
 std::unique_ptr<InferenceEngine> image_engine(
     std::shared_ptr<Resources>, Progress, RequestProgress, InferenceOwner::Probe
 );
-std::unique_ptr<InferenceEngine>
-    qwen3_asr_engine(std::shared_ptr<Resources>, Progress);
+std::unique_ptr<InferenceEngine> qwen3_asr_engine(std::shared_ptr<Resources>, Progress);
 std::unique_ptr<InferenceEngine> speech_engine(std::shared_ptr<Resources>, Progress);
 std::unique_ptr<InferenceEngine> chat_engine(
-    std::shared_ptr<Resources>, Progress, std::function<void(const std::string&)>
+    std::shared_ptr<Resources>,
+    Progress,
+    std::function<void(const std::string&)>,
+    std::function<void(const std::string&)> reasoning = {}
 );
 }  // namespace kadan::serving

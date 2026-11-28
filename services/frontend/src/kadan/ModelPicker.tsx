@@ -28,7 +28,13 @@ function effortKey(model: WorkHarnessModel | null | undefined): string | null {
   return key && (model.options[key]?.length ?? 0) > 0 ? key : null;
 }
 
-function defaultEffort(levels: string[]): string | null {
+function defaultEffort(
+  levels: string[],
+  model?: WorkHarnessModel | null,
+  key?: string | null,
+): string | null {
+  const configured = key ? model?.default_options?.[key] : undefined;
+  if (configured && levels.includes(configured)) return configured;
   if (levels.includes("medium")) return "medium";
   return levels[0] ?? null;
 }
@@ -143,7 +149,7 @@ export default function ModelPicker({
   const activeItem = items[highlight] ?? allItems.find((i) => i.key === currentKey) ?? null;
   const activeEffortKey = effortKey(activeItem?.model);
   const activeLevels = activeEffortKey ? (activeItem?.model.options[activeEffortKey] ?? []) : [];
-  const activeDefault = defaultEffort(activeLevels);
+  const activeDefault = defaultEffort(activeLevels, activeItem?.model, activeEffortKey);
   const activeSelectedEffort =
     activeItem?.key === currentKey && currentEffort ? currentEffort : activeDefault;
 
@@ -228,7 +234,11 @@ export default function ModelPicker({
 
   const triggerName = currentModel?.label ?? currentHarness?.display_name ?? "Choose model";
   const triggerEffort = currentEffortKey
-    ? effortLabel(currentEffort ?? defaultEffort(currentModel?.options[currentEffortKey] ?? []) ?? "")
+    ? effortLabel(
+        currentEffort ??
+          defaultEffort(currentModel?.options[currentEffortKey] ?? [], currentModel, currentEffortKey) ??
+          "",
+      )
     : "";
   const statusHarness = activeItem?.harness ?? railHarness ?? currentHarness;
   const statusReady = statusHarness?.auth.status === "ready";

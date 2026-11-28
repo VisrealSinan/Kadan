@@ -191,6 +191,7 @@ class WorkHarnessModelInfo(BaseModel):
     label: str
     description: str = ""
     options: dict[str, list[str]] = Field(default_factory=dict)
+    default_options: dict[str, str] = Field(default_factory=dict)
 
 
 class WorkHarnessAuthPublic(BaseModel):

@@ -611,6 +611,43 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
   assert.deepEqual(levels.map(n => textOf(n)), ["LowDefault", "Ultra"]);
 });
 
+test("ModelPicker honors per-model default_options such as Inkling High default", () => {
+  const harnesses = [
+    {
+      id: "inkling",
+      display_name: "Inkling",
+      installed: true,
+      default_model: "inkling-2-mini-iq4-nl",
+      models: [
+        {
+          id: "inkling-2-mini-iq4-nl",
+          label: "Inkling 2 Mini",
+          options: { reasoning_effort: ["minimal", "low", "medium", "high", "xhigh"] },
+          default_options: { reasoning_effort: "high" },
+        },
+      ],
+      auth: { status: "ready", login_method: "local", message: "" },
+    },
+  ];
+  const tree = loadModelPicker([true, "inkling", "", 0, new Set(), null]).default({
+    harnesses,
+    harnessId: "inkling",
+    modelId: "inkling-2-mini-iq4-nl",
+    options: {},
+    onChange() {},
+  });
+  const nodes = elements(tree);
+  const trigger = nodes.find(n => n.props?.className?.startsWith?.("model-picker-trigger"));
+  assert.ok(textOf(trigger).includes("Inkling 2 Mini"));
+  assert.ok(textOf(trigger).includes("High"));
+  const levels = nodes.filter(n => n.props?.className === "model-picker-effort-item");
+  assert.deepEqual(
+    levels.map(n => textOf(n)),
+    ["Minimal", "Low", "Medium", "HighDefault", "Extra High"],
+  );
+  assert.equal(levels[3].props["aria-pressed"], true);
+});
+
 test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView expands live thinking", () => {
   const coalesced = work.coalesceWorkActivity([
     { id: "r1", run_id: "run-1", kind: "reasoning", text: "First thought. ", data: { streaming: true } },
@@ -702,4 +739,97 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView exp
   const doneDetails = doneReasoning.type(doneReasoning.props);
   assert.equal(doneDetails.props.open, false);
   assert.ok(textOf(doneDetails).includes("Thinking — Checked adapter flags"));
+});
+
+test("telemetry status rows stay out of the message stream and render context usage in composer footer", () => {
+  const rawActivity = [
+    { id: "u1", run_id: "r1", kind: "user_message", text: "Build game", data: {} },
+    {
+      id: "s1",
+      run_id: "r1",
+      kind: "status",
+      text: "Step 1 (base weights, background) · cache miss · ctx 2348/65536",
+      data: { telemetry: { prompt_tokens: 2348, stored_tokens: 2884, context_limit: 65536 } },
+    },
+    { id: "s2", run_id: "r1", kind: "status", text: "", data: { compaction: { tier: "prune" } } },
+    { id: "a1", run_id: "r1", kind: "assistant_message", text: "Done.", data: {} },
+  ];
+
+  const usage = work.extractContextUsage(rawActivity);
+  assert.deepEqual({ ...usage }, { used: 2884, limit: 65536, percent: 4 });
+  assert.equal(work.formatCompactTokens(2884), "2.9k");
+  assert.equal(work.formatCompactTokens(65536), "66k");
+
+  const visible = work.coalesceWorkActivity(rawActivity);
+  assert.deepEqual(Array.from(visible, i => i.id), ["u1", "a1"]);
+
+  const jsx = (type, props) => ({ type, props });
+  const detail = {
+    thread: {
+      id: "thr-ctx",
+      project_id: "proj-1",
+      title: "Platformer",
+      harness: "inkling",
+      model: "inkling-2-mini-iq4-nl",
+      run_status: "completed",
+      bucket: "default",
+      snoozed_until: null,
+      pending_requests: [],
+      version: 1,
+    },
+    project: { id: "proj-1", title: "Game", root_path: "/repo", version: 1 },
+    runs: [],
+    activity: rawActivity,
+  };
+  const harnesses = [
+    {
+      id: "inkling",
+      display_name: "Inkling",
+      installed: true,
+      supports_steer: true,
+      supports_images: true,
+      default_model: "inkling-2-mini-iq4-nl",
+      models: [{ id: "inkling-2-mini-iq4-nl", label: "Inkling 2 Mini" }],
+      auth: { status: "ready", login_method: "local", message: "" },
+    },
+  ];
+  const states = [detail, harnesses, [], "", "", false, false, "", "", false, "", false, [], false];
+  let idx = 0;
+  const WorkThreadView = loadTs("./WorkThreadView.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useRef: current => ({ current }),
+      useState: initial => {
+        const i = idx++;
+        const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
+        return [val, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+    "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+    "./work": work,
+  }).default;
+
+  const tree = WorkThreadView({ threadId: "thr-ctx", onChanged() {}, onDeleted() {} });
+  const nodes = elements(tree);
+  const fullText = textOf(tree);
+
+  // Step telemetry text never renders in the conversation feed.
+  assert.ok(!fullText.includes("Step 1"));
+  assert.ok(!fullText.includes("base weights"));
+  const activityRows = nodes.filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
+  assert.equal(activityRows.length, 2);
+
+  // Context indicator renders outside the feed in the composer footer.
+  const meter = nodes.find(n => typeof n.props?.className === "string" && n.props.className.includes("work-context-meter"));
+  assert.ok(meter);
+  assert.equal(textOf(meter), "2.9k / 66k");
+  assert.equal(meter.props["aria-label"], "Context used: 4%");
 });

@@ -71,10 +71,11 @@ public:
     ChatEngine(
         std::shared_ptr<Resources> resources,
         Progress progress,
-        std::function<void(const std::string&)> content
+        std::function<void(const std::string&)> content,
+        std::function<void(const std::string&)> reasoning = {}
     )
         : resources_(std::move(resources)), progress_(std::move(progress)),
-          content_(std::move(content)) {
+          content_(std::move(content)), reasoning_(std::move(reasoning)) {
     }
 
     void load(
@@ -168,7 +169,9 @@ public:
         if (request.operation == Operation::load)
             return;
         if (std::holds_alternative<DecisionRequest>(request.input)) {
-            prepare_decisions(std::get<DecisionRequest>(request.input), available, cancel);
+            prepare_decisions(
+                std::get<DecisionRequest>(request.input), available, cancel
+            );
             return;
         }
         prepared_decisions_.clear();
@@ -300,24 +303,19 @@ public:
         if (reuse && input.conversation_id && input.messages.size() > 1) {
             const auto earlier =
                 std::span(input.messages).first(input.messages.size() - 1);
-            const bool earlier_has_images = std::any_of(
-                earlier.begin(),
-                earlier.end(),
-                [](const ChatMessage& m) { return !m.decoded_images.empty(); }
-            );
+            const bool earlier_has_images =
+                std::any_of(earlier.begin(), earlier.end(), [](const ChatMessage& m) {
+                    return !m.decoded_images.empty();
+                });
             if (!earlier_has_images) {
                 const bool all_system = std::all_of(
-                    earlier.begin(),
-                    earlier.end(),
-                    [](const ChatMessage& m) { return m.role == "system"; }
+                    earlier.begin(), earlier.end(), [](const ChatMessage& m) {
+                        return m.role == "system";
+                    }
                 );
                 std::vector<std::uint32_t> tokens(capacity_);
                 const auto prefix = chat_messages(
-                    earlier,
-                    byte_limit,
-                    input.tools,
-                    input.reasoning_effort,
-                    all_system
+                    earlier, byte_limit, input.tools, input.reasoning_effort, all_system
                 );
                 const auto n = tokenizer_->encode(
                     prefix.text, tokens, cancel, byte_limit, prefix.literal_ranges
@@ -389,8 +387,8 @@ public:
             const auto id_hash =
                 static_cast<std::uint64_t>(std::hash<std::string>{}(request.id));
             rng_state = text::splitmix64(
-                (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd())
-                ^ now_ns ^ id_hash
+                (static_cast<std::uint64_t>(rd()) << 32)
+                ^ static_cast<std::uint64_t>(rd()) ^ now_ns ^ id_hash
             );
         }
 
@@ -399,9 +397,11 @@ public:
             if (!sampling_.has_penalties() || tokenizer_->is_special(id))
                 return;
             penalty_history.push_back(id);
-            const std::size_t cap = std::max<std::size_t>(sampling_.penalty_window, 256) * 2;
+            const std::size_t cap =
+                std::max<std::size_t>(sampling_.penalty_window, 256) * 2;
             if (penalty_history.size() > cap) {
-                const std::size_t keep = std::max<std::size_t>(sampling_.penalty_window, 256);
+                const std::size_t keep =
+                    std::max<std::size_t>(sampling_.penalty_window, 256);
                 penalty_history.erase(
                     penalty_history.begin(),
                     penalty_history.end() - static_cast<std::ptrdiff_t>(keep)
@@ -440,8 +440,10 @@ public:
         const auto prefill_done = std::chrono::steady_clock::now();
         const double prefill_ms = milliseconds(prefill_done - prefill_started);
 
+        const auto& chat_input = std::get<ChatRequest>(request.input);
+        const bool stream_reasoning = chat_input.include_reasoning;
         InklingStreamParser parser;
-        std::string text, pending, reason = "length";
+        std::string text, reasoning_text, pending, reason = "length";
         std::size_t generated = 0, steps = 0, thinking_tokens = 0;
         bool forced_close_thinking = false;
 
@@ -454,10 +456,23 @@ public:
             text += piece;
         };
 
+        auto emit_thinking = [&](const std::string& piece) {
+            if (piece.empty())
+                return;
+            reasoning_text += piece;
+            if (stream_reasoning && reasoning_)
+                reasoning_(piece);
+        };
+
         auto flush_pending_utf8 = [&](bool final_chunk) {
             auto chunk = utf8_chunk(pending, final_chunk);
-            if (!chunk.empty())
-                emit_visible(parser.on_text(chunk));
+            if (!chunk.empty()) {
+                auto parsed = parser.on_chunk(chunk);
+                if (!parsed.thinking.empty())
+                    emit_thinking(parsed.thinking);
+                if (!parsed.text.empty())
+                    emit_visible(parsed.text);
+            }
         };
 
         auto match_special =
@@ -521,11 +536,21 @@ public:
                 }
 
                 auto next_token = [&](unsigned input_token) -> Token {
-                    // Use greedy decoding inside tool JSON so sampling/penalties never
-                    // corrupt structured tool names, keys, or argument values.
-                    if (sampling_.is_greedy() || parser.in_tool_json())
+                    // Use greedy decoding when requested, or inside tool JSON when
+                    // repetition/presence penalties are active so penalties never
+                    // corrupt structured JSON. Penalty-free stochastic sampling stays
+                    // on-distribution inside tool calls (e.g. T=1.0 code writes).
+                    if (sampling_.is_greedy()
+                        || (parser.in_tool_json() && sampling_.has_penalties()))
                         return model_->step(input_token, true);
                     auto logits = model_->step_logits(input_token);
+                    if (parser.in_tool_json()) {
+                        const unsigned chosen =
+                            text::sample_logits(logits, sampling_, {}, rng_state);
+                        return {
+                            chosen, model_->eos(chosen), model_->committed_tokens()
+                        };
+                    }
                     return sample_from(logits);
                 };
 
@@ -601,31 +626,30 @@ public:
             first_token_at && generated > 1 && last > *first_token_at
                 ? Json((generated - 1) * 1000.0 / milliseconds(last - *first_token_at))
                 : Json(nullptr);
-        return present_chat(
-            request,
-            Json{
-                {"text", text},
-                {"tool_calls", std::move(calls)},
-                {"finish_reason", reason},
-                {"cache", std::move(cache)},
-                {"timing",
-                 {{"generation_ttft_ms",
-                   ttft_point ? Json(milliseconds(*ttft_point - started))
+        Json payload{
+            {"text", text},
+            {"tool_calls", std::move(calls)},
+            {"finish_reason", reason},
+            {"cache", std::move(cache)},
+            {"timing",
+             {{"generation_ttft_ms",
+               ttft_point ? Json(milliseconds(*ttft_point - started)) : Json(nullptr)},
+              {"first_token_ms",
+               first_token_at ? Json(milliseconds(*first_token_at - started))
                               : Json(nullptr)},
-                  {"first_token_ms",
-                   first_token_at ? Json(milliseconds(*first_token_at - started))
-                                  : Json(nullptr)},
-                  {"prefill_ms", Json(prefill_ms)},
-                  {"image_encode_ms", Json(image_encode_ms)},
-                  {"cache_restore_ms", Json(cache_restore_ms)},
-                  {"weight_swap_ms", Json(weight_swap_ms)},
-                  {"reasoning_ms", Json(reasoning_ms)},
-                  {"thinking_tokens", thinking_tokens},
-                  {"output_tokens", generated},
-                  {"prefill_tokens", prompt_tokens_ - reused_tokens_},
-                  {"decode_tokens_per_second", decode_tps}}}
-            }
-        );
+              {"prefill_ms", Json(prefill_ms)},
+              {"image_encode_ms", Json(image_encode_ms)},
+              {"cache_restore_ms", Json(cache_restore_ms)},
+              {"weight_swap_ms", Json(weight_swap_ms)},
+              {"reasoning_ms", Json(reasoning_ms)},
+              {"thinking_tokens", thinking_tokens},
+              {"output_tokens", generated},
+              {"prefill_tokens", prompt_tokens_ - reused_tokens_},
+              {"decode_tokens_per_second", decode_tps}}}
+        };
+        if (stream_reasoning && !reasoning_text.empty())
+            payload["reasoning_content"] = std::move(reasoning_text);
+        return present_chat(request, std::move(payload));
     }
 
     std::unique_ptr<InferenceCache> take_cache() override {
@@ -681,8 +705,7 @@ private:
             "Decisions require one to eight questions.",
             422
         );
-        const Bytes scratch =
-            16 * 1024 * 1024 + input.questions.size() * 256 * 1024;
+        const Bytes scratch = 16 * 1024 * 1024 + input.questions.size() * 256 * 1024;
         if (available[0] < scratch + 32 * 1024 * 1024)
             throw AdmissionWait("decision_request_headroom");
         request_memory_ =
@@ -697,13 +720,11 @@ private:
         );
     }
 
-    Json execute_decisions(
-        const InferenceRequest& request, const std::atomic_bool& cancel
-    ) {
+    Json
+    execute_decisions(const InferenceRequest& request, const std::atomic_bool& cancel) {
         const auto& input = std::get<DecisionRequest>(request.input);
         require(
-            prepared_decisions_.size() == input.questions.size(),
-            "decision_unprepared"
+            prepared_decisions_.size() == input.questions.size(), "decision_unprepared"
         );
         check_cancel(cancel);
 
@@ -803,6 +824,7 @@ private:
     std::shared_ptr<Resources> resources_;
     Progress progress_;
     std::function<void(const std::string&)> content_;
+    std::function<void(const std::string&)> reasoning_;
     std::unique_ptr<text::Engine> model_;
     std::unique_ptr<text::Tokenizer> tokenizer_;
     std::unique_ptr<HostAllocation> request_memory_;
@@ -826,10 +848,14 @@ private:
 std::unique_ptr<InferenceEngine> chat_engine(
     std::shared_ptr<Resources> resources,
     Progress progress,
-    std::function<void(const std::string&)> content
+    std::function<void(const std::string&)> content,
+    std::function<void(const std::string&)> reasoning
 ) {
     return std::make_unique<ChatEngine>(
-        std::move(resources), std::move(progress), std::move(content)
+        std::move(resources),
+        std::move(progress),
+        std::move(content),
+        std::move(reasoning)
     );
 }
 }  // namespace kadan::serving

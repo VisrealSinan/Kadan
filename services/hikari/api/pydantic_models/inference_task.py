@@ -23,6 +23,7 @@ LlmModel = Literal[
     "inkling-2-mini-abliterated-q8-0",
 ]
 WeightVariant = Literal["base", "abliterated"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 # Image inference uses FLUX.2 Klein 4B Distilled.
 ImageModel = Literal["flux.2-klein-4b"]
 
@@ -77,11 +78,12 @@ class ChatTask(TaskInput):
     weight_variant: WeightVariant | None = None
     context_limit: int | None = None
     stream: bool = False
+    include_reasoning: bool = False
     conversation_id: str | None = None
     reuse_prefix: bool = True
     max_tokens: int | None = Field(default=None, ge=1, strict=True)
     reasoning_tokens: int | None = Field(default=None, ge=1, strict=True)
-    reasoning_effort: Literal["low", "medium", "high"] | None = None
+    reasoning_effort: ReasoningEffort | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0, allow_inf_nan=False)
     top_p: float | None = Field(default=None, gt=0.0, le=1.0, allow_inf_nan=False)
     top_k: int | None = Field(default=None, ge=0, strict=True)

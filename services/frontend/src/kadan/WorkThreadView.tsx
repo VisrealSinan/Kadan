@@ -30,6 +30,8 @@ import {
   decodeModelSelection,
   deleteWorkThread,
   encodeModelSelection,
+  extractContextUsage,
+  formatCompactTokens,
   formatSnoozeLabel,
   getWorkThreadDetail,
   interruptWorkThread,
@@ -643,7 +645,9 @@ export default function WorkThreadView({
 
   const thread = detail?.thread ?? null;
   const project = detail?.project ?? projects.find((p) => p.id === selectedProjectId) ?? null;
-  const activity = coalesceWorkActivity(detail?.activity ?? []);
+  const rawActivity = detail?.activity ?? [];
+  const contextUsage = extractContextUsage(rawActivity);
+  const activity = coalesceWorkActivity(rawActivity);
   const pending = thread ? pendingRequestsFor(thread) : [];
   const isRunning = active && thread?.run_status !== "waiting";
 
@@ -813,6 +817,30 @@ export default function WorkThreadView({
           )
         )}
         <span className="work-meta-spacer" />
+        {!isNew && contextUsage && (
+          <span
+            className={`work-meta-item work-context-meter ${
+              contextUsage.percent >= 90 ? "is-danger" : contextUsage.percent >= 75 ? "is-warn" : ""
+            }`}
+            title={`Context used: ${contextUsage.used.toLocaleString()} / ${contextUsage.limit.toLocaleString()} tokens (${contextUsage.percent}%)`}
+            aria-label={`Context used: ${contextUsage.percent}%`}
+          >
+            <svg className="work-context-ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <circle className="work-context-ring-track" cx="8" cy="8" r="5.5" />
+              <circle
+                className="work-context-ring-fill"
+                cx="8"
+                cy="8"
+                r="5.5"
+                strokeDasharray={`${(contextUsage.percent / 100) * 34.56} 34.56`}
+                transform="rotate(-90 8 8)"
+              />
+            </svg>
+            <span>
+              {formatCompactTokens(contextUsage.used)} / {formatCompactTokens(contextUsage.limit)}
+            </span>
+          </span>
+        )}
         {currentHarness?.auth.login_method === "local" && currentHarness.auth.status !== "ready" ? (
           <span className="work-meta-item is-warn" role="status">
             {currentHarness.auth.message}

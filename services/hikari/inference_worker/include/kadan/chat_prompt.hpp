@@ -255,11 +255,18 @@ public:
         }
     }
 
-    std::string on_text(std::string_view piece) {
+    struct Output {
+        std::string text;
+        std::string thinking;
+    };
+
+    Output on_chunk(std::string_view piece) {
+        Output out;
         switch (phase_) {
         case Phase::text:
         case Phase::idle:
-            return std::string(piece);
+            out.text.assign(piece.begin(), piece.end());
+            break;
         case Phase::tool_json:
             tool_buffer_ += piece;
             break;
@@ -267,9 +274,14 @@ public:
             header_ += piece;
             break;
         case Phase::thinking:
+            out.thinking.assign(piece.begin(), piece.end());
             break;
         }
-        return {};
+        return out;
+    }
+
+    std::string on_text(std::string_view piece) {
+        return on_chunk(piece).text;
     }
 
     Json finish(const std::string& request_id, bool complete) {

@@ -745,6 +745,14 @@ class WorkerHub:
                     asyncio.create_task(self.cancel(event.id))
                     job.stream_error = "Chat stream consumer is too slow."
             return
+        if event.state == "reasoning":
+            if job.events is not None and job.stream_error is None:
+                try:
+                    job.events.put_nowait({"reasoning_delta": event.content})
+                except asyncio.QueueFull:
+                    asyncio.create_task(self.cancel(event.id))
+                    job.stream_error = "Chat stream consumer is too slow."
+            return
         if event.state == "progress":
             if self.on_event is not None:
                 self.on_event(job, event)

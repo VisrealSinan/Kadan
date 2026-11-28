@@ -59,7 +59,8 @@ int main() {
     assert(std::get<ImageRequest>(parsed.input).reference);
     assert(std::get<ImageRequest>(parsed.input).reference_images.size() == 1);
     assert(std::get<ImageRequest>(parsed.input).batch_collection_target == 2);
-    for (const auto& bad_refs : {Json::array(), Json::array({"a", "b", "c", "d"}), Json("not-array")}) {
+    for (const auto& bad_refs :
+         {Json::array(), Json::array({"a", "b", "c", "d"}), Json("not-array")}) {
         auto bad = reference;
         bad["input"]["reference_images"] = bad_refs;
         bool rejected = false;
@@ -145,6 +146,7 @@ int main() {
         assert(req.max_output_tokens == 2048);
         assert(req.reasoning_tokens == 128);
         assert(req.reasoning_effort == "medium");
+        assert(!req.include_reasoning);
         assert(req.tools.size() == 1 && req.tools[0].name == "bash");
         assert(req.messages.size() == 3);
         assert(req.messages[0].text == "Look at this then that");
@@ -159,6 +161,25 @@ int main() {
         assert(req.messages[2].tool_call_id == "call_1");
         assert(req.messages[2].name == "bash");
         assert(parsed_chat.priority == Priority::interactive);
+
+        auto with_reasoning = chat;
+        with_reasoning["input"]["include_reasoning"] = true;
+        with_reasoning["input"]["messages"][2]["content"] = Json::array(
+            {{{"type", "text"}, {"text", "Captured screen"}},
+             {{"type", "image_url"},
+              {"image_url", {{"url", "data:image/png;base64,iVBORw0KGgo="}}}}}
+        );
+        const auto parsed_with_reasoning = parse_request(with_reasoning);
+        const auto& rreq = std::get<ChatRequest>(parsed_with_reasoning.input);
+        assert(rreq.include_reasoning);
+        assert(rreq.messages[2].images.size() == 1);
+        assert(rreq.messages[2].text == "Captured screen");
+        const auto tool_img_prompt = chat_prompt(rreq.messages, 4096).text;
+        assert(tool_img_prompt.find("Captured screen") != std::string::npos);
+        assert(
+            tool_img_prompt.rfind("<|content_image|>")
+            > tool_img_prompt.find("Captured screen")
+        );
     }
     {
         auto bg = chat;
@@ -240,13 +261,13 @@ int main() {
     }
     assert(empty_decisions_rejected);
 
-    decisions["input"]["questions"] = Json::array({
-        {{"key", "urgent"},
-         {"type", "Noul"},
-         {"instructions", "Is this urgent?"},
-         {"trueWhen", "Needs action now"},
-         {"falseWhen", "Can wait"}}
-    });
+    decisions["input"]["questions"] = Json::array(
+        {{{"key", "urgent"},
+          {"type", "Noul"},
+          {"instructions", "Is this urgent?"},
+          {"trueWhen", "Needs action now"},
+          {"falseWhen", "Can wait"}}}
+    );
     const auto parsed_decision = parse_request(decisions);
     assert(parsed_decision.workload == kadan::Workload::llm);
     assert(!std::get<DecisionRequest>(parsed_decision.input).model.has_value());
@@ -255,11 +276,13 @@ int main() {
     auto llm_sel = envelope;
     llm_sel["operation"] = "configure";
     llm_sel["input"] = {
-        {"feature", "llm_selection"},
-        {"model_id", "inkling-2-mini-abliterated-q8-0"}
+        {"feature", "llm_selection"}, {"model_id", "inkling-2-mini-abliterated-q8-0"}
     };
     const auto parsed_sel = parse_request(llm_sel);
-    assert(std::get<LlmSelectionRequest>(parsed_sel.input).model == "inkling-2-mini-abliterated-q8-0");
+    assert(
+        std::get<LlmSelectionRequest>(parsed_sel.input).model
+        == "inkling-2-mini-abliterated-q8-0"
+    );
 
     // Weight variant parsing for llm and decisions + Inkling variant/tier helpers.
     {
