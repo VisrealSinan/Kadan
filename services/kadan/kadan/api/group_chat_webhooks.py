@@ -43,7 +43,17 @@ def decode_whsec_secret(signing_secret: str) -> bytes:
 def validate_webhook_callback_url(callback_url: str) -> str:
     """Require an HTTPS callback URL (allowing plain HTTP only for loopback hosts)."""
     cleaned = callback_url.strip()
+    if (
+        not cleaned
+        or len(cleaned) > 2000
+        or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in cleaned)
+    ):
+        raise ValueError("Callback URL must be a valid HTTPS URL.")
     parsed = urlsplit(cleaned)
+    try:
+        _ = parsed.port
+    except ValueError as error:
+        raise ValueError("Callback URL contains an invalid port.") from error
     if (
         parsed.scheme not in {"https", "http"}
         or not parsed.netloc

@@ -11,8 +11,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field
 
 from ..config import ServiceError
-from ..group_chat_oauth import request_mount_prefix
+from ..group_chat_oauth import render_oauth_error_html, request_mount_prefix
 from ..owner_auth import (
+    HTML_SECURITY_HEADERS,
     SESSION_TTL_SECONDS,
     OwnerLoginRateLimiter,
     clear_owner_session_cookie,
@@ -22,6 +23,9 @@ from ..owner_auth import (
     generate_owner_session_token,
     hash_owner_session_token,
     is_https_request,
+    is_oauth_authorize_next_path,
+    is_public_funnel_request,
+    read_bounded_body,
     render_owner_not_configured_html,
     render_owner_signin_html,
     require_owner_auth,
@@ -30,6 +34,8 @@ from ..owner_auth import (
     set_owner_session_cookie,
     validate_csrf_for_cookie_request,
 )
+
+MAX_LOGIN_FORM_BODY_BYTES = 16 * 1024
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
@@ -190,11 +196,46 @@ async def login_owner(request: Request, body: OwnerLoginRequest) -> JSONResponse
 @router.post("/login-form")
 async def login_owner_form(request: Request) -> Response:
     """Form-based sign-in endpoint used by browser redirects such as OAuth consent."""
-    raw = (await request.body()).decode("utf-8", errors="replace")
+    try:
+        validate_csrf_for_cookie_request(request)
+    except ServiceError as error:
+        return HTMLResponse(
+            render_oauth_error_html("Security check failed", str(error)),
+            status_code=403,
+            headers=HTML_SECURITY_HEADERS,
+        )
+
+    try:
+        raw_bytes = await read_bounded_body(
+            request, max_bytes=MAX_LOGIN_FORM_BODY_BYTES
+        )
+    except ServiceError as error:
+        return HTMLResponse(
+            render_oauth_error_html("Sign-in request rejected", str(error)),
+            status_code=error.status,
+            headers=HTML_SECURITY_HEADERS,
+        )
+
+    raw = raw_bytes.decode("utf-8", errors="replace")
     parsed = parse_qs(raw, keep_blank_values=True)
     password = parsed.get("password", [""])[-1]
+    prefix = request_mount_prefix(request)
     next_path = sanitize_next_path(parsed.get("next", ["/"])[-1])
-    action_url = f"{request_mount_prefix(request)}/api/auth/login-form"
+    action_url = f"{prefix}/api/auth/login-form"
+
+    # On public Tailscale Funnel traffic, login-form is strictly scoped to returning
+    # to the Group Chat OAuth approval screen — never to arbitrary Kadan routes.
+    if is_public_funnel_request(request) and not is_oauth_authorize_next_path(
+        next_path, mount_prefix=prefix
+    ):
+        return HTMLResponse(
+            render_oauth_error_html(
+                "Sign-in link unavailable",
+                "This public sign-in screen can only be used while connecting an external agent to Group Chat.",
+            ),
+            status_code=400,
+            headers=HTML_SECURITY_HEADERS,
+        )
 
     limiter = _rate_limiter(request)
     rl_key = _rate_limit_key(request)
@@ -207,7 +248,7 @@ async def login_owner_form(request: Request) -> Response:
                 error_message="Too many wrong password attempts. Wait a few minutes and try again.",
             ),
             status_code=429,
-            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+            headers={**HTML_SECURITY_HEADERS, "Retry-After": str(retry_after)},
         )
 
     services = request.app.state.services
@@ -216,7 +257,7 @@ async def login_owner_form(request: Request) -> Response:
         return HTMLResponse(
             render_owner_not_configured_html(),
             status_code=403,
-            headers={"Cache-Control": "no-store"},
+            headers=HTML_SECURITY_HEADERS,
         )
     if not result.get("valid"):
         limiter.record_failure(rl_key)
@@ -227,7 +268,7 @@ async def login_owner_form(request: Request) -> Response:
                 error_message="Incorrect password. Try again.",
             ),
             status_code=401,
-            headers={"Cache-Control": "no-store"},
+            headers=HTML_SECURITY_HEADERS,
         )
 
     limiter.record_success(rl_key)
@@ -241,6 +282,7 @@ async def login_owner_form(request: Request) -> Response:
     )
     response = RedirectResponse(url=next_path, status_code=303)
     response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
     set_owner_session_cookie(response, raw_token, secure=is_https_request(request))
     return response
 

@@ -6,22 +6,28 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import Request
 
 from .config import ServiceError
 from .group_chat_client import hash_group_chat_token
+from .owner_auth import is_public_funnel_request
 from .pydantic_models.group_chat import GroupChatParticipant
 
 if TYPE_CHECKING:
     from .services import LocalServices
 
 OAUTH_SCOPE = "group_chat"
+SUPPORTED_OAUTH_SCOPES = frozenset({OAUTH_SCOPE})
+SUPPORTED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
+SUPPORTED_RESPONSE_TYPES = frozenset({"code"})
 AUTH_CODE_TTL_SECONDS = 300
 ACCESS_TOKEN_TTL_SECONDS = 86400
 REFRESH_TOKEN_TTL_SECONDS = 86400 * 30
@@ -30,6 +36,12 @@ OAUTH_ACCESS_PREFIX = "kdn_gco_"
 OAUTH_REFRESH_PREFIX = "kdn_gcr_"
 OAUTH_CLIENT_PREFIX = "kdn_gcl_"
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+MAX_REDIRECT_URI_LENGTH = 2000
+MAX_CLIENT_ID_LENGTH = 512
+MAX_STATE_LENGTH = 512
+PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
 
 
 def _first_header_value(value: str | None) -> str | None:
@@ -39,18 +51,40 @@ def _first_header_value(value: str | None) -> str | None:
     return first or None
 
 
+def _sanitize_host_header(raw: str | None) -> str | None:
+    value = _first_header_value(raw)
+    if not value or len(value) > 255:
+        return None
+    if not _SAFE_HOST_RE.fullmatch(value):
+        return None
+    try:
+        parsed = urlsplit(f"https://{value}")
+        _ = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname or parsed.username or parsed.password:
+        return None
+    return value
+
+
 def request_origin(request: Request) -> str:
-    """Resolve the browser/external-facing scheme + host, honoring reverse-proxy headers."""
-    fwd_proto = _first_header_value(request.headers.get("x-forwarded-proto"))
-    fwd_host = _first_header_value(request.headers.get("x-forwarded-host"))
-    if not fwd_proto:
-        origin = _first_header_value(request.headers.get("origin"))
-        if origin:
-            parsed = urlsplit(origin)
-            if parsed.scheme in {"http", "https"} and parsed.netloc:
-                return f"{parsed.scheme}://{parsed.netloc}"
-    proto = fwd_proto or request.url.scheme
-    host = fwd_host or _first_header_value(request.headers.get("host"))
+    """Resolve the browser/external-facing scheme + host, honoring reverse-proxy headers.
+
+    Never reads the untrusted Origin request header.
+    """
+    fwd_proto = (
+        _first_header_value(request.headers.get("x-forwarded-proto")) or ""
+    ).lower()
+    if fwd_proto in {"http", "https"}:
+        proto = fwd_proto
+    elif is_public_funnel_request(request):
+        proto = "https"
+    else:
+        raw_scheme = (request.url.scheme or "http").lower()
+        proto = raw_scheme if raw_scheme in {"http", "https"} else "http"
+    host = _sanitize_host_header(
+        request.headers.get("x-forwarded-host")
+    ) or _sanitize_host_header(request.headers.get("host"))
     if host:
         return f"{proto}://{host}"
     return ""
@@ -123,9 +157,37 @@ def authorization_server_metadata(request: Request) -> dict[str, Any]:
     }
 
 
+def _has_control_or_whitespace(value: str) -> bool:
+    return any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _effective_port(scheme: str, port: int | None) -> int:
+    if port is not None:
+        return port
+    return 443 if scheme == "https" else 80
+
+
 def validate_redirect_uri(uri: str) -> str:
     cleaned = uri.strip()
+    if (
+        not cleaned
+        or len(cleaned) > MAX_REDIRECT_URI_LENGTH
+        or _has_control_or_whitespace(cleaned)
+    ):
+        raise ServiceError(
+            "Redirect URI must be a valid HTTPS URL (or loopback HTTP for local testing).",
+            400,
+            "invalid_redirect_uri",
+        )
     parsed = urlsplit(cleaned)
+    try:
+        _ = parsed.port
+    except ValueError as error:
+        raise ServiceError(
+            "Redirect URI contains an invalid port.",
+            400,
+            "invalid_redirect_uri",
+        ) from error
     if (
         parsed.scheme not in {"https", "http"}
         or not parsed.netloc
@@ -157,26 +219,95 @@ def validate_redirect_uri(uri: str) -> str:
     return cleaned
 
 
-def is_cimd_client_id(client_id: str) -> bool:
-    """True when client_id is an HTTPS URL (MCP Client ID Metadata Document)."""
-    parsed = urlsplit(client_id.strip())
+def _is_non_public_host(hostname: str) -> bool:
+    lowered = hostname.strip().lower().rstrip(".")
+    if not lowered or lowered == "localhost" or lowered.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(lowered)
+    except ValueError:
+        return False
     return (
-        parsed.scheme == "https"
-        and bool(parsed.netloc)
-        and bool(parsed.hostname)
-        and bool(parsed.path and parsed.path != "/")
-        and not parsed.fragment
-        and not parsed.username
-        and not parsed.password
+        addr.is_loopback
+        or addr.is_private
+        or addr.is_link_local
+        or addr.is_unspecified
+        or addr.is_multicast
+        or addr.is_reserved
+    )
+
+
+def is_cimd_client_id(client_id: str) -> bool:
+    """True when client_id is a valid public HTTPS URL (MCP Client ID Metadata Document)."""
+    cleaned = client_id.strip()
+    if (
+        not cleaned
+        or len(cleaned) > MAX_CLIENT_ID_LENGTH
+        or _has_control_or_whitespace(cleaned)
+    ):
+        return False
+    parsed = urlsplit(cleaned)
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or not parsed.hostname
+        or not parsed.path
+        or parsed.path == "/"
+        or parsed.fragment
+        or parsed.username
+        or parsed.password
+    ):
+        return False
+    if _is_non_public_host(parsed.hostname):
+        return False
+    segments = parsed.path.split("/")
+    return not any(seg in {".", ".."} for seg in segments)
+
+
+def is_valid_pkce_s256_challenge(code_challenge: str) -> bool:
+    """RFC 7636 S256 code_challenge is BASE64URL(SHA256(verifier)): 43 base64url chars."""
+    return isinstance(code_challenge, str) and bool(
+        PKCE_CHALLENGE_RE.fullmatch(code_challenge.strip())
     )
 
 
 def verify_pkce_s256(code_verifier: str, code_challenge: str) -> bool:
-    if not isinstance(code_verifier, str) or not (43 <= len(code_verifier) <= 128):
+    if not isinstance(code_verifier, str) or not isinstance(code_challenge, str):
+        return False
+    if not PKCE_VERIFIER_RE.fullmatch(code_verifier):
+        return False
+    if not PKCE_CHALLENGE_RE.fullmatch(code_challenge):
         return False
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
     computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     return hmac.compare_digest(computed, code_challenge)
+
+
+def validate_oauth_scope(raw_scope: str | None) -> str:
+    if raw_scope is None or not raw_scope.strip():
+        return OAUTH_SCOPE
+    tokens = raw_scope.strip().split()
+    if not tokens or any(token not in SUPPORTED_OAUTH_SCOPES for token in tokens):
+        raise ServiceError(
+            "Only the group_chat scope is supported.",
+            400,
+            "invalid_scope",
+        )
+    return OAUTH_SCOPE
+
+
+def validate_oauth_state(raw_state: str | None) -> str:
+    if not raw_state:
+        return ""
+    if len(raw_state) > MAX_STATE_LENGTH or any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_state
+    ):
+        raise ServiceError("Invalid OAuth state parameter.", 400, "invalid_request")
+    return raw_state
 
 
 def append_query_params(url: str, params: dict[str, str]) -> str:
@@ -191,7 +322,36 @@ def _normalize_resource_url(url: str | None) -> str | None:
     if not url:
         return None
     cleaned = url.strip()
-    return cleaned.rstrip("/") if cleaned else None
+    if not cleaned:
+        return None
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return cleaned.rstrip("/")
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+    return urlunsplit((scheme, netloc, path, "", ""))
+
+
+def validate_oauth_resource(resource: str | None, expected_resource: str) -> str | None:
+    if resource is None or not resource.strip():
+        return None
+    normalized = _normalize_resource_url(resource)
+    expected = _normalize_resource_url(expected_resource)
+    if not normalized or not expected or normalized != expected:
+        raise ServiceError(
+            "Requested resource does not match Kadan Group Chat MCP.",
+            400,
+            "invalid_target",
+        )
+    return normalized
+
+
+def _sanitize_client_name(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return "ChatGPT"
+    cleaned = "".join(ch for ch in raw if ord(ch) >= 0x20 and ord(ch) != 0x7F).strip()
+    return cleaned[:256] if cleaned else "ChatGPT"
 
 
 class GroupChatOAuthService:
@@ -213,6 +373,7 @@ class GroupChatOAuthService:
                 "invalid_client_metadata",
             )
         redirect_uris: list[str] = []
+        seen_redirects: set[str] = set()
         for item in raw_redirects:
             if not isinstance(item, str):
                 raise ServiceError(
@@ -220,14 +381,61 @@ class GroupChatOAuthService:
                     400,
                     "invalid_redirect_uri",
                 )
-            redirect_uris.append(validate_redirect_uri(item))
+            validated = validate_redirect_uri(item)
+            if validated not in seen_redirects:
+                seen_redirects.add(validated)
+                redirect_uris.append(validated)
 
-        client_name_raw = payload.get("client_name")
-        client_name = (
-            client_name_raw.strip()[:256]
-            if isinstance(client_name_raw, str) and client_name_raw.strip()
-            else "ChatGPT"
-        )
+        auth_method = payload.get("token_endpoint_auth_method")
+        if auth_method is not None and auth_method != "none":
+            raise ServiceError(
+                "Only public PKCE clients (token_endpoint_auth_method='none') are supported.",
+                400,
+                "invalid_client_metadata",
+            )
+
+        grant_types = payload.get("grant_types")
+        if grant_types is not None and (
+            not isinstance(grant_types, list)
+            or not grant_types
+            or any(
+                not isinstance(g, str) or g not in SUPPORTED_GRANT_TYPES
+                for g in grant_types
+            )
+            or "authorization_code" not in grant_types
+        ):
+            raise ServiceError(
+                "Unsupported grant_types in client registration.",
+                400,
+                "invalid_client_metadata",
+            )
+
+        response_types = payload.get("response_types")
+        if response_types is not None and (
+            not isinstance(response_types, list)
+            or not response_types
+            or any(
+                not isinstance(rt, str) or rt not in SUPPORTED_RESPONSE_TYPES
+                for rt in response_types
+            )
+        ):
+            raise ServiceError(
+                "Unsupported response_types in client registration.",
+                400,
+                "invalid_client_metadata",
+            )
+
+        raw_scope = payload.get("scope")
+        if raw_scope is not None:
+            if not isinstance(raw_scope, str):
+                raise ServiceError(
+                    "scope must be a string.",
+                    400,
+                    "invalid_client_metadata",
+                )
+            validate_oauth_scope(raw_scope)
+
+        client_name = _sanitize_client_name(payload.get("client_name"))
         client_id = OAUTH_CLIENT_PREFIX + secrets.token_urlsafe(24)
         saved = await self.services.json_request(
             "Tsuchi",
@@ -256,31 +464,64 @@ class GroupChatOAuthService:
     ) -> tuple[str, str]:
         """Validate client_id + redirect_uri; returns (client_name, validated_redirect_uri)."""
         cleaned_id = client_id.strip()
-        if not cleaned_id:
-            raise ServiceError("Missing client_id.", 400, "invalid_client")
+        if (
+            not cleaned_id
+            or len(cleaned_id) > MAX_CLIENT_ID_LENGTH
+            or _has_control_or_whitespace(cleaned_id)
+        ):
+            raise ServiceError("Missing or invalid client_id.", 400, "invalid_client")
         validated_redirect = validate_redirect_uri(redirect_uri)
 
-        try:
-            record = await self.services.json_request(
-                "Tsuchi",
-                "GET",
-                f"/api/group-chat/oauth/clients/{cleaned_id}",
-            )
-            allowed = record.get("redirect_uris") or []
-            if validated_redirect not in allowed:
+        if cleaned_id.startswith(OAUTH_CLIENT_PREFIX) or not is_cimd_client_id(
+            cleaned_id
+        ):
+            # Reject path-traversal attempts before querying Tsuchi.
+            if "/" in cleaned_id or "\\" in cleaned_id or ".." in cleaned_id:
                 raise ServiceError(
-                    "The redirect address does not match this client's registration.",
+                    "This app is not registered with Kadan Group Chat.",
+                    400,
+                    "invalid_client",
+                )
+            try:
+                record = await self.services.json_request(
+                    "Tsuchi",
+                    "GET",
+                    f"/api/group-chat/oauth/clients/{quote(cleaned_id, safe='')}",
+                )
+                allowed = record.get("redirect_uris") or []
+                if validated_redirect not in allowed:
+                    raise ServiceError(
+                        "The redirect address does not match this client's registration.",
+                        400,
+                        "invalid_redirect_uri",
+                    )
+                return str(record.get("client_name") or "ChatGPT"), validated_redirect
+            except ServiceError as error:
+                if error.status != 404:
+                    raise
+
+        if is_cimd_client_id(cleaned_id):
+            client_parts = urlsplit(cleaned_id)
+            redirect_parts = urlsplit(validated_redirect)
+            client_host = (client_parts.hostname or "").lower()
+            redirect_host = (redirect_parts.hostname or "").lower()
+            if (
+                redirect_parts.scheme != "https"
+                or redirect_host != client_host
+                or _effective_port("https", redirect_parts.port)
+                != _effective_port("https", client_parts.port)
+            ):
+                raise ServiceError(
+                    "The redirect address must match the app's HTTPS origin.",
                     400,
                     "invalid_redirect_uri",
                 )
-            return str(record.get("client_name") or "ChatGPT"), validated_redirect
-        except ServiceError as error:
-            if error.status != 404:
-                raise
-
-        if is_cimd_client_id(cleaned_id):
-            host = urlsplit(cleaned_id).hostname or "ChatGPT"
-            label = "ChatGPT" if "openai" in host or "chatgpt" in host else host
+            label = (
+                "ChatGPT"
+                if client_host in {"chatgpt.com", "openai.com"}
+                or client_host.endswith((".chatgpt.com", ".openai.com"))
+                else client_host
+            )
             return label, validated_redirect
 
         raise ServiceError(
@@ -339,13 +580,13 @@ class GroupChatOAuthService:
             "/api/group-chat/oauth/codes/consume",
             json={"code_hash": hash_group_chat_token(code.strip())},
         )
-        if consumed["client_id"] != client_id.strip():
+        if not hmac.compare_digest(str(consumed["client_id"]), client_id.strip()):
             raise ServiceError(
                 "client_id does not match the authorization code.",
                 400,
                 "invalid_grant",
             )
-        if consumed["redirect_uri"] != redirect_uri.strip():
+        if not hmac.compare_digest(str(consumed["redirect_uri"]), redirect_uri.strip()):
             raise ServiceError(
                 "redirect_uri does not match the authorization code.",
                 400,
@@ -357,14 +598,18 @@ class GroupChatOAuthService:
                 400,
                 "invalid_grant",
             )
-        if resource and _normalize_resource_url(resource) != _normalize_resource_url(
-            expected_resource
-        ):
-            raise ServiceError(
-                "Requested resource does not match Kadan Group Chat MCP.",
-                400,
-                "invalid_target",
+        validated_resource = validate_oauth_resource(resource, expected_resource)
+        stored_resource = consumed.get("resource")
+        if stored_resource:
+            normalized_stored = validate_oauth_resource(
+                str(stored_resource), expected_resource
             )
+            if validated_resource and validated_resource != normalized_stored:
+                raise ServiceError(
+                    "Requested resource does not match authorization request.",
+                    400,
+                    "invalid_target",
+                )
 
         now = datetime.now(UTC)
         raw_access = OAUTH_ACCESS_PREFIX + secrets.token_urlsafe(32)
@@ -464,10 +709,16 @@ def render_oauth_consent_html(
     external_participants: list[GroupChatParticipant],
     hidden_fields: dict[str, str],
     error_message: str | None = None,
+    redirect_host: str | None = None,
 ) -> str:
     safe_action = html.escape(action_url, quote=True)
     safe_client = html.escape(client_name)
     safe_room = html.escape(room_title)
+    redirect_note = (
+        f" After you approve, your browser returns to <strong>{html.escape(redirect_host)}</strong>."
+        if redirect_host
+        else ""
+    )
     active_externals = [
         p for p in external_participants if p.enabled and p.revoked_at is None
     ]
@@ -534,7 +785,7 @@ def render_oauth_consent_html(
     <h1>Connect {safe_client} to {safe_room}</h1>
     <p class="lead">
       Choose which agent identity <strong>{safe_client}</strong> will use in Kadan Group Chat.
-      You can pause or revoke access at any time from Participants &amp; Connections.
+      You can pause or revoke access at any time from Participants &amp; Connections.{redirect_note}
     </p>
     {error_banner}
     <form method="post" action="{safe_action}">

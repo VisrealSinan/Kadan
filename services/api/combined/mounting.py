@@ -9,7 +9,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from kadan_tracing import configure, shutdown
 
-from .owner_auth import OwnerAuthMiddleware
+from .owner_auth import (
+    OwnerAuthMiddleware,
+    _has_unsafe_path,
+    _normalize_path,
+    is_public_funnel_scope,
+)
 
 _API_PREFIXES = (
     "/.well-known",
@@ -36,14 +41,19 @@ _KADAN_WELL_KNOWN_PREFIXES = (
 
 
 def _is_api_path(path: str) -> bool:
+    normalized = _normalize_path(path)
     return any(
-        path == prefix or path.startswith(f"{prefix}/") for prefix in _API_PREFIXES
+        normalized == prefix or normalized.startswith(f"{prefix}/")
+        for prefix in _API_PREFIXES
     )
 
 
 def _is_kadan_well_known_path(path: str) -> bool:
+    if _has_unsafe_path(path):
+        return False
+    normalized = _normalize_path(path)
     return any(
-        path == prefix or path.startswith(f"{prefix}/")
+        normalized == prefix or normalized.startswith(f"{prefix}/")
         for prefix in _KADAN_WELL_KNOWN_PREFIXES
     )
 
@@ -89,9 +99,13 @@ def _wrap_frontend_spa(app: FastAPI, frontend_root: Path):
     """Serve built unified frontend for browser routes without intercepting API prefixes."""
 
     async def asgi(scope, receive, send):
-        if scope["type"] == "http" and scope.get("method") in {"GET", "HEAD"}:
+        if (
+            scope["type"] == "http"
+            and scope.get("method") in {"GET", "HEAD"}
+            and not is_public_funnel_scope(scope)
+        ):
             path = scope.get("path", "/")
-            if not _is_api_path(path):
+            if not _has_unsafe_path(path) and not _is_api_path(path):
                 rel = path.lstrip("/")
                 if rel:
                     candidate = (frontend_root / rel).resolve()

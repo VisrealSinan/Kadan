@@ -1,3 +1,4 @@
+import hmac
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -152,6 +153,10 @@ def asset_references(resource: ResourceInput) -> set[UUID]:
 SPACE_PARENTS = frozenset({ResourceKind.SPACE})
 FOLDER_PARENTS = frozenset({ResourceKind.FOLDER})
 PAGE_PARENTS = frozenset({ResourceKind.FOLDER, ResourceKind.SPACE})
+MAX_GROUP_CHAT_OAUTH_CLIENTS = 200
+STALE_OAUTH_CLIENT_MAX_AGE = timedelta(hours=24)
+CONSUMED_OAUTH_CODE_RETENTION = timedelta(hours=1)
+REVOKED_OAUTH_TOKEN_RETENTION = timedelta(days=30)
 PARENT_ERRORS = {
     SPACE_PARENTS: "Parent must be an active Space in this namespace",
     FOLDER_PARENTS: "Parent must be an active folder in this namespace",
@@ -169,6 +174,8 @@ def parent_kinds(kind: ResourceKind) -> frozenset[ResourceKind]:
 
 
 class Repository:
+    max_group_chat_oauth_clients: int = MAX_GROUP_CHAT_OAUTH_CLIENTS
+
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
         self.database_path = data_dir / "tsuchi.sqlite3"
@@ -3393,6 +3400,7 @@ class Repository:
                     db, participant_id, "Participant was revoked", now
                 )
                 self._revoke_participant_oauth_tokens(db, participant_id, now)
+                self._delete_participant_oauth_codes(db, participant_id)
             elif value.token_hash is not None:
                 db.execute(
                     "UPDATE group_chat_participants SET handle = ?, token_hash = ?, updated_at = ?, data = ? WHERE id = ?",
@@ -3405,6 +3413,7 @@ class Repository:
                     ),
                 )
                 self._revoke_participant_oauth_tokens(db, participant_id, now)
+                self._delete_participant_oauth_codes(db, participant_id)
             else:
                 db.execute(
                     "UPDATE group_chat_participants SET handle = ?, updated_at = ?, data = ? WHERE id = ?",
@@ -3419,6 +3428,7 @@ class Repository:
                 self._revoke_participant_subscriptions(
                     db, participant_id, "Participant was paused", now
                 )
+                self._delete_participant_oauth_codes(db, participant_id)
             return updated
 
     def touch_group_chat_participant(
@@ -3449,19 +3459,23 @@ class Repository:
             now = utc_now()
             participant: GroupChatParticipant | None = None
             row = db.execute(
-                "SELECT data FROM group_chat_participants WHERE token_hash = ?",
+                "SELECT token_hash, data FROM group_chat_participants WHERE token_hash = ?",
                 (token_hash,),
             ).fetchone()
-            if row:
-                participant = GroupChatParticipant.model_validate_json(row[0])
+            if row and row[0] and hmac.compare_digest(str(row[0]), token_hash):
+                participant = GroupChatParticipant.model_validate_json(row[1])
             else:
                 token_row = db.execute(
-                    "SELECT data, revoked_at FROM group_chat_oauth_tokens WHERE access_token_hash = ?",
+                    "SELECT access_token_hash, data, revoked_at FROM group_chat_oauth_tokens WHERE access_token_hash = ?",
                     (token_hash,),
                 ).fetchone()
-                if token_row:
-                    token_rec = GroupChatOAuthToken.model_validate_json(token_row[0])
-                    if token_row[1] is not None or token_rec.revoked_at is not None:
+                if (
+                    token_row
+                    and token_row[0]
+                    and hmac.compare_digest(str(token_row[0]), token_hash)
+                ):
+                    token_rec = GroupChatOAuthToken.model_validate_json(token_row[1])
+                    if token_row[2] is not None or token_rec.revoked_at is not None:
                         raise StorageError(
                             "This OAuth access token has been revoked",
                             401,
@@ -4182,11 +4196,101 @@ class Repository:
                 (now.isoformat(), now.isoformat(), revoked.model_dump_json(), token_id),
             )
 
+    @staticmethod
+    def _revoke_participant_client_oauth_tokens(
+        db: sqlite3.Connection,
+        participant_id: UUID,
+        client_id: str,
+        now: datetime,
+    ) -> None:
+        rows = db.execute(
+            "SELECT id, data FROM group_chat_oauth_tokens WHERE participant_id = ? AND revoked_at IS NULL",
+            (str(participant_id),),
+        ).fetchall()
+        for token_id, raw in rows:
+            token = GroupChatOAuthToken.model_validate_json(raw)
+            if token.client_id != client_id:
+                continue
+            revoked = token.model_copy(update={"revoked_at": now, "updated_at": now})
+            db.execute(
+                "UPDATE group_chat_oauth_tokens SET revoked_at = ?, updated_at = ?, data = ? WHERE id = ?",
+                (now.isoformat(), now.isoformat(), revoked.model_dump_json(), token_id),
+            )
+
+    @staticmethod
+    def _delete_participant_oauth_codes(
+        db: sqlite3.Connection, participant_id: UUID
+    ) -> None:
+        db.execute(
+            "DELETE FROM group_chat_oauth_codes WHERE participant_id = ?",
+            (str(participant_id),),
+        )
+
+    @staticmethod
+    def _active_oauth_client_ids(db: sqlite3.Connection, now: datetime) -> set[str]:
+        active: set[str] = set()
+        for (raw,) in db.execute(
+            "SELECT data FROM group_chat_oauth_tokens WHERE revoked_at IS NULL"
+        ).fetchall():
+            token = GroupChatOAuthToken.model_validate_json(raw)
+            if token.refresh_expires_at > now:
+                active.add(token.client_id)
+        for (raw,) in db.execute(
+            "SELECT data FROM group_chat_oauth_codes WHERE consumed_at IS NULL AND expires_at > ?",
+            (now.isoformat(),),
+        ).fetchall():
+            code = GroupChatOAuthCode.model_validate_json(raw)
+            active.add(code.client_id)
+        return active
+
     def save_group_chat_oauth_client(
         self, value: GroupChatOAuthClientInput
     ) -> GroupChatOAuthClient:
         with self.connect(write=True) as db:
             now = utc_now()
+            existing = db.execute(
+                "SELECT 1 FROM group_chat_oauth_clients WHERE client_id = ?",
+                (value.client_id,),
+            ).fetchone()
+            if not existing:
+                active_ids = self._active_oauth_client_ids(db, now)
+                stale_cutoff = (now - STALE_OAUTH_CLIENT_MAX_AGE).isoformat()
+                rows = db.execute(
+                    "SELECT client_id, created_at FROM group_chat_oauth_clients ORDER BY created_at ASC"
+                ).fetchall()
+                stale_ids = [
+                    cid
+                    for cid, created_at in rows
+                    if cid not in active_ids and str(created_at) < stale_cutoff
+                ]
+                for cid in stale_ids:
+                    db.execute(
+                        "DELETE FROM group_chat_oauth_clients WHERE client_id = ?",
+                        (cid,),
+                    )
+                remaining = [
+                    (cid, created_at)
+                    for cid, created_at in rows
+                    if cid not in set(stale_ids)
+                ]
+                cap = max(1, self.max_group_chat_oauth_clients)
+                if len(remaining) >= cap:
+                    needed = len(remaining) - cap + 1
+                    evictable = [cid for cid, _ in remaining if cid not in active_ids][
+                        :needed
+                    ]
+                    for cid in evictable:
+                        db.execute(
+                            "DELETE FROM group_chat_oauth_clients WHERE client_id = ?",
+                            (cid,),
+                        )
+                    if len(remaining) - len(evictable) >= cap:
+                        raise StorageError(
+                            "Too many OAuth clients are currently registered.",
+                            429,
+                            code="too_many_clients",
+                        )
+
             client = GroupChatOAuthClient(
                 client_id=value.client_id,
                 client_name=value.client_name,
@@ -4233,9 +4337,11 @@ class Repository:
                     code="participant_inactive",
                 )
             now = utc_now()
+            consumed_cutoff = (now - CONSUMED_OAUTH_CODE_RETENTION).isoformat()
             db.execute(
-                "DELETE FROM group_chat_oauth_codes WHERE expires_at < ?",
-                (now.isoformat(),),
+                "DELETE FROM group_chat_oauth_codes WHERE (consumed_at IS NULL AND expires_at < ?) "
+                "OR (consumed_at IS NOT NULL AND consumed_at < ?)",
+                (now.isoformat(), consumed_cutoff),
             )
             record = GroupChatOAuthCode(
                 code_hash=value.code_hash,
@@ -4265,35 +4371,46 @@ class Repository:
             return record
 
     def consume_group_chat_oauth_code(self, code_hash: str) -> GroupChatOAuthCode:
+        replayed = False
         with self.connect(write=True) as db:
             row = db.execute(
-                "SELECT data, consumed_at FROM group_chat_oauth_codes WHERE code_hash = ?",
+                "SELECT code_hash, data, consumed_at FROM group_chat_oauth_codes WHERE code_hash = ?",
                 (code_hash,),
             ).fetchone()
-            if not row:
+            if not row or not hmac.compare_digest(str(row[0]), code_hash):
                 raise StorageError(
                     "Authorization code is invalid or expired",
                     400,
                     code="invalid_grant",
                 )
-            record = GroupChatOAuthCode.model_validate_json(row[0])
+            record = GroupChatOAuthCode.model_validate_json(row[1])
             now = utc_now()
-            if row[1] is not None or record.consumed_at is not None:
-                raise StorageError(
-                    "Authorization code has already been used",
-                    400,
-                    code="invalid_grant",
+            if row[2] is not None or record.consumed_at is not None:
+                # OAuth 2.1 §4.1.2: revoke active tokens issued to this client/participant on replay.
+                self._revoke_participant_client_oauth_tokens(
+                    db, record.participant_id, record.client_id, now
                 )
-            if record.expires_at <= now:
-                raise StorageError(
-                    "Authorization code has expired", 400, code="invalid_grant"
+                replayed = True
+            else:
+                if record.expires_at <= now:
+                    raise StorageError(
+                        "Authorization code has expired", 400, code="invalid_grant"
+                    )
+                consumed = record.model_copy(update={"consumed_at": now})
+                db.execute(
+                    "UPDATE group_chat_oauth_codes SET consumed_at = ?, data = ? WHERE code_hash = ?",
+                    (now.isoformat(), consumed.model_dump_json(), code_hash),
                 )
-            consumed = record.model_copy(update={"consumed_at": now})
-            db.execute(
-                "UPDATE group_chat_oauth_codes SET consumed_at = ?, data = ? WHERE code_hash = ?",
-                (now.isoformat(), consumed.model_dump_json(), code_hash),
+                return consumed
+        if replayed:
+            raise StorageError(
+                "Authorization code has already been used",
+                400,
+                code="invalid_grant",
             )
-            return consumed
+        raise StorageError(
+            "Authorization code is invalid or expired", 400, code="invalid_grant"
+        )
 
     def create_group_chat_oauth_token(
         self, value: GroupChatOAuthTokenInput
@@ -4308,6 +4425,11 @@ class Repository:
                     "Participant is not active", 403, code="participant_inactive"
                 )
             now = utc_now()
+            revoked_cutoff = (now - REVOKED_OAUTH_TOKEN_RETENTION).isoformat()
+            db.execute(
+                "DELETE FROM group_chat_oauth_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?",
+                (revoked_cutoff,),
+            )
             token = GroupChatOAuthToken(
                 id=uuid4(),
                 room_id=value.room_id,
@@ -4342,16 +4464,18 @@ class Repository:
     ) -> GroupChatOAuthToken:
         with self.connect(write=True) as db:
             row = db.execute(
-                "SELECT id, data, revoked_at FROM group_chat_oauth_tokens WHERE refresh_token_hash = ?",
+                "SELECT id, refresh_token_hash, data, revoked_at FROM group_chat_oauth_tokens WHERE refresh_token_hash = ?",
                 (value.refresh_token_hash,),
             ).fetchone()
-            if not row:
+            if not row or not hmac.compare_digest(
+                str(row[1]), value.refresh_token_hash
+            ):
                 raise StorageError(
                     "Refresh token is invalid", 400, code="invalid_grant"
                 )
-            current = GroupChatOAuthToken.model_validate_json(row[1])
+            current = GroupChatOAuthToken.model_validate_json(row[2])
             now = utc_now()
-            if row[2] is not None or current.revoked_at is not None:
+            if row[3] is not None or current.revoked_at is not None:
                 raise StorageError(
                     "Refresh token has been revoked", 400, code="invalid_grant"
                 )
@@ -4359,7 +4483,9 @@ class Repository:
                 raise StorageError(
                     "Refresh token has expired", 400, code="invalid_grant"
                 )
-            if value.client_id is not None and value.client_id != current.client_id:
+            if value.client_id is not None and not hmac.compare_digest(
+                value.client_id, current.client_id
+            ):
                 raise StorageError(
                     "client_id does not match refresh token",
                     400,

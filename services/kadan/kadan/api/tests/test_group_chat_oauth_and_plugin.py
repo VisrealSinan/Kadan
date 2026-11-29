@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from kadan.api.config import Settings
 from kadan.api.group_chat_client import hash_group_chat_token
+from kadan.api.owner_auth import PublicEndpointRateLimiter
 from kadan.api.server import create_app
 from kadan.api.services import LocalServices
 
@@ -729,5 +730,378 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
         )
         assert static_manifest["description"] == manifest["description"]
         assert hash_group_chat_token("x")  # sanity import check
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_oauth_public_https_hardening_pkce_redirects_csrf_dcr_rate_limits_and_mcp():
+    tsuchi = FakeTsuchiOAuth()
+    client = _make_client(tsuchi, root_path="/kadan")
+    try:
+        fwd = {
+            "x-forwarded-proto": "https",
+            "x-forwarded-host": "kadan.example.com",
+            "x-forwarded-for": "198.51.100.42",
+        }
+        funnel = {
+            "Host": "kadan.tail.ts.net",
+            "Tailscale-Funnel-Request": "?1",
+            "x-forwarded-for": "198.51.100.42",
+        }
+
+        # 1. Spoofed Origin header NEVER poisons discovery metadata, iss, or WWW-Authenticate.
+        spoofed_meta = client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={"Host": "kadan.example.com", "Origin": "https://evil.example"},
+        )
+        assert spoofed_meta.status_code == 200
+        assert (
+            spoofed_meta.json()["issuer"]
+            == "http://kadan.example.com/kadan/api/group-chat/oauth"
+        )
+        assert "evil.example" not in spoofed_meta.text
+
+        # Tailscale Funnel defaults to https:// even when X-Forwarded-Proto is absent.
+        funnel_meta = client.get(
+            "/.well-known/oauth-authorization-server", headers=funnel
+        )
+        assert funnel_meta.status_code == 200
+        assert (
+            funnel_meta.json()["issuer"]
+            == "https://kadan.tail.ts.net/kadan/api/group-chat/oauth"
+        )
+
+        # 2. DCR rejects unsupported auth methods, grant types, response types, scopes, and dangerous redirect URIs.
+        for bad_payload in (
+            {
+                "redirect_uris": ["https://chatgpt.com/cb"],
+                "token_endpoint_auth_method": "client_secret_basic",
+            },
+            {
+                "redirect_uris": ["https://chatgpt.com/cb"],
+                "grant_types": ["client_credentials"],
+            },
+            {
+                "redirect_uris": ["https://chatgpt.com/cb"],
+                "response_types": ["token"],
+            },
+            {
+                "redirect_uris": ["https://chatgpt.com/cb"],
+                "scope": "admin",
+            },
+            {"redirect_uris": ["javascript:alert(1)"]},
+            {"redirect_uris": ["http://evil.example/cb"]},
+            {"redirect_uris": ["https://chatgpt.com/cb#frag"]},
+            {"redirect_uris": ["https://user:pass@chatgpt.com/cb"]},
+            {"redirect_uris": ["https://chatgpt.com:badport/cb"]},
+        ):
+            res = client.post(
+                "/api/group-chat/oauth/register", headers=fwd, json=bad_payload
+            )
+            assert res.status_code == 400, f"Expected 400 for {bad_payload}"
+
+        # Oversized registration body rejected with 413 (10th request from this IP).
+        oversized = client.post(
+            "/api/group-chat/oauth/register",
+            headers={**fwd, "Content-Type": "application/json"},
+            content=b'{"client_name":"' + (b"x" * 20000) + b'"}',
+        )
+        assert oversized.status_code == 413
+
+        # 11th registration attempt within the minute from the same IP hits the default 10/min limit.
+        default_limited = client.post(
+            "/api/group-chat/oauth/register",
+            headers=fwd,
+            json={"redirect_uris": ["https://chatgpt.com/cb"]},
+        )
+        assert default_limited.status_code == 429
+        assert int(default_limited.headers["retry-after"]) >= 1
+
+        # Reset register limiter and register valid client & set up owner password + remote session.
+        client.app.state.group_chat_oauth_register_limiter = PublicEndpointRateLimiter(
+            per_client_limit=10, global_limit=30, window_seconds=60.0
+        )
+        redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect"
+        reg = client.post(
+            "/api/group-chat/oauth/register",
+            headers=fwd,
+            json={"client_name": "ChatGPT", "redirect_uris": [redirect_uri]},
+        )
+        assert reg.status_code == 201
+        client_id = reg.json()["client_id"]
+
+        assert (
+            client.post(
+                "/api/auth/setup", json={"password": "owner-secret-password"}
+            ).status_code
+            == 201
+        )
+
+        # 3. Funnel login-form enforces CSRF and restricts `next` strictly to OAuth authorize.
+        csrf_login = client.post(
+            "/api/auth/login-form",
+            headers={**funnel, "Origin": "https://evil.example"},
+            data={
+                "password": "owner-secret-password",
+                "next": "/kadan/api/group-chat/oauth/authorize",
+            },
+        )
+        assert csrf_login.status_code == 403
+
+        bad_funnel_next = client.post(
+            "/api/auth/login-form",
+            headers={**funnel, "Origin": "https://kadan.tail.ts.net"},
+            data={"password": "owner-secret-password", "next": "/server"},
+        )
+        assert bad_funnel_next.status_code == 400
+        assert "set-cookie" not in bad_funnel_next.headers
+
+        good_funnel_login = client.post(
+            "/api/auth/login-form",
+            headers={**funnel, "Origin": "https://kadan.tail.ts.net"},
+            follow_redirects=False,
+            data={
+                "password": "owner-secret-password",
+                "next": f"/kadan/api/group-chat/oauth/authorize?client_id={client_id}",
+            },
+        )
+        assert good_funnel_login.status_code == 303
+        assert "secure" in good_funnel_login.headers["set-cookie"].lower()
+
+        login_res = client.post(
+            "/api/auth/login",
+            headers=fwd,
+            json={"password": "owner-secret-password"},
+        )
+        session_cookie = login_res.cookies.get("kadan_session")
+        assert session_cookie
+        cookie_only = {**fwd, "Cookie": f"kadan_session={session_cookie}"}
+        authed_fwd = {**cookie_only, "Origin": "https://kadan.example.com"}
+
+        _, challenge = _pkce_pair()
+        base_params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "st-hardening",
+            "scope": "group_chat",
+            "resource": "https://kadan.example.com/kadan/mcp/group-chat",
+        }
+
+        # 4. Consent GET sets strict security headers and shows redirect host.
+        consent = client.get(
+            "/api/group-chat/oauth/authorize", headers=authed_fwd, params=base_params
+        )
+        assert consent.status_code == 200
+        assert consent.headers["x-frame-options"] == "DENY"
+        assert "frame-ancestors 'none'" in consent.headers["content-security-policy"]
+        assert consent.headers["cache-control"] == "no-store"
+        assert consent.headers["referrer-policy"] == "no-referrer"
+        assert "chatgpt.com" in consent.text
+
+        # 5. PKCE, scope, resource, redirect_uri, and CIMD validation on GET /authorize.
+        for overrides in (
+            {"code_challenge_method": "plain"},
+            {"code_challenge": "too-short"},
+            {"code_challenge": "!" * 43},
+            {"scope": "group_chat admin"},
+            {"resource": "https://other.example/mcp"},
+            {"redirect_uri": "https://evil.example/cb"},
+            # CIMD cross-origin redirect impersonation must be rejected!
+            {
+                "client_id": "https://chatgpt.com/oauth/client-metadata.json",
+                "redirect_uri": "https://evil.example/steal",
+            },
+            # Loopback CIMD client_id must be rejected!
+            {
+                "client_id": "https://127.0.0.1/oauth/client-metadata.json",
+                "redirect_uri": "https://127.0.0.1/cb",
+            },
+        ):
+            bad = client.get(
+                "/api/group-chat/oauth/authorize",
+                headers=authed_fwd,
+                params={**base_params, **overrides},
+            )
+            assert bad.status_code == 400, f"Expected 400 for {overrides}"
+
+        # 6. Fail-closed CSRF on cookie POST /authorize (missing Origin/Referer/Sec-Fetch-Site is blocked!).
+        missing_origin_post = client.post(
+            "/api/group-chat/oauth/authorize",
+            headers=cookie_only,
+            follow_redirects=False,
+            data={
+                **base_params,
+                "participant_mode": "new",
+                "display_name": "ShouldNotCreate",
+                "decision": "approve",
+            },
+        )
+        assert missing_origin_post.status_code == 403
+        assert not tsuchi.oauth_codes
+
+        cross_site_post = client.post(
+            "/api/group-chat/oauth/authorize",
+            headers={**cookie_only, "Sec-Fetch-Site": "cross-site"},
+            follow_redirects=False,
+            data={
+                **base_params,
+                "participant_mode": "new",
+                "display_name": "ShouldNotCreate",
+                "decision": "approve",
+            },
+        )
+        assert cross_site_post.status_code == 403
+
+        # Valid same-origin POST succeeds and issues code; non-ASCII PKCE verifier fails cleanly with 400 (not 500).
+        ok_post = client.post(
+            "/api/group-chat/oauth/authorize",
+            headers=authed_fwd,
+            follow_redirects=False,
+            data={
+                **base_params,
+                "participant_mode": "new",
+                "display_name": "Dot",
+                "decision": "approve",
+            },
+        )
+        assert ok_post.status_code == 303
+        auth_code = parse_qs(urlsplit(ok_post.headers["location"]).query)["code"][0]
+
+        non_ascii_pkce = client.post(
+            "/api/group-chat/oauth/token",
+            headers=fwd,
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_verifier": "ü" * 48,
+            },
+        )
+        assert non_ascii_pkce.status_code == 400
+        assert non_ascii_pkce.json()["error"] == "invalid_grant"
+
+        # 7. Rate limiting on DCR, token, authorize, and MCP invalid-token brute force.
+        client.app.state.group_chat_oauth_register_limiter = PublicEndpointRateLimiter(
+            per_client_limit=1, global_limit=5, window_seconds=60.0
+        )
+        assert (
+            client.post(
+                "/api/group-chat/oauth/register",
+                headers=fwd,
+                json={"redirect_uris": [redirect_uri]},
+            ).status_code
+            == 201
+        )
+        reg_429 = client.post(
+            "/api/group-chat/oauth/register",
+            headers=fwd,
+            json={"redirect_uris": [redirect_uri]},
+        )
+        assert reg_429.status_code == 429
+        assert int(reg_429.headers["retry-after"]) >= 1
+
+        # 8. MCP endpoint rejects owner session token (kdn_own_*), oversized payloads, and rate-limits auth failures.
+        client.app.state.group_chat_mcp_auth_failure_limiter = (
+            PublicEndpointRateLimiter(
+                per_client_limit=2, global_limit=10, window_seconds=60.0
+            )
+        )
+        owner_on_mcp = client.post(
+            "/mcp/group-chat",
+            headers={**fwd, "Authorization": f"Bearer {session_cookie}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+        assert owner_on_mcp.status_code == 401
+        assert 'error="invalid_token"' in owner_on_mcp.headers["www-authenticate"]
+        assert owner_on_mcp.headers["cache-control"] == "no-store"
+
+        bad_mcp = client.post(
+            "/mcp/group-chat",
+            headers={**fwd, "Authorization": "Bearer kdn_gc_invalid"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+        assert bad_mcp.status_code == 401
+
+        # Third failed attempt from same IP hits 429 rate limit.
+        mcp_429 = client.post(
+            "/mcp/group-chat",
+            headers={**fwd, "Authorization": "Bearer kdn_gc_invalid"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+        assert mcp_429.status_code == 429
+        assert int(mcp_429.headers["retry-after"]) >= 1
+
+        # Oversized MCP JSON body rejected with 413 for an authenticated participant.
+        client.app.state.group_chat_mcp_auth_failure_limiter = (
+            PublicEndpointRateLimiter(
+                per_client_limit=30, global_limit=120, window_seconds=60.0
+            )
+        )
+        raw_part_token = "kdn_gc_valid_sized_test_token"
+        tsuchi.tokens_by_hash[hash_group_chat_token(raw_part_token)] = next(
+            iter(tsuchi.participants)
+        )
+        mcp_413 = client.post(
+            "/mcp/group-chat",
+            headers={
+                **fwd,
+                "Authorization": f"Bearer {raw_part_token}",
+                "Content-Type": "application/json",
+            },
+            content=b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"'
+            + (b"a" * 70000)
+            + b'"}}',
+        )
+        assert mcp_413.status_code == 413
+
+        # 9. Upstream 5xx errors from Tsuchi never leak internal URLs or details to public callers.
+        def _failing_tsuchi(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                500,
+                json={
+                    "detail": "sqlite failure at http://127.0.0.1:8000/tsuchi/internal"
+                },
+            )
+
+        client.app.state.services = LocalServices(
+            httpx.AsyncClient(transport=httpx.MockTransport(_failing_tsuchi)),
+            Settings(tsuchi_url="http://tsuchi.test", hikari_url="http://hikari.test"),
+        )
+        client.app.state.group_chat_oauth_register_limiter = PublicEndpointRateLimiter(
+            per_client_limit=10, global_limit=30, window_seconds=60.0
+        )
+        err_reg = client.post(
+            "/api/group-chat/oauth/register",
+            headers=fwd,
+            json={"redirect_uris": [redirect_uri]},
+        )
+        assert err_reg.status_code == 503
+        assert err_reg.json()["error"] == "server_error"
+        assert "127.0.0.1" not in err_reg.text
+        assert "sqlite" not in err_reg.text
+
+        err_tok = client.post(
+            "/api/group-chat/oauth/token",
+            headers=fwd,
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": "kdn_gcr_any",
+            },
+        )
+        assert err_tok.status_code == 503
+        assert err_tok.json()["error"] == "server_error"
+        assert "127.0.0.1" not in err_tok.text
+
+        err_mcp = client.post(
+            "/mcp/group-chat",
+            headers={**fwd, "Authorization": f"Bearer {raw_part_token}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+        assert err_mcp.status_code == 503
+        assert "127.0.0.1" not in err_mcp.text
     finally:
         client.__exit__(None, None, None)

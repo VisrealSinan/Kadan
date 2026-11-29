@@ -12,6 +12,8 @@ from combined.owner_auth import (
     LOCAL_AUTH_TOKEN_ENV,
     LOCAL_AUTH_TOKEN_HEADER,
     OWNER_SESSION_COOKIE,
+    PUBLIC_FUNNEL_HEADER,
+    is_public_funnel_scope,
     is_trusted_local_scope,
 )
 from fastapi import FastAPI, Request, WebSocket
@@ -102,6 +104,10 @@ def _build_combined(repo: _FakeRepo):
     def auth_login():
         return {"ok": True}
 
+    @kadan.post("/api/auth/login-form")
+    def auth_login_form():
+        return {"ok": True}
+
     @kadan.get("/api/agents")
     def kadan_agents(request: Request):
         return {"agents": [], "auth": request.scope.get("state", {}).get("owner_auth")}
@@ -118,6 +124,11 @@ def _build_combined(repo: _FakeRepo):
     def prm(resource_path: str):
         return {"resource_path": resource_path}
 
+    @kadan.get("/.well-known/oauth-authorization-server")
+    @kadan.get("/.well-known/oauth-authorization-server/{issuer_path:path}")
+    def asm(issuer_path: str = ""):
+        return {"issuer_path": issuer_path}
+
     @kadan.post("/api/group-chat/oauth/register")
     def oauth_register():
         return {"client_id": "kdn_gcl_1"}
@@ -127,6 +138,7 @@ def _build_combined(repo: _FakeRepo):
         return {"access_token": "kdn_gco_1"}
 
     @kadan.get("/api/group-chat/oauth/authorize")
+    @kadan.post("/api/group-chat/oauth/authorize")
     def oauth_authorize(request: Request):
         return {
             "delegated": True,
@@ -344,3 +356,214 @@ def test_websocket_auth_and_hikari_workers_exemption():
         # /hikari/v1/workers stays reachable for worker token auth.
         with client.websocket_connect("/hikari/v1/workers", headers=remote) as ws:
             assert ws.receive_json() == {"worker": "connected"}
+
+
+def test_tailscale_funnel_isolates_public_surface_and_blocks_non_mcp_routes(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "index.html").write_text("<html>kadan-spa</html>", encoding="utf-8")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("console.log('hi')", encoding="utf-8")
+    monkeypatch.setenv("KADAN_FRONTEND_DIR", str(tmp_path))
+    monkeypatch.setenv(LOCAL_AUTH_TOKEN_ENV, "desktop-secret-123")
+
+    # Funnel header is always detected as public and never trusted local, even with local token.
+    funnel_scope = {
+        "client": ("127.0.0.1", 12345),
+        "headers": [
+            (b"host", b"127.0.0.1:8000"),
+            (PUBLIC_FUNNEL_HEADER.encode(), b"?1"),
+            (LOCAL_AUTH_TOKEN_HEADER.encode(), b"desktop-secret-123"),
+        ],
+    }
+    assert is_public_funnel_scope(funnel_scope) is True
+    assert is_trusted_local_scope(
+        funnel_scope, local_auth_token="desktop-secret-123"
+    ) == (False, None)
+
+    repo = _FakeRepo(configured=True)
+    raw_token = "kdn_own_valid_funnel_session"
+    sid = repo.add_session(raw_token)
+    app = _build_combined(repo)
+
+    funnel = {
+        "Host": "kadan.tail.ts.net",
+        "X-Forwarded-Proto": "https",
+        "Tailscale-Funnel-Request": "?1",
+    }
+    funnel_authed = {
+        **funnel,
+        "Cookie": f"{OWNER_SESSION_COOKIE}={raw_token}",
+        "Origin": "https://kadan.tail.ts.net",
+        LOCAL_AUTH_TOKEN_HEADER: "desktop-secret-123",
+    }
+
+    with TestClient(app) as client:
+        # Allowed public MCP + OAuth + discovery + login-form endpoints work over Funnel.
+        assert (
+            client.get(
+                "/.well-known/oauth-protected-resource/kadan/mcp/group-chat",
+                headers=funnel,
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/.well-known/oauth-authorization-server/kadan/api/group-chat/oauth",
+                headers=funnel,
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/kadan/.well-known/oauth-protected-resource/kadan/mcp/group-chat",
+                headers=funnel,
+            ).status_code
+            == 200
+        )
+        assert client.post("/kadan/mcp/group-chat", headers=funnel).status_code == 200
+        assert (
+            client.post(
+                "/kadan/api/group-chat/oauth/register", headers=funnel
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post("/kadan/api/group-chat/oauth/token", headers=funnel).status_code
+            == 200
+        )
+        assert (
+            client.post("/kadan/api/auth/login-form", headers=funnel).status_code == 200
+        )
+
+        # OAuth authorize delegates cleanly and sees owner session over Funnel.
+        authz_unauth = client.get(
+            "/kadan/api/group-chat/oauth/authorize", headers=funnel
+        )
+        assert authz_unauth.status_code == 200
+        assert authz_unauth.json()["auth"]["authenticated"] is False
+
+        authz_authed = client.get(
+            "/kadan/api/group-chat/oauth/authorize", headers=funnel_authed
+        )
+        assert authz_authed.status_code == 200
+        assert authz_authed.json()["auth"]["authenticated"] is True
+        assert authz_authed.json()["auth"]["session_id"] == sid
+        assert authz_authed.json()["auth"]["is_local"] is False
+
+        # Non-MCP / non-OAuth routes are strictly refused on Funnel EVEN WITH owner cookie or local token!
+        blocked_gets = (
+            "/",
+            "/server",
+            "/group-chat",
+            "/assets/app.js",
+            "/kadan/api/health",
+            "/tsuchi/api/health",
+            "/hikari/health",
+            "/kadan/api/auth/status",
+            "/kadan/api/agents",
+            "/tsuchi/api/agents",
+            "/hikari/v1/models",
+            "/kadan/api/group-chat/oauth/register",
+            "/kadan/api/auth/login-form",
+        )
+        for path in blocked_gets:
+            res = client.get(path, headers=funnel_authed)
+            assert res.status_code == 404, (
+                f"Expected 404 for GET {path} on Funnel, got {res.status_code}"
+            )
+            assert res.headers.get("cache-control") == "no-store"
+
+        for path in (
+            "/kadan/api/auth/login",
+            "/kadan/api/agents",
+            "/.well-known/oauth-authorization-server",
+        ):
+            res = client.post(path, headers=funnel_authed)
+            assert res.status_code == 404, (
+                f"Expected 404 for POST {path} on Funnel, got {res.status_code}"
+            )
+
+        # ALL WebSockets (including /hikari/v1/workers!) are refused on Funnel.
+        for ws_path in ("/hikari/v1/workers", "/kadan/api/agents/kadan/calls"):
+            with (
+                pytest.raises(WebSocketDisconnect),
+                client.websocket_connect(ws_path, headers=funnel_authed),
+            ):
+                pass
+
+        # Tailnet (without Tailscale-Funnel-Request) still serves SPA and owner-authed APIs normally.
+        tailnet_authed = {
+            "Host": "kadan.tail.ts.net",
+            "X-Forwarded-Proto": "https",
+            "Cookie": f"{OWNER_SESSION_COOKIE}={raw_token}",
+        }
+        assert client.get("/", headers=tailnet_authed).status_code == 200
+        assert (
+            client.get("/kadan/api/agents", headers=tailnet_authed).status_code == 200
+        )
+        with client.websocket_connect(
+            "/hikari/v1/workers", headers=tailnet_authed
+        ) as ws:
+            assert ws.receive_json() == {"worker": "connected"}
+
+
+def test_path_normalization_blocks_double_slash_and_traversal_bypasses():
+    import asyncio
+
+    repo = _FakeRepo(configured=True)
+    app = _build_combined(repo)
+    remote = {"Host": "kadan.tail.ts.net", "X-Forwarded-Proto": "https"}
+    funnel = {**remote, "Tailscale-Funnel-Request": "?1"}
+
+    async def _raw_status(path: str, headers: dict[str, str]) -> int:
+        status = 0
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("latin1"),
+            "query_string": b"",
+            "headers": [
+                (k.lower().encode("latin1"), v.encode("latin1"))
+                for k, v in headers.items()
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 8000),
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+
+        await app(scope, receive, send)
+        return status
+
+    # Raw wire double-slash cannot bypass protected service path matching or Funnel isolation.
+    assert asyncio.run(_raw_status("//kadan/api/agents", remote)) == 401
+    assert asyncio.run(_raw_status("//tsuchi/api/agents", remote)) == 401
+    assert asyncio.run(_raw_status("//kadan/api/agents", funnel)) == 404
+
+    # Dot-dot traversal segments are rejected outright with 400 on both Tailnet and Funnel.
+    for bad_path in (
+        "/kadan/mcp/group-chat/../api/agents",
+        "/.well-known/oauth-protected-resource/../../kadan/api/agents",
+    ):
+        assert asyncio.run(_raw_status(bad_path, remote)) == 400
+        assert asyncio.run(_raw_status(bad_path, funnel)) == 400
+
+    with TestClient(app) as client:
+        # Subpaths under /kadan/mcp/group-chat are NOT exempt from owner auth or allowed on Funnel.
+        assert (
+            client.get("/kadan/mcp/group-chat/extra", headers=remote).status_code == 401
+        )
+        assert (
+            client.get("/kadan/mcp/group-chat/extra", headers=funnel).status_code == 404
+        )

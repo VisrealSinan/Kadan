@@ -8,21 +8,29 @@ The Combined API (`services/api/combined/owner_auth.py`) wraps all mounted servi
 
 1. **Trusted local requests** pass without an owner session:
    - Requests carrying a valid `X-Kadan-Local-Token` matching `KADAN_LOCAL_AUTH_TOKEN` (generated per launch by `apps/kadan/src-tauri/src/supervisor.rs` and shared with the Combined API, `kadan.runner`, local `WorkSidecar`, and `proxy.rs` in `Host` mode only).
-   - Direct loopback requests (`127.0.0.1` / `::1`) with a loopback `Host` header (`localhost`, `127.0.0.1`, `::1`) and **no** reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `Tailscale-User-*`).
-   - Any request arriving through a local reverse proxy or Tailscale Funnel carries forwarding headers and/or a non-loopback `Host` header, so it is always classified as **remote**.
-2. **Remote requests** must present a valid opaque owner session token (`kdn_own_...`) via either the `kadan_session` cookie or `Authorization: Bearer kdn_own_...`.
+   - Direct loopback requests (`127.0.0.1` / `::1`) with a loopback `Host` header (`localhost`, `127.0.0.1`, `::1`) and **no** reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `Tailscale-User-*`, `Tailscale-Funnel-Request`).
+   - Any request arriving through a local reverse proxy or Tailscale Funnel carries forwarding headers and/or a non-loopback `Host` header, so it is always classified as **remote**. Requests carrying `Tailscale-Funnel-Request` are never trusted as local even if `X-Kadan-Local-Token` is present.
+2. **Public Tailscale Funnel surface isolation:**
+   - When `Tailscale-Funnel-Request` is truthy (e.g., `?1`), `OwnerAuthMiddleware` (and `_wrap_frontend_spa` in `services/api/combined/mounting.py`) restricts traffic to an explicit HTTP-only allowlist for Group Chat MCP and OAuth 2.1:
+     - `GET`/`HEAD` discovery metadata: `/.well-known/oauth-protected-resource*`, `/.well-known/oauth-authorization-server*`, `/.well-known/openid-configuration*`, `/kadan/.well-known/*`, `/kadan/api/group-chat/oauth/.well-known/*`.
+     - `/kadan/mcp/group-chat` (`GET`, `POST`, `DELETE`, `OPTIONS`).
+     - `/kadan/api/group-chat/oauth/register` (`POST`), `/kadan/api/group-chat/oauth/token` (`POST`), `/kadan/api/group-chat/oauth/authorize` (`GET`, `POST`).
+     - `/kadan/api/auth/login-form` (`POST` only, where `routes/auth.py` additionally enforces CSRF and restricts `next` strictly to `/kadan/api/group-chat/oauth/authorize`).
+   - All other HTTP routes (including `/`, `/server`, `/assets/*`, health probes, `/kadan/api/auth/login`, `/kadan/api/agents*`, `/tsuchi/*`, `/hikari/*`) return HTTP `404` (`Cache-Control: no-store`), and all WebSocket upgrades (including `/hikari/v1/workers`) are closed with `4403`, even if an owner session cookie or local token is presented.
+   - Path normalization collapses repeated slashes (`//`) before prefix matching and rejects `..`, `\`, and NUL bytes with `400` (`4400` on WebSockets) to prevent traversal or double-slash bypasses.
+3. **Remote requests (Tailnet / LAN)** must present a valid opaque owner session token (`kdn_own_...`) via either the `kadan_session` cookie or `Authorization: Bearer kdn_own_...`.
    - When no owner password is configured yet, remote requests receive HTTP `401` (`code: "auth_not_configured"`) or WebSocket close `4401`.
    - When configured without a valid session, remote requests receive HTTP `401` (`code: "auth_required"`) or WebSocket close `4401`.
-3. **Exempt machine/discovery/public paths:**
+4. **Exempt machine/discovery/public paths (non-Funnel remote traffic):**
    - Health probes: `/kadan/api/health`, `/tsuchi/api/health`, `/hikari/health`.
    - Owner auth entrypoints: `/kadan/api/auth/status`, `/kadan/api/auth/login`, `/kadan/api/auth/login-form`, `/kadan/api/auth/logout`.
-   - External MCP & OAuth endpoints (authenticated by their own OAuth/Bearer tokens): `/.well-known/oauth-*`, `/.well-known/openid-configuration`, `/kadan/.well-known/*`, `/kadan/api/group-chat/oauth/register`, `/kadan/api/group-chat/oauth/token`, `/kadan/mcp/group-chat`.
+   - External MCP & OAuth endpoints (authenticated by their own OAuth/Bearer tokens): `/.well-known/oauth-*`, `/.well-known/openid-configuration`, `/kadan/.well-known/*`, `/kadan/api/group-chat/oauth/register`, `/kadan/api/group-chat/oauth/token`, and exact `/kadan/mcp/group-chat`.
    - Hikari worker WebSocket: `/hikari/v1/workers` (authenticated by `HIKARI_WORKER_TOKEN` inside Hikari).
    - Static frontend shell (`/`, `/server`, `/assets/*`) so the sign-in screen can render; all user data lives behind protected API routes.
-4. **Group Chat OAuth consent (`/kadan/api/group-chat/oauth/authorize`):**
-   - `GET` and `POST` delegate enforcement to Kadan's route handler (`services/kadan/kadan/api/routes/group_chat_oauth.py`), which checks `resolve_owner_auth(request)` and `validate_csrf_for_cookie_request(request)` before reading room data or issuing authorization codes.
-   - Unauthenticated remote browsers receive an HTML owner sign-in form (`POST /kadan/api/auth/login-form`) that sets the `kadan_session` cookie and redirects back to the exact authorize URL.
-   - `require_owner_auth(request)` in `services/kadan/kadan/api/owner_auth.py` provides the reusable guard for Kadan routes and future OAuth/MCP isolation work.
+5. **Group Chat OAuth consent (`/kadan/api/group-chat/oauth/authorize`):**
+   - `GET` and `POST` delegate enforcement to Kadan's route handler (`services/kadan/kadan/api/routes/group_chat_oauth.py`), which checks `resolve_owner_auth(request)` and fail-closed CSRF (`validate_csrf_for_cookie_request(request, require_origin_or_fetch_metadata=True)`) before reading room data or issuing authorization codes.
+   - Unauthenticated remote browsers receive an HTML owner sign-in form (`POST /kadan/api/auth/login-form`) with clickjacking and caching protections (`X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`) that sets the `kadan_session` cookie and redirects back to the exact authorize URL.
+   - `require_owner_auth(request)` in `services/kadan/kadan/api/owner_auth.py` provides the reusable guard for Kadan routes.
 
 ## Persistence & cryptography
 

@@ -26,7 +26,9 @@ OWNER_SESSION_COOKIE = "kadan_session"
 OWNER_TOKEN_PREFIX = "kdn_own_"
 LOCAL_AUTH_TOKEN_HEADER = "x-kadan-local-token"
 LOCAL_AUTH_TOKEN_ENV = "KADAN_LOCAL_AUTH_TOKEN"
+PUBLIC_FUNNEL_HEADER = "tailscale-funnel-request"
 SESSION_TTL_SECONDS = 30 * 86400
+MAX_NEXT_PATH_LENGTH = 4096
 
 LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 FORWARDING_HEADERS = frozenset(
@@ -40,9 +42,22 @@ FORWARDING_HEADERS = frozenset(
         "tailscale-user-login",
         "tailscale-user-name",
         "tailscale-cap",
+        PUBLIC_FUNNEL_HEADER,
     }
 )
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+HTML_SECURITY_HEADERS: dict[str, str] = {
+    "Cache-Control": "no-store",
+    "Pragma": "no-cache",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +150,23 @@ def extract_owner_token_from_headers(
     return None, None
 
 
+def is_public_funnel_headers(headers: Mapping[str, str]) -> bool:
+    """True when a request arrived over Tailscale Funnel (public internet)."""
+    raw = headers.get(PUBLIC_FUNNEL_HEADER)
+    if raw is None:
+        return False
+    value = raw.split(",", 1)[0].strip().lower()
+    return bool(value) and value not in {"?0", "0", "false", "no", "off"}
+
+
+def is_public_funnel_scope(scope: Mapping[str, Any]) -> bool:
+    return is_public_funnel_headers(_normalize_scope_headers(scope))
+
+
+def is_public_funnel_request(request: Request) -> bool:
+    return is_public_funnel_scope(request.scope)
+
+
 def is_trusted_local_scope(
     scope: Mapping[str, Any],
     *,
@@ -147,6 +179,9 @@ def is_trusted_local_scope(
     proxy connects over 127.0.0.1.
     """
     headers = _normalize_scope_headers(scope)
+    if is_public_funnel_headers(headers):
+        return False, None
+
     expected_token = (
         local_auth_token
         if local_auth_token is not None
@@ -191,6 +226,8 @@ def is_https_request(request: Request) -> bool:
     )
     if fwd_proto:
         return fwd_proto.lower() == "https"
+    if is_public_funnel_request(request):
+        return True
     return request.url.scheme == "https"
 
 
@@ -249,17 +286,54 @@ def sanitize_next_path(next_path: str | None, *, default: str = "/") -> str:
         return default
     cleaned = next_path.strip()
     if (
-        not cleaned.startswith("/")
+        len(cleaned) > MAX_NEXT_PATH_LENGTH
+        or not cleaned.startswith("/")
         or cleaned.startswith("//")
         or "\\" in cleaned
-        or "\r" in cleaned
-        or "\n" in cleaned
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned)
     ):
         return default
     parsed = urlsplit(cleaned)
     if parsed.scheme or parsed.netloc:
         return default
     return cleaned
+
+
+def is_oauth_authorize_next_path(next_path: str, *, mount_prefix: str = "") -> bool:
+    """True only when next_path targets Kadan's Group Chat OAuth authorize route."""
+    sanitized = sanitize_next_path(next_path, default="")
+    if not sanitized:
+        return False
+    parsed = urlsplit(sanitized)
+    path = parsed.path.rstrip("/") or "/"
+    expected = f"{mount_prefix.rstrip('/')}/api/group-chat/oauth/authorize"
+    return path == expected
+
+
+async def read_bounded_body(request: Request, *, max_bytes: int) -> bytes:
+    """Read an HTTP request body up to max_bytes, rejecting oversized payloads with 413."""
+    raw_len = (request.headers.get("content-length") or "").strip()
+    if raw_len:
+        try:
+            declared = int(raw_len)
+        except ValueError as error:
+            raise ServiceError(
+                "Invalid Content-Length header.", 400, "invalid_request"
+            ) from error
+        if declared < 0:
+            raise ServiceError("Invalid Content-Length header.", 400, "invalid_request")
+        if declared > max_bytes:
+            raise ServiceError("Request body is too large.", 413, "payload_too_large")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise ServiceError("Request body is too large.", 413, "payload_too_large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _origin_of(url: str) -> str:
@@ -280,7 +354,12 @@ def expected_request_origin(request: Request) -> str:
         .strip()
         .lower()
     )
-    proto = fwd_proto if fwd_proto in {"http", "https"} else request.url.scheme.lower()
+    if fwd_proto in {"http", "https"}:
+        proto = fwd_proto
+    elif is_public_funnel_request(request):
+        proto = "https"
+    else:
+        proto = request.url.scheme.lower()
     host = (request.headers.get("x-forwarded-host") or "").split(",", 1)[0].strip()
     if not host:
         host = (request.headers.get("host") or "").split(",", 1)[0].strip()
@@ -289,7 +368,9 @@ def expected_request_origin(request: Request) -> str:
     return f"{proto}://{host.lower()}"
 
 
-def validate_csrf_for_cookie_request(request: Request) -> None:
+def validate_csrf_for_cookie_request(
+    request: Request, *, require_origin_or_fetch_metadata: bool = False
+) -> None:
     """Defense-in-depth CSRF check for cookie-authenticated state-changing requests."""
     if request.method.upper() not in STATE_CHANGING_METHODS:
         return
@@ -313,11 +394,19 @@ def validate_csrf_for_cookie_request(request: Request) -> None:
             )
         return
     referer = (request.headers.get("referer") or "").strip()
-    if referer and _origin_of(referer) != expected_origin:
+    if referer:
+        if _origin_of(referer) != expected_origin:
+            raise ServiceError(
+                "This request was blocked for security reasons. Reload Kadan and try again.",
+                403,
+                "csrf_origin_mismatch",
+            )
+        return
+    if require_origin_or_fetch_metadata and sec_fetch_site != "same-origin":
         raise ServiceError(
             "This request was blocked for security reasons. Reload Kadan and try again.",
             403,
-            "csrf_origin_mismatch",
+            "csrf_origin_missing",
         )
 
 
@@ -354,10 +443,12 @@ class OwnerLoginRateLimiter:
         per_client_limit: int = 10,
         global_limit: int = 30,
         window_seconds: float = 900.0,
+        max_clients: int = 4096,
     ):
         self.per_client_limit = per_client_limit
         self.global_limit = global_limit
         self.window_seconds = window_seconds
+        self.max_clients = max_clients
         self._lock = threading.Lock()
         self._per_client: dict[str, deque[float]] = defaultdict(deque)
         self._global: deque[float] = deque()
@@ -366,6 +457,23 @@ class OwnerLoginRateLimiter:
         cutoff = now - self.window_seconds
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
+
+    def _evict_if_full(self, now: float) -> None:
+        if len(self._per_client) < self.max_clients:
+            return
+        stale = [
+            k
+            for k, bucket in self._per_client.items()
+            if (self._prune(bucket, now) or True) and not bucket
+        ]
+        for k in stale:
+            self._per_client.pop(k, None)
+        while len(self._per_client) >= self.max_clients:
+            oldest_key = min(
+                self._per_client,
+                key=lambda k: self._per_client[k][-1] if self._per_client[k] else 0.0,
+            )
+            self._per_client.pop(oldest_key, None)
 
     def check(self, key: str) -> int | None:
         """Return Retry-After seconds if rate-limited, else None."""
@@ -390,6 +498,8 @@ class OwnerLoginRateLimiter:
         with self._lock:
             self._prune(self._global, now)
             self._global.append(now)
+            if key not in self._per_client:
+                self._evict_if_full(now)
             bucket = self._per_client[key]
             self._prune(bucket, now)
             bucket.append(now)
@@ -397,6 +507,99 @@ class OwnerLoginRateLimiter:
     def record_success(self, key: str) -> None:
         with self._lock:
             self._per_client.pop(key, None)
+
+
+class PublicEndpointRateLimiter:
+    """Thread-safe, memory-bounded per-client + global sliding-window rate limiter."""
+
+    def __init__(
+        self,
+        *,
+        per_client_limit: int,
+        global_limit: int,
+        window_seconds: float = 60.0,
+        max_clients: int = 4096,
+    ):
+        self.per_client_limit = per_client_limit
+        self.global_limit = global_limit
+        self.window_seconds = window_seconds
+        self.max_clients = max_clients
+        self._lock = threading.Lock()
+        self._per_client: dict[str, deque[float]] = {}
+        self._global: deque[float] = deque()
+
+    def _prune(self, bucket: deque[float], now: float) -> None:
+        cutoff = now - self.window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+    def _evict_if_full(self, now: float) -> None:
+        if len(self._per_client) < self.max_clients:
+            return
+        for key in list(self._per_client):
+            bucket = self._per_client[key]
+            self._prune(bucket, now)
+            if not bucket:
+                self._per_client.pop(key, None)
+        while len(self._per_client) >= self.max_clients:
+            oldest_key = min(
+                self._per_client,
+                key=lambda k: self._per_client[k][-1] if self._per_client[k] else 0.0,
+            )
+            self._per_client.pop(oldest_key, None)
+
+    def check(self, key: str) -> int | None:
+        """Return Retry-After seconds if key or global bucket is over limit, else None."""
+        now = time.monotonic()
+        with self._lock:
+            self._prune(self._global, now)
+            if len(self._global) >= self.global_limit:
+                return max(1, int(self.window_seconds - (now - self._global[0])) + 1)
+            bucket = self._per_client.get(key)
+            if bucket is not None:
+                self._prune(bucket, now)
+                if not bucket:
+                    self._per_client.pop(key, None)
+                elif len(bucket) >= self.per_client_limit:
+                    return max(1, int(self.window_seconds - (now - bucket[0])) + 1)
+        return None
+
+    def record(self, key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._prune(self._global, now)
+            self._global.append(now)
+            if key not in self._per_client:
+                self._evict_if_full(now)
+                self._per_client[key] = deque()
+            bucket = self._per_client[key]
+            self._prune(bucket, now)
+            bucket.append(now)
+
+    def allow(self, key: str) -> tuple[bool, int]:
+        """Check and consume one slot; returns (allowed, retry_after_seconds)."""
+        now = time.monotonic()
+        with self._lock:
+            self._prune(self._global, now)
+            if len(self._global) >= self.global_limit:
+                retry = max(1, int(self.window_seconds - (now - self._global[0])) + 1)
+                return False, retry
+            bucket = self._per_client.get(key)
+            if bucket is not None:
+                self._prune(bucket, now)
+                if not bucket:
+                    self._per_client.pop(key, None)
+                    bucket = None
+                elif len(bucket) >= self.per_client_limit:
+                    retry = max(1, int(self.window_seconds - (now - bucket[0])) + 1)
+                    return False, retry
+            if bucket is None:
+                self._evict_if_full(now)
+                bucket = deque()
+                self._per_client[key] = bucket
+            self._global.append(now)
+            bucket.append(now)
+            return True, 0
 
 
 async def resolve_owner_auth(request: Request) -> OwnerAuthContext:

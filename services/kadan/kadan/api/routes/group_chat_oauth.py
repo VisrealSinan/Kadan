@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import base64
 import binascii
-from urllib.parse import parse_qs, urlencode
+import json
+from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -18,12 +19,20 @@ from ..group_chat_oauth import (
     authorization_server_metadata,
     group_chat_mcp_url,
     group_chat_oauth_issuer,
+    is_valid_pkce_s256_challenge,
     protected_resource_metadata,
     render_oauth_consent_html,
     render_oauth_error_html,
     request_mount_prefix,
+    validate_oauth_resource,
+    validate_oauth_scope,
+    validate_oauth_state,
 )
 from ..owner_auth import (
+    HTML_SECURITY_HEADERS,
+    PublicEndpointRateLimiter,
+    client_ip_from_request,
+    read_bounded_body,
     render_owner_not_configured_html,
     render_owner_signin_html,
     resolve_owner_auth,
@@ -32,28 +41,72 @@ from ..owner_auth import (
 
 router = APIRouter()
 
+MAX_OAUTH_BODY_BYTES = 16 * 1024
+
+
+def _rate_limit_key(request: Request) -> str:
+    return client_ip_from_request(request) or "unknown"
+
+
+def _oauth_register_limiter(request: Request) -> PublicEndpointRateLimiter:
+    limiter = getattr(request.app.state, "group_chat_oauth_register_limiter", None)
+    if limiter is None:
+        limiter = PublicEndpointRateLimiter(
+            per_client_limit=10, global_limit=30, window_seconds=60.0
+        )
+        request.app.state.group_chat_oauth_register_limiter = limiter
+    return limiter
+
+
+def _oauth_token_limiter(request: Request) -> PublicEndpointRateLimiter:
+    limiter = getattr(request.app.state, "group_chat_oauth_token_limiter", None)
+    if limiter is None:
+        limiter = PublicEndpointRateLimiter(
+            per_client_limit=30, global_limit=120, window_seconds=60.0
+        )
+        request.app.state.group_chat_oauth_token_limiter = limiter
+    return limiter
+
+
+def _oauth_authorize_limiter(request: Request) -> PublicEndpointRateLimiter:
+    limiter = getattr(request.app.state, "group_chat_oauth_authorize_limiter", None)
+    if limiter is None:
+        limiter = PublicEndpointRateLimiter(
+            per_client_limit=30, global_limit=120, window_seconds=60.0
+        )
+        request.app.state.group_chat_oauth_authorize_limiter = limiter
+    return limiter
+
 
 def _oauth_json_error(
-    error: str, description: str, status_code: int = 400
+    error: str,
+    description: str,
+    status_code: int = 400,
+    *,
+    retry_after: int | None = None,
 ) -> JSONResponse:
+    headers = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+    if retry_after is not None:
+        headers["Retry-After"] = str(retry_after)
     return JSONResponse(
         {"error": error, "error_description": description},
         status_code=status_code,
-        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        headers=headers,
     )
 
 
 async def _parse_form_or_json(request: Request) -> dict[str, str]:
+    raw_bytes = await read_bounded_body(request, max_bytes=MAX_OAUTH_BODY_BYTES)
     content_type = (request.headers.get("content-type") or "").lower()
     if "application/json" in content_type:
         try:
-            body = await request.json()
-        except ValueError:
+            body = json.loads(raw_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
             return {}
         if not isinstance(body, dict):
             return {}
         return {str(k): str(v) for k, v in body.items() if v is not None}
-    raw = (await request.body()).decode("utf-8", errors="replace")
+    raw = raw_bytes.decode("utf-8", errors="replace")
     parsed = parse_qs(raw, keep_blank_values=True)
     return {k: values[-1] for k, values in parsed.items() if values}
 
@@ -104,9 +157,25 @@ async def group_chat_authorization_server_metadata(
 
 @router.post("/api/group-chat/oauth/register", status_code=201)
 async def register_group_chat_oauth_client(request: Request) -> JSONResponse:
+    allowed, retry_after = _oauth_register_limiter(request).allow(
+        _rate_limit_key(request)
+    )
+    if not allowed:
+        return _oauth_json_error(
+            "temporarily_unavailable",
+            "Too many app registration attempts. Wait a moment and try again.",
+            429,
+            retry_after=retry_after,
+        )
+
     try:
-        payload = await request.json()
-    except ValueError:
+        raw_bytes = await read_bounded_body(request, max_bytes=MAX_OAUTH_BODY_BYTES)
+    except ServiceError as error:
+        return _oauth_json_error("invalid_client_metadata", str(error), error.status)
+
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
         return _oauth_json_error(
             "invalid_client_metadata", "Registration body must be valid JSON."
         )
@@ -118,6 +187,18 @@ async def register_group_chat_oauth_client(request: Request) -> JSONResponse:
     try:
         registered = await oauth.register_client(payload)
     except ServiceError as error:
+        if error.status >= 500:
+            return _oauth_json_error(
+                "server_error",
+                "The server is temporarily unavailable. Try again in a moment.",
+                503,
+            )
+        if error.status == 429:
+            return _oauth_json_error(
+                "temporarily_unavailable",
+                "Too many apps are currently registered. Try again later.",
+                429,
+            )
         return _oauth_json_error(
             error.code or "invalid_client_metadata", str(error), error.status
         )
@@ -145,14 +226,14 @@ def _authorize_next_path(request: Request, query: str | None = None) -> str:
 async def _ensure_owner_for_oauth_consent(
     request: Request, *, fallback_query: str | None = None
 ) -> HTMLResponse | None:
-    """Require owner authentication (and CSRF check on cookie POSTs) before consent."""
+    """Require owner authentication (and fail-closed CSRF check on cookie POSTs) before consent."""
     auth = await resolve_owner_auth(request)
     if not auth.authenticated:
         if not auth.configured:
             return HTMLResponse(
                 render_owner_not_configured_html(),
                 status_code=403,
-                headers={"Cache-Control": "no-store"},
+                headers=HTML_SECURITY_HEADERS,
             )
         action_url = f"{request_mount_prefix(request)}/api/auth/login-form"
         return HTMLResponse(
@@ -163,22 +244,37 @@ async def _ensure_owner_for_oauth_consent(
                 subtitle="Enter your Kadan owner password before approving this connection.",
             ),
             status_code=401,
-            headers={"Cache-Control": "no-store"},
+            headers=HTML_SECURITY_HEADERS,
         )
     if auth.auth_method == "cookie":
         try:
-            validate_csrf_for_cookie_request(request)
+            validate_csrf_for_cookie_request(
+                request, require_origin_or_fetch_metadata=True
+            )
         except ServiceError as error:
             return HTMLResponse(
                 render_oauth_error_html("Security check failed", str(error)),
                 status_code=403,
-                headers={"Cache-Control": "no-store"},
+                headers=HTML_SECURITY_HEADERS,
             )
     return None
 
 
 @router.get("/api/group-chat/oauth/authorize", response_class=HTMLResponse)
 async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
+    allowed, retry_after = _oauth_authorize_limiter(request).allow(
+        _rate_limit_key(request)
+    )
+    if not allowed:
+        return HTMLResponse(
+            render_oauth_error_html(
+                "Too many requests",
+                "Too many connection requests right now. Wait a moment and try again.",
+            ),
+            status_code=429,
+            headers={**HTML_SECURITY_HEADERS, "Retry-After": str(retry_after)},
+        )
+
     auth_gate = await _ensure_owner_for_oauth_consent(request)
     if auth_gate is not None:
         return auth_gate
@@ -189,19 +285,34 @@ async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
     redirect_uri = params.get("redirect_uri", "")
     code_challenge = params.get("code_challenge", "")
     code_challenge_method = params.get("code_challenge_method", "")
-    state = params.get("state", "")
-    scope = params.get("scope", "") or OAUTH_SCOPE
-    resource = params.get("resource", "")
+    raw_state = params.get("state", "")
+    raw_scope = params.get("scope", "") or OAUTH_SCOPE
+    raw_resource = params.get("resource", "")
 
     oauth = GroupChatOAuthService(request.app.state.services)
     try:
         client_name, validated_redirect = await oauth.resolve_client(
             client_id, redirect_uri
         )
+        scope = validate_oauth_scope(raw_scope)
+        state = validate_oauth_state(raw_state)
+        resource = (
+            validate_oauth_resource(raw_resource, group_chat_mcp_url(request)) or ""
+        )
     except ServiceError as error:
+        if error.status >= 500:
+            return HTMLResponse(
+                render_oauth_error_html(
+                    "Temporarily unavailable",
+                    "Kadan is temporarily unavailable. Try again in a moment.",
+                ),
+                status_code=503,
+                headers=HTML_SECURITY_HEADERS,
+            )
         return HTMLResponse(
             render_oauth_error_html("Cannot connect app", str(error)),
             status_code=400,
+            headers=HTML_SECURITY_HEADERS,
         )
 
     if response_type != "code":
@@ -211,22 +322,38 @@ async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
                 "Only authorization code sign-in is supported.",
             ),
             status_code=400,
+            headers=HTML_SECURITY_HEADERS,
         )
-    if code_challenge_method != "S256" or len(code_challenge.strip()) < 16:
+    if code_challenge_method != "S256" or not is_valid_pkce_s256_challenge(
+        code_challenge
+    ):
         return HTMLResponse(
             render_oauth_error_html(
                 "Missing security check",
-                "This app must provide a PKCE S256 challenge to connect.",
+                "This app must provide a valid PKCE S256 challenge to connect.",
             ),
             status_code=400,
+            headers=HTML_SECURITY_HEADERS,
         )
 
     services = request.app.state.services
-    room = await services.group_chat.default_room()
-    await services.group_chat.ensure_kadan_participant(room.id)
-    participants = await services.group_chat.list_participants(room.id)
+    try:
+        room = await services.group_chat.default_room()
+        await services.group_chat.ensure_kadan_participant(room.id)
+        participants = await services.group_chat.list_participants(room.id)
+    except ServiceError:
+        return HTMLResponse(
+            render_oauth_error_html(
+                "Temporarily unavailable",
+                "Kadan is temporarily unavailable. Try again in a moment.",
+            ),
+            status_code=503,
+            headers=HTML_SECURITY_HEADERS,
+        )
+
     external = [p for p in participants if p.kind == "external_agent"]
     action_url = f"{group_chat_oauth_issuer(request)}/authorize"
+    redirect_host = urlsplit(validated_redirect).hostname
 
     return HTMLResponse(
         render_oauth_consent_html(
@@ -235,7 +362,7 @@ async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
             room_title=room.title,
             external_participants=external,
             hidden_fields={
-                "client_id": client_id,
+                "client_id": client_id.strip(),
                 "redirect_uri": validated_redirect,
                 "code_challenge": code_challenge.strip(),
                 "code_challenge_method": "S256",
@@ -243,13 +370,36 @@ async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
                 "scope": scope,
                 "resource": resource,
             },
-        )
+            redirect_host=redirect_host,
+        ),
+        headers=HTML_SECURITY_HEADERS,
     )
 
 
 @router.post("/api/group-chat/oauth/authorize")
 async def post_group_chat_oauth_authorize(request: Request):
-    form = await _parse_form_or_json(request)
+    allowed, retry_after = _oauth_authorize_limiter(request).allow(
+        _rate_limit_key(request)
+    )
+    if not allowed:
+        return HTMLResponse(
+            render_oauth_error_html(
+                "Too many requests",
+                "Too many connection requests right now. Wait a moment and try again.",
+            ),
+            status_code=429,
+            headers={**HTML_SECURITY_HEADERS, "Retry-After": str(retry_after)},
+        )
+
+    try:
+        form = await _parse_form_or_json(request)
+    except ServiceError as error:
+        return HTMLResponse(
+            render_oauth_error_html("Cannot connect app", str(error)),
+            status_code=error.status,
+            headers=HTML_SECURITY_HEADERS,
+        )
+
     retry_query = urlencode(
         {
             k: v
@@ -272,13 +422,14 @@ async def post_group_chat_oauth_authorize(request: Request):
     if auth_gate is not None:
         return auth_gate
 
+    response_type = form.get("response_type", "code") or "code"
     client_id = form.get("client_id", "")
     redirect_uri = form.get("redirect_uri", "")
     code_challenge = form.get("code_challenge", "")
     code_challenge_method = form.get("code_challenge_method", "")
-    state = form.get("state", "")
-    scope = form.get("scope", "") or OAUTH_SCOPE
-    resource = form.get("resource", "") or None
+    raw_state = form.get("state", "")
+    raw_scope = form.get("scope", "") or OAUTH_SCOPE
+    raw_resource = form.get("resource", "") or None
     decision = form.get("decision", "deny")
 
     oauth = GroupChatOAuthService(request.app.state.services)
@@ -286,10 +437,33 @@ async def post_group_chat_oauth_authorize(request: Request):
         client_name, validated_redirect = await oauth.resolve_client(
             client_id, redirect_uri
         )
+        scope = validate_oauth_scope(raw_scope)
+        state = validate_oauth_state(raw_state)
+        resource = validate_oauth_resource(raw_resource, group_chat_mcp_url(request))
     except ServiceError as error:
+        if error.status >= 500:
+            return HTMLResponse(
+                render_oauth_error_html(
+                    "Temporarily unavailable",
+                    "Kadan is temporarily unavailable. Try again in a moment.",
+                ),
+                status_code=503,
+                headers=HTML_SECURITY_HEADERS,
+            )
         return HTMLResponse(
             render_oauth_error_html("Cannot connect app", str(error)),
             status_code=400,
+            headers=HTML_SECURITY_HEADERS,
+        )
+
+    if response_type != "code":
+        return HTMLResponse(
+            render_oauth_error_html(
+                "Unsupported sign-in request",
+                "Only authorization code sign-in is supported.",
+            ),
+            status_code=400,
+            headers=HTML_SECURITY_HEADERS,
         )
 
     if decision != "approve":
@@ -301,27 +475,44 @@ async def post_group_chat_oauth_authorize(request: Request):
         if state:
             err_params["state"] = state
         return RedirectResponse(
-            append_query_params(validated_redirect, err_params), status_code=303
+            append_query_params(validated_redirect, err_params),
+            status_code=303,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
         )
 
-    if code_challenge_method != "S256" or len(code_challenge.strip()) < 16:
+    if code_challenge_method != "S256" or not is_valid_pkce_s256_challenge(
+        code_challenge
+    ):
         return HTMLResponse(
             render_oauth_error_html(
                 "Missing security check",
-                "This app must provide a PKCE S256 challenge to connect.",
+                "This app must provide a valid PKCE S256 challenge to connect.",
             ),
             status_code=400,
+            headers=HTML_SECURITY_HEADERS,
         )
 
     services = request.app.state.services
-    room = await services.group_chat.default_room()
-    await services.group_chat.ensure_kadan_participant(room.id)
-    participants = await services.group_chat.list_participants(room.id)
+    try:
+        room = await services.group_chat.default_room()
+        await services.group_chat.ensure_kadan_participant(room.id)
+        participants = await services.group_chat.list_participants(room.id)
+    except ServiceError:
+        return HTMLResponse(
+            render_oauth_error_html(
+                "Temporarily unavailable",
+                "Kadan is temporarily unavailable. Try again in a moment.",
+            ),
+            status_code=503,
+            headers=HTML_SECURITY_HEADERS,
+        )
+
     external = [p for p in participants if p.kind == "external_agent"]
     action_url = f"{group_chat_oauth_issuer(request)}/authorize"
+    redirect_host = urlsplit(validated_redirect).hostname
 
     hidden_fields = {
-        "client_id": client_id,
+        "client_id": client_id.strip(),
         "redirect_uri": validated_redirect,
         "code_challenge": code_challenge.strip(),
         "code_challenge_method": "S256",
@@ -365,6 +556,15 @@ async def post_group_chat_oauth_authorize(request: Request):
             )
             participant_id = created.id
     except (ValueError, ServiceError) as error:
+        if isinstance(error, ServiceError) and error.status >= 500:
+            return HTMLResponse(
+                render_oauth_error_html(
+                    "Temporarily unavailable",
+                    "Kadan is temporarily unavailable. Try again in a moment.",
+                ),
+                status_code=503,
+                headers=HTML_SECURITY_HEADERS,
+            )
         return HTMLResponse(
             render_oauth_consent_html(
                 action_url=action_url,
@@ -373,24 +573,38 @@ async def post_group_chat_oauth_authorize(request: Request):
                 external_participants=external,
                 hidden_fields=hidden_fields,
                 error_message=str(error),
+                redirect_host=redirect_host,
             ),
             status_code=400,
+            headers=HTML_SECURITY_HEADERS,
         )
 
-    raw_code = await oauth.issue_authorization_code(
-        room_id=room.id,
-        participant_id=participant_id,
-        client_id=client_id.strip(),
-        redirect_uri=validated_redirect,
-        code_challenge=code_challenge.strip(),
-        scope=scope,
-        resource=resource,
-    )
+    try:
+        raw_code = await oauth.issue_authorization_code(
+            room_id=room.id,
+            participant_id=participant_id,
+            client_id=client_id.strip(),
+            redirect_uri=validated_redirect,
+            code_challenge=code_challenge.strip(),
+            scope=scope,
+            resource=resource,
+        )
+    except ServiceError:
+        return HTMLResponse(
+            render_oauth_error_html(
+                "Temporarily unavailable",
+                "Kadan is temporarily unavailable. Try again in a moment.",
+            ),
+            status_code=503,
+            headers=HTML_SECURITY_HEADERS,
+        )
     ok_params = {"code": raw_code, "iss": group_chat_oauth_issuer(request)}
     if state:
         ok_params["state"] = state
     return RedirectResponse(
-        append_query_params(validated_redirect, ok_params), status_code=303
+        append_query_params(validated_redirect, ok_params),
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
@@ -399,7 +613,20 @@ async def post_group_chat_oauth_authorize(request: Request):
 
 @router.post("/api/group-chat/oauth/token")
 async def post_group_chat_oauth_token(request: Request) -> JSONResponse:
-    form = await _parse_form_or_json(request)
+    allowed, retry_after = _oauth_token_limiter(request).allow(_rate_limit_key(request))
+    if not allowed:
+        return _oauth_json_error(
+            "temporarily_unavailable",
+            "Too many token requests. Wait a moment and try again.",
+            429,
+            retry_after=retry_after,
+        )
+
+    try:
+        form = await _parse_form_or_json(request)
+    except ServiceError as error:
+        return _oauth_json_error("invalid_request", str(error), error.status)
+
     grant_type = form.get("grant_type", "").strip()
     client_id = form.get("client_id", "").strip() or (
         _extract_basic_client_id(request) or ""
@@ -441,6 +668,12 @@ async def post_group_chat_oauth_token(request: Request) -> JSONResponse:
             400,
         )
     except ServiceError as error:
+        if error.status >= 500:
+            return _oauth_json_error(
+                "server_error",
+                "The server is temporarily unavailable. Try again in a moment.",
+                503,
+            )
         oauth_err = (
             error.code
             if error.code

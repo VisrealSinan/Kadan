@@ -8,7 +8,11 @@ from kadan_tracing import RequestTracing, configure, shutdown
 
 from .config import ServiceError, Settings
 from .group_chat_mcp import GroupChatRateLimiter
-from .owner_auth import LOCAL_AUTH_TOKEN_HEADER, OwnerLoginRateLimiter
+from .owner_auth import (
+    LOCAL_AUTH_TOKEN_HEADER,
+    OwnerLoginRateLimiter,
+    PublicEndpointRateLimiter,
+)
 from .routes import (
     agents,
     auth,
@@ -58,6 +62,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.services = LocalServices(client, config)
             app.state.group_chat_rate_limiter = GroupChatRateLimiter()
             app.state.owner_login_rate_limiter = OwnerLoginRateLimiter()
+            app.state.group_chat_oauth_register_limiter = PublicEndpointRateLimiter(
+                per_client_limit=10, global_limit=30, window_seconds=60.0
+            )
+            app.state.group_chat_oauth_token_limiter = PublicEndpointRateLimiter(
+                per_client_limit=30, global_limit=120, window_seconds=60.0
+            )
+            app.state.group_chat_oauth_authorize_limiter = PublicEndpointRateLimiter(
+                per_client_limit=30, global_limit=120, window_seconds=60.0
+            )
+            app.state.group_chat_mcp_auth_failure_limiter = PublicEndpointRateLimiter(
+                per_client_limit=30, global_limit=120, window_seconds=60.0
+            )
             try:
                 yield
             finally:

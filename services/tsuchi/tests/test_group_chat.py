@@ -681,3 +681,236 @@ def test_group_chat_oauth_client_code_token_auth_refresh_and_revocation(client):
         ).status_code
         == 400
     )
+
+
+def test_oauth_code_replay_revokes_active_tokens_and_rotation_clears_pending_codes(
+    client,
+):
+    room, _, dot, _ = _seed_room_and_participants(client, max_turns=4)
+    room_id = room["id"]
+
+    # Register client, issue & consume code, then mint OAuth token pair.
+    assert (
+        client.post(
+            "/api/group-chat/oauth/clients",
+            json={
+                "client_id": "kdn_gcl_replay_test",
+                "client_name": "ChatGPT",
+                "redirect_uris": ["https://chatgpt.com/cb"],
+                "token_endpoint_auth_method": "none",
+            },
+        ).status_code
+        == 201
+    )
+    code_hash = "1" * 64
+    assert (
+        client.post(
+            "/api/group-chat/oauth/codes",
+            json={
+                "code_hash": code_hash,
+                "room_id": room_id,
+                "participant_id": dot["id"],
+                "client_id": "kdn_gcl_replay_test",
+                "redirect_uri": "https://chatgpt.com/cb",
+                "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                "code_challenge_method": "S256",
+                "scope": "group_chat",
+                "expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+            },
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/api/group-chat/oauth/codes/consume", json={"code_hash": code_hash}
+        ).status_code
+        == 200
+    )
+
+    access_hash = "2" * 64
+    refresh_hash = "3" * 64
+    assert (
+        client.post(
+            "/api/group-chat/oauth/tokens",
+            json={
+                "room_id": room_id,
+                "participant_id": dot["id"],
+                "client_id": "kdn_gcl_replay_test",
+                "scope": "group_chat",
+                "access_token_hash": access_hash,
+                "refresh_token_hash": refresh_hash,
+                "access_expires_at": (
+                    datetime.now(UTC) + timedelta(hours=1)
+                ).isoformat(),
+                "refresh_expires_at": (
+                    datetime.now(UTC) + timedelta(days=30)
+                ).isoformat(),
+            },
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/api/group-chat/participants/authenticate",
+            json={"token_hash": access_hash},
+        ).status_code
+        == 200
+    )
+
+    # Replaying the already-consumed authorization code fails AND revokes issued tokens!
+    assert (
+        client.post(
+            "/api/group-chat/oauth/codes/consume", json={"code_hash": code_hash}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/group-chat/participants/authenticate",
+            json={"token_hash": access_hash},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/group-chat/oauth/tokens/refresh",
+            json={
+                "refresh_token_hash": refresh_hash,
+                "client_id": "kdn_gcl_replay_test",
+                "new_access_token_hash": "4" * 64,
+                "new_refresh_token_hash": "5" * 64,
+                "access_expires_at": (
+                    datetime.now(UTC) + timedelta(hours=1)
+                ).isoformat(),
+                "refresh_expires_at": (
+                    datetime.now(UTC) + timedelta(days=30)
+                ).isoformat(),
+            },
+        ).status_code
+        == 400
+    )
+
+    # Rotating the participant's connection key clears pending unconsumed OAuth codes.
+    pending_code_hash = "6" * 64
+    assert (
+        client.post(
+            "/api/group-chat/oauth/codes",
+            json={
+                "code_hash": pending_code_hash,
+                "room_id": room_id,
+                "participant_id": dot["id"],
+                "client_id": "kdn_gcl_replay_test",
+                "redirect_uri": "https://chatgpt.com/cb",
+                "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                "code_challenge_method": "S256",
+                "scope": "group_chat",
+                "expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+            },
+        ).status_code
+        == 201
+    )
+    rotated = client.put(
+        f"/api/group-chat/rooms/{room_id}/participants/{dot['id']}",
+        json={
+            "token_hash": _hash_token("kdn_gc_rotated_new_token"),
+            "expected_version": dot["version"],
+        },
+    )
+    assert rotated.status_code == 200
+    assert (
+        client.post(
+            "/api/group-chat/oauth/codes/consume",
+            json={"code_hash": pending_code_hash},
+        ).status_code
+        == 400
+    )
+
+
+def test_oauth_dcr_client_storage_cap_evicts_unused_and_protects_active(client):
+    room, _, dot, _ = _seed_room_and_participants(client, max_turns=4)
+    repo = client.app.state.repository
+    repo.max_group_chat_oauth_clients = 3
+
+    # Register 3 clients; attach an active OAuth token to client-1 and client-2, leave client-3 unused.
+    for idx in (1, 2, 3):
+        assert (
+            client.post(
+                "/api/group-chat/oauth/clients",
+                json={
+                    "client_id": f"kdn_gcl_cap_{idx}",
+                    "client_name": f"App {idx}",
+                    "redirect_uris": [f"https://app{idx}.example/cb"],
+                    "token_endpoint_auth_method": "none",
+                },
+            ).status_code
+            == 201
+        )
+    for idx in (1, 2):
+        assert (
+            client.post(
+                "/api/group-chat/oauth/tokens",
+                json={
+                    "room_id": room["id"],
+                    "participant_id": dot["id"],
+                    "client_id": f"kdn_gcl_cap_{idx}",
+                    "scope": "group_chat",
+                    "access_token_hash": f"{idx}" * 64,
+                    "refresh_token_hash": f"{idx + 5}" * 64,
+                    "access_expires_at": (
+                        datetime.now(UTC) + timedelta(hours=1)
+                    ).isoformat(),
+                    "refresh_expires_at": (
+                        datetime.now(UTC) + timedelta(days=30)
+                    ).isoformat(),
+                },
+            ).status_code
+            == 201
+        )
+
+    # Registering a 4th client evicts the unused client-3 while preserving active client-1 and client-2.
+    fourth = client.post(
+        "/api/group-chat/oauth/clients",
+        json={
+            "client_id": "kdn_gcl_cap_4",
+            "client_name": "App 4",
+            "redirect_uris": ["https://app4.example/cb"],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    assert fourth.status_code == 201
+    assert client.get("/api/group-chat/oauth/clients/kdn_gcl_cap_3").status_code == 404
+    assert client.get("/api/group-chat/oauth/clients/kdn_gcl_cap_1").status_code == 200
+    assert client.get("/api/group-chat/oauth/clients/kdn_gcl_cap_2").status_code == 200
+
+    # Once client-4 also has an active token, all 3 slots are active and a 5th registration gets 429.
+    assert (
+        client.post(
+            "/api/group-chat/oauth/tokens",
+            json={
+                "room_id": room["id"],
+                "participant_id": dot["id"],
+                "client_id": "kdn_gcl_cap_4",
+                "scope": "group_chat",
+                "access_token_hash": "a" * 64,
+                "refresh_token_hash": "b" * 64,
+                "access_expires_at": (
+                    datetime.now(UTC) + timedelta(hours=1)
+                ).isoformat(),
+                "refresh_expires_at": (
+                    datetime.now(UTC) + timedelta(days=30)
+                ).isoformat(),
+            },
+        ).status_code
+        == 201
+    )
+    fifth = client.post(
+        "/api/group-chat/oauth/clients",
+        json={
+            "client_id": "kdn_gcl_cap_5",
+            "client_name": "App 5",
+            "redirect_uris": ["https://app5.example/cb"],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    assert fifth.status_code == 429
+    assert fifth.json()["code"] == "too_many_clients"

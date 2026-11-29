@@ -11,6 +11,8 @@ import hashlib
 import hmac
 import ipaddress
 import os
+import posixpath
+import re
 from collections.abc import Mapping
 from http.cookies import CookieError, SimpleCookie
 from typing import Any
@@ -23,6 +25,7 @@ OWNER_SESSION_COOKIE = "kadan_session"
 OWNER_TOKEN_PREFIX = "kdn_own_"
 LOCAL_AUTH_TOKEN_HEADER = "x-kadan-local-token"
 LOCAL_AUTH_TOKEN_ENV = "KADAN_LOCAL_AUTH_TOKEN"
+PUBLIC_FUNNEL_HEADER = "tailscale-funnel-request"
 SESSION_TTL_SECONDS = 30 * 86400
 
 LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -37,11 +40,12 @@ FORWARDING_HEADERS = frozenset(
         "tailscale-user-login",
         "tailscale-user-name",
         "tailscale-cap",
+        PUBLIC_FUNNEL_HEADER,
     }
 )
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
-# Exact paths that stay reachable remotely without an owner session.
+# Exact paths that stay reachable remotely without an owner session (Tailnet/LAN).
 _EXEMPT_EXACT_PATHS = frozenset(
     {
         "/kadan/api/health",
@@ -55,10 +59,11 @@ _EXEMPT_EXACT_PATHS = frozenset(
         "/kadan/api/group-chat/oauth/token",
         "/kadan/api/group-chat/oauth/.well-known/oauth-authorization-server",
         "/kadan/api/group-chat/oauth/.well-known/openid-configuration",
+        "/kadan/mcp/group-chat",
     }
 )
 
-# Path prefixes that authenticate external callers via their own OAuth/Bearer flows.
+# Path prefixes that publish OAuth/OIDC discovery metadata without an owner session.
 _EXEMPT_PREFIXES = (
     "/.well-known/oauth-protected-resource",
     "/.well-known/oauth-authorization-server",
@@ -66,12 +71,31 @@ _EXEMPT_PREFIXES = (
     "/kadan/.well-known/oauth-protected-resource",
     "/kadan/.well-known/oauth-authorization-server",
     "/kadan/.well-known/openid-configuration",
-    "/kadan/mcp/group-chat",
 )
+
+# Strict public-internet (Tailscale Funnel) allowlist.
+# Everything outside this surface (SPA, health probes, /tsuchi/*, /hikari/*,
+# /hikari/v1/workers, /kadan/api/agents*, /kadan/api/auth/login, etc.) is refused
+# on Funnel traffic even if an owner session cookie or local token is presented.
+_FUNNEL_WELL_KNOWN_EXACT = frozenset(
+    {
+        "/kadan/api/group-chat/oauth/.well-known/oauth-authorization-server",
+        "/kadan/api/group-chat/oauth/.well-known/openid-configuration",
+    }
+)
+_FUNNEL_EXACT_METHODS: dict[str, frozenset[str]] = {
+    "/kadan/mcp/group-chat": frozenset({"GET", "POST", "DELETE", "OPTIONS"}),
+    "/kadan/api/group-chat/oauth/register": frozenset({"POST"}),
+    "/kadan/api/group-chat/oauth/token": frozenset({"POST"}),
+    "/kadan/api/group-chat/oauth/authorize": frozenset({"GET", "POST"}),
+    "/kadan/api/auth/login-form": frozenset({"POST"}),
+}
+_FUNNEL_DISCOVERY_METHODS = frozenset({"GET", "HEAD"})
 
 # Group Chat OAuth authorize route enforces owner auth itself so browsers receive
 # a friendly HTML sign-in page instead of a raw JSON 401.
 _DELEGATED_OWNER_AUTH_PATH = "/kadan/api/group-chat/oauth/authorize"
+_MULTI_SLASH_RE = re.compile(r"/+")
 
 
 def _normalize_scope_headers(scope: Mapping[str, Any]) -> dict[str, str]:
@@ -120,6 +144,19 @@ def _is_loopback_ip(host: str | None) -> bool:
     return addr.is_loopback
 
 
+def is_public_funnel_headers(headers: Mapping[str, str]) -> bool:
+    """True when a request arrived over Tailscale Funnel (public internet)."""
+    raw = headers.get(PUBLIC_FUNNEL_HEADER)
+    if raw is None:
+        return False
+    value = raw.split(",", 1)[0].strip().lower()
+    return bool(value) and value not in {"?0", "0", "false", "no", "off"}
+
+
+def is_public_funnel_scope(scope: Mapping[str, Any]) -> bool:
+    return is_public_funnel_headers(_normalize_scope_headers(scope))
+
+
 def is_trusted_local_scope(
     scope: Mapping[str, Any],
     *,
@@ -132,6 +169,9 @@ def is_trusted_local_scope(
     the proxy connects over 127.0.0.1.
     """
     headers = _normalize_scope_headers(scope)
+    if is_public_funnel_headers(headers):
+        return False, None
+
     expected_token = (
         local_auth_token
         if local_auth_token is not None
@@ -210,6 +250,8 @@ def _expected_origin_from_scope(
     )
     if fwd_proto in {"http", "https"}:
         proto = fwd_proto
+    elif is_public_funnel_headers(headers):
+        proto = "https"
     else:
         raw_scheme = str(scope.get("scheme") or "http").lower()
         if raw_scheme == "wss":
@@ -263,11 +305,41 @@ def _matches_prefix(path: str, prefix: str) -> bool:
     return path == prefix or path.startswith(f"{prefix}/")
 
 
+def _has_unsafe_path(path: str) -> bool:
+    if "\x00" in path or "\\" in path:
+        return True
+    return any(segment == ".." for segment in path.split("/"))
+
+
 def _normalize_path(path: str) -> str:
     if not path:
         return "/"
-    trimmed = path.rstrip("/")
+    collapsed = _MULTI_SLASH_RE.sub("/", path)
+    if not collapsed.startswith("/"):
+        collapsed = f"/{collapsed}"
+    normalized = posixpath.normpath(collapsed)
+    # posixpath.normpath("//foo") can preserve a leading double slash on POSIX.
+    normalized = _MULTI_SLASH_RE.sub("/", normalized)
+    trimmed = normalized.rstrip("/")
     return trimmed or "/"
+
+
+def _is_funnel_allowed_request(
+    normalized_path: str, *, scope_type: str, method: str
+) -> bool:
+    """Allow only Group Chat MCP, OAuth 2.1, discovery, and OAuth owner login-form on Funnel."""
+    if scope_type != "http":
+        return False
+    upper_method = method.upper()
+    allowed_methods = _FUNNEL_EXACT_METHODS.get(normalized_path)
+    if allowed_methods is not None:
+        return upper_method in allowed_methods
+    if upper_method in _FUNNEL_DISCOVERY_METHODS:
+        if normalized_path in _FUNNEL_WELL_KNOWN_EXACT:
+            return True
+        if any(_matches_prefix(normalized_path, prefix) for prefix in _EXEMPT_PREFIXES):
+            return True
+    return False
 
 
 def _is_exempt_path(path: str, *, scope_type: str) -> bool:
@@ -371,18 +443,56 @@ class OwnerAuthMiddleware:
             return
 
         path = str(scope.get("path") or "/")
+        if _has_unsafe_path(path):
+            if scope_type == "websocket":
+                await self._reject_websocket(send, code=4400, reason="Invalid path.")
+            else:
+                await self._reject_http(
+                    scope,
+                    receive,
+                    send,
+                    status_code=400,
+                    detail="Invalid request path.",
+                    code="invalid_path",
+                )
+            return
+
         normalized_path = _normalize_path(path)
+        headers = _normalize_scope_headers(scope)
+        method = str(scope.get("method") or "GET").upper()
+
+        # Public Tailscale Funnel traffic is strictly isolated to the Group Chat
+        # MCP + OAuth 2.1 surface (plus the owner login-form used during consent).
+        if is_public_funnel_headers(headers) and not _is_funnel_allowed_request(
+            normalized_path, scope_type=scope_type, method=method
+        ):
+            if scope_type == "websocket":
+                await self._reject_websocket(
+                    send,
+                    code=4403,
+                    reason="Not available over public access.",
+                )
+            else:
+                await self._reject_http(
+                    scope,
+                    receive,
+                    send,
+                    status_code=404,
+                    detail="Not found.",
+                    code="not_found",
+                )
+            return
+
         if not _is_protected_service_path(normalized_path, self.service_prefixes):
             await self.app(scope, receive, send)
             return
 
-        headers = _normalize_scope_headers(scope)
         is_local, local_method = is_trusted_local_scope(scope)
         exempt = _is_exempt_path(normalized_path, scope_type=scope_type)
         delegated_authorize = (
             scope_type == "http"
             and normalized_path == _DELEGATED_OWNER_AUTH_PATH
-            and str(scope.get("method") or "").upper() in {"GET", "POST"}
+            and method in {"GET", "POST"}
         )
 
         # Fast-path exempt routes without touching SQLite when not needed.
