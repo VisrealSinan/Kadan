@@ -6,6 +6,20 @@ import ts from "typescript";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
 
+const routinesExports = {};
+runInNewContext(
+  ts.transpileModule(readFileSync(new URL("./routines.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText,
+  {
+    exports: routinesExports,
+    require: name => {
+      if (name === "./api") return { agentPath: key => `/agents/${key}`, api: async () => null };
+      throw new Error(`Unexpected import ${name}`);
+    },
+  },
+);
+
 const source = ts.transpileModule(
   readFileSync(new URL("./Chat.tsx", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
@@ -31,7 +45,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     ids() { return this.entries.map(item => item.id); },
     removeMany(ids) { this.entries = this.entries.filter(item => !ids.includes(item.id)); },
   };
-  let cursor = 0, tree, snapshotRuns = initialRuns, snapshotAgentName = null, sendResponse, replacementResponse;
+  let cursor = 0, tree, snapshotRuns = initialRuns, snapshotAgentName = null, snapshotExtra = {}, sendResponse, replacementResponse;
   let selectedChain = initialConversation;
   let currentStatus = callOptions.status ?? null;
   const react = {
@@ -69,12 +83,13 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     "react-router": { Link: "Link" },
     "./Markdown": { default: "Markdown" },
     "./Composer": { default: "Composer", readiness: () => ({ chat: true, storage: true, ...callOptions.ready }) },
-    "./Pet.tsx": { default: "Pet", useMood: () => ["idle", () => {}] },
+    "./Pet.tsx": { default: "Pet", useMood: resting => [resting, () => {}] },
     "./AgentCard": { default: "AgentCard" },
     "./ChatExport.tsx": { default: "ChatExport" },
     "./PetContext": { useAgentPet: () => null },
     "./presence": { activeLabel: () => "Not active yet" },
     "./agentRuns": agentRuns,
+    "./routines": routinesExports,
     "./outbox": outbox,
     "./attachments": { ChatAttachments: class { constructor() { return attachments; } } },
     "./uuid": { randomUuid: () => "sent-message" },
@@ -86,7 +101,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
         if (path === `/agents/guide/conversations/${selectedChain.id}/runs`) {
           if (body) return sendResponse;
           if (replacementResponse) return replacementResponse;
-          return { runs: snapshotRuns, images: [], conversation: selectedChain, ...(snapshotAgentName ? { agent_name: snapshotAgentName } : {}) };
+          return { runs: snapshotRuns, images: [], conversation: selectedChain, ...(snapshotAgentName ? { agent_name: snapshotAgentName } : {}), ...snapshotExtra };
         }
         if (path === `/agents/guide/conversations/${selectedChain.id}/notes`) return sendResponse;
         if (path.endsWith("/cancel")) {
@@ -150,15 +165,17 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     timeBreaks: () => elements()
       .filter(node => node.props?.className === "time-break" && node.props?.role === "separator")
       .map(node => elements(node).find(child => child.type === "time")?.props?.children ?? ""),
+    petState: () => elements().find(node => node.type === "Pet")?.props?.state ?? null,
     composer: () => elements().find(node => node.type === "Composer").props,
     setStatus(next) {
       currentStatus = next;
       render();
     },
-    async poll(runs, conversation = selectedChain, agentName = null) {
+    async poll(runs, conversation = selectedChain, agentName = null, extra = {}) {
       snapshotRuns = runs;
       selectedChain = conversation;
       snapshotAgentName = agentName;
+      snapshotExtra = extra;
       assert.ok(timers.length, "poll schedules its next snapshot");
       await timers.shift()();
       render();
@@ -507,4 +524,24 @@ test("polling forwards updated agent_name so self-renaming updates the UI live",
   assert.deepEqual(view.agentNames, []);
   await view.poll([], chain, "Mi");
   assert.deepEqual(view.agentNames, ["Mi"]);
+});
+
+test("heartbeat_pulsing briefly plays the pet waiting animation while idle and yields to active chat work", async () => {
+  const readyStatus = {
+    tsuchi: { state: "ready", message: "Connected" },
+    hikari: { state: "ready", message: "Ready", model_id: "inkling-2-mini-iq4-nl", model_state: "ready" },
+  };
+  const view = await chat([], chain, null, { status: readyStatus });
+  assert.equal(view.petState(), "idle");
+
+  await view.poll([], chain, null, { heartbeat_pulsing: true });
+  assert.equal(view.petState(), "waiting");
+
+  // Active running chat overrides the subtle heartbeat pulse.
+  await view.poll([run("r1", "running")], chain, null, { heartbeat_pulsing: true });
+  assert.equal(view.petState(), "running");
+
+  // Once chat finishes and heartbeat pulse ends, pet returns to idle.
+  await view.poll([run("r1", "completed")], chain, null, { heartbeat_pulsing: false });
+  assert.equal(view.petState(), "idle");
 });

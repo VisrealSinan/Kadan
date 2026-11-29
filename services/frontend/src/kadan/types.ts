@@ -129,6 +129,9 @@ export interface RunSnapshot {
   images: ImageJob[];
   conversation: Resource;
   agent_name?: string | null;
+  heartbeat_pulsing?: boolean;
+  last_heartbeat_at?: string | null;
+  unread_failed_routine_runs?: number;
 }
 
 export interface PetManifest {

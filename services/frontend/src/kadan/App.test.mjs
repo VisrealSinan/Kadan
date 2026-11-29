@@ -76,10 +76,18 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     "./ServerSettings": { default: "ServerSettings", runLocationLabel: (config) => config.mode === "connect" ? config.active_host : "This computer" },
     "./SettingsPage": { default: "SettingsPage" },
     "./WorkThreadView": { default: "WorkThreadView" },
+    "./NewRoutineView": { default: "NewRoutineView" },
+    "./RoutineDetailView": { default: "RoutineDetailView" },
+    "./RoutineRunView": { default: "RoutineRunView" },
     "./work": {
       listWorkThreads: async () => [],
       organizeWorkThread: async () => null,
       parseWorkHash: () => null,
+    },
+    "./routines": {
+      listRoutines: async () => ({ host_timezone: "UTC", items: [] }),
+      listRoutineRuns: async () => ({ items: [], total: 0, has_more: false, next_cursor: null, unread_failed_count: 0 }),
+      getHeartbeatState: async () => ({ agent_key: agent.key, pulsing: false }),
     },
     "./desktop": {
       isDesktopApp: () => false,

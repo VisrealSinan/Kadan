@@ -14,6 +14,7 @@ import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isIma
 import { randomUuid } from "./uuid";
 import { ChatAttachments } from "./attachments";
 import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPending, queueSend, readPending, type PendingMessage } from "./outbox";
+import { resolveChatPetRestingMood } from "./routines";
 import SaveChatResult from "./SaveChatResult";
 
 interface Props {
@@ -29,6 +30,9 @@ interface Props {
   onRename: () => void;
   onDeleteAgent: () => void;
   onAgentName?: (name: string) => void;
+  heartbeatPulsing?: boolean;
+  onHeartbeatPulsing?: (pulsing: boolean) => void;
+  onUnreadFailedRoutineRuns?: (count: number) => void;
   blocked: boolean;
   refreshStatus: () => Promise<void>;
 }
@@ -99,6 +103,9 @@ export default function Chat({
   onRename,
   onDeleteAgent,
   onAgentName,
+  heartbeatPulsing,
+  onHeartbeatPulsing,
+  onUnreadFailedRoutineRuns,
   blocked,
   refreshStatus,
 }: Props) {
@@ -147,10 +154,23 @@ export default function Chat({
   currentChain.current = latestConversation(currentChain.current, chain);
   const mutation = useRef(0);
   const sendLock = useRef(false);
-  const callbacks = useRef({ onChange, refreshStatus, onAgentName });
-  callbacks.current = { onChange, refreshStatus, onAgentName };
+  const callbacks = useRef({
+    onChange,
+    refreshStatus,
+    onAgentName,
+    onHeartbeatPulsing,
+    onUnreadFailedRoutineRuns,
+  });
+  callbacks.current = {
+    onChange,
+    refreshStatus,
+    onAgentName,
+    onHeartbeatPulsing,
+    onUnreadFailedRoutineRuns,
+  };
   const ready = readiness(status);
   const [dictating, setDictating] = useState(false);
+  const [snapshotHeartbeatPulsing, setSnapshotHeartbeatPulsing] = useState<boolean | null>(null);
   // Hikari loads the model on demand; the first reply waits for it without a deadline.
   const modelLoading = generating && status?.hikari.state === "ready" && status.hikari.model_state === "loading";
   const progress = responseProgress(runs, status?.hikari);
@@ -162,18 +182,19 @@ export default function Chat({
   const streamingDraft = streamingRun?.draft ?? "";
   const activePolling = useRef(false);
   activePolling.current = generating || sending || imagePending;
+  const effectiveHeartbeatPulsing =
+    snapshotHeartbeatPulsing !== null ? snapshotHeartbeatPulsing : Boolean(heartbeatPulsing);
   const [mood, react] = useMood(
-    !status
-      ? "idle"
-      : modelLoading
-        ? "waiting"
-        : typing
-          ? "running"
-          : !ready.chat
-            ? "waiting"
-            : draft.trim()
-              ? "review"
-              : "idle",
+    resolveChatPetRestingMood({
+      statusLoaded: Boolean(status),
+      modelLoading,
+      typing,
+      generating,
+      imagePending,
+      chatReady: ready.chat,
+      hasDraft: Boolean(draft.trim()),
+      heartbeatPulsing: effectiveHeartbeatPulsing,
+    }),
   );
   const items = outgoing ? [...saved, outgoing] : saved;
   const previousItems = useRef({ scope, count: items.length });
@@ -257,6 +278,13 @@ export default function Chat({
           setRuns(snapshot.runs);
           setRunsLoadedScope(scope);
           setImages(snapshot.images);
+          if (typeof snapshot.heartbeat_pulsing === "boolean") {
+            setSnapshotHeartbeatPulsing(snapshot.heartbeat_pulsing);
+            callbacks.current.onHeartbeatPulsing?.(snapshot.heartbeat_pulsing);
+          }
+          if (typeof snapshot.unread_failed_routine_runs === "number") {
+            callbacks.current.onUnreadFailedRoutineRuns?.(snapshot.unread_failed_routine_runs);
+          }
           setPollError("");
           active = sendLock.current || snapshot.runs.some(activeRun) || snapshot.images.some(
             (job) => cancellableImage(job) || job.status === "cancelling" || (job.status === "completed" && !job.delivered_message_id),
