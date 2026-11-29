@@ -26,5 +26,5 @@ jobs:
       - name: Windows startup, sign-in and storage unit tests
         shell: pwsh
         run: |
-          $env:PYTHONPATH = "$PWD/services/hikari;$PWD/services/kadan;$PWD/services/tsuchi;$PWD/services/tracing"
-          python -m pytest -q services/hikari/api/tests/services/test_subscription_login.py services/kadan/kadan/api/tests/test_runner_main.py services/kadan/kadan/api/tests/test_work_auth_windows.py services/tsuchi/tests/test_file_storage_lock.py services/tsuchi/tests/test_services.py
+          $env:PYTHONPATH = "$PWD/services/api;$PWD/services/hikari;$PWD/services/kadan;$PWD/services/tsuchi;$PWD/services/tracing"
+          python -m pytest -q services/api/tests/test_owner_auth_middleware.py services/hikari/api/tests/services/test_subscription_login.py services/kadan/kadan/api/tests/test_owner_auth.py services/kadan/kadan/api/tests/test_runner_main.py services/kadan/kadan/api/tests/test_work_auth_windows.py services/tsuchi/tests/test_file_storage_lock.py services/tsuchi/tests/test_owner_auth.py services/tsuchi/tests/test_services.py

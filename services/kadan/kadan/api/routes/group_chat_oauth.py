@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -21,6 +21,13 @@ from ..group_chat_oauth import (
     protected_resource_metadata,
     render_oauth_consent_html,
     render_oauth_error_html,
+    request_mount_prefix,
+)
+from ..owner_auth import (
+    render_owner_not_configured_html,
+    render_owner_signin_html,
+    resolve_owner_auth,
+    validate_csrf_for_cookie_request,
 )
 
 router = APIRouter()
@@ -124,8 +131,58 @@ async def register_group_chat_oauth_client(request: Request) -> JSONResponse:
 # ── OAuth 2.1 Authorization Endpoint (Browser Consent UI) ────────────────────
 
 
+def _authorize_next_path(request: Request, query: str | None = None) -> str:
+    prefix = request_mount_prefix(request)
+    path = request.url.path or "/api/group-chat/oauth/authorize"
+    if prefix and not (path == prefix or path.startswith(f"{prefix}/")):
+        full_path = f"{prefix}{path}"
+    else:
+        full_path = path
+    raw_query = request.url.query if query is None else query
+    return f"{full_path}?{raw_query}" if raw_query else full_path
+
+
+async def _ensure_owner_for_oauth_consent(
+    request: Request, *, fallback_query: str | None = None
+) -> HTMLResponse | None:
+    """Require owner authentication (and CSRF check on cookie POSTs) before consent."""
+    auth = await resolve_owner_auth(request)
+    if not auth.authenticated:
+        if not auth.configured:
+            return HTMLResponse(
+                render_owner_not_configured_html(),
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        action_url = f"{request_mount_prefix(request)}/api/auth/login-form"
+        return HTMLResponse(
+            render_owner_signin_html(
+                action_url=action_url,
+                next_path=_authorize_next_path(request, query=fallback_query),
+                title="Sign in to connect an app",
+                subtitle="Enter your Kadan owner password before approving this connection.",
+            ),
+            status_code=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    if auth.auth_method == "cookie":
+        try:
+            validate_csrf_for_cookie_request(request)
+        except ServiceError as error:
+            return HTMLResponse(
+                render_oauth_error_html("Security check failed", str(error)),
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+    return None
+
+
 @router.get("/api/group-chat/oauth/authorize", response_class=HTMLResponse)
 async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
+    auth_gate = await _ensure_owner_for_oauth_consent(request)
+    if auth_gate is not None:
+        return auth_gate
+
     params = request.query_params
     response_type = params.get("response_type", "")
     client_id = params.get("client_id", "")
@@ -193,6 +250,28 @@ async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
 @router.post("/api/group-chat/oauth/authorize")
 async def post_group_chat_oauth_authorize(request: Request):
     form = await _parse_form_or_json(request)
+    retry_query = urlencode(
+        {
+            k: v
+            for k, v in {
+                "response_type": "code",
+                "client_id": form.get("client_id", ""),
+                "redirect_uri": form.get("redirect_uri", ""),
+                "code_challenge": form.get("code_challenge", ""),
+                "code_challenge_method": form.get("code_challenge_method", ""),
+                "state": form.get("state", ""),
+                "scope": form.get("scope", "") or OAUTH_SCOPE,
+                "resource": form.get("resource", ""),
+            }.items()
+            if v
+        }
+    )
+    auth_gate = await _ensure_owner_for_oauth_consent(
+        request, fallback_query=retry_query
+    )
+    if auth_gate is not None:
+        return auth_gate
+
     client_id = form.get("client_id", "")
     redirect_uri = form.get("redirect_uri", "")
     code_challenge = form.get("code_challenge", "")

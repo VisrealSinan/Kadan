@@ -19,12 +19,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as TungMsg;
+
+const LOCAL_AUTH_TOKEN_HEADER: &str = "x-kadan-local-token";
+const OWNER_SESSION_COOKIE: &str = "kadan_session";
 
 #[derive(Clone)]
 pub struct ProxyState {
     pub config: Arc<RwLock<DesktopConfig>>,
     pub web_root: PathBuf,
+    pub proxy_origin: String,
     pub client: reqwest::Client,
     pub app_handle: Option<tauri::AppHandle>,
     pub work_sidecar: WorkSidecar,
@@ -42,6 +47,14 @@ impl ProxyState {
     fn upstream(&self) -> String {
         let port = self.supervisor.config().server_port;
         self.config.read().unwrap().upstream(port)
+    }
+
+    fn local_auth_token(&self) -> Option<&str> {
+        if self.mode() == RunMode::Host {
+            Some(self.supervisor.local_auth_token())
+        } else {
+            None
+        }
     }
 
     fn unreachable_detail(&self, upstream: &str) -> String {
@@ -80,9 +93,17 @@ pub async fn start_loopback_proxy(
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Could not bind local desktop proxy: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("Could not read proxy address: {e}"))?;
+
     let state = ProxyState {
         config: shared_config.clone(),
         web_root,
+        proxy_origin: format!("http://{addr}"),
         client,
         app_handle,
         work_sidecar,
@@ -119,13 +140,6 @@ pub async fn start_loopback_proxy(
         .fallback(get(serve_frontend))
         .with_state(state);
 
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("Could not bind local desktop proxy: {e}"))?;
-    let addr = listener
-        .local_addr()
-        .map_err(|e| format!("Could not read proxy address: {e}"))?;
-
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -159,7 +173,12 @@ async fn put_config(
             }
             state
                 .work_sidecar
-                .update_upstream(&state.client, &state.upstream())
+                .update_upstream(
+                    &state.client,
+                    &state.upstream(),
+                    state.local_auth_token(),
+                    None,
+                )
                 .await;
             Json(saved).into_response()
         }
@@ -597,6 +616,7 @@ fn run_native_save_dialog(default_path: PathBuf) -> Option<Result<Option<PathBuf
 
 async fn save_download(
     State(state): State<ProxyState>,
+    headers: HeaderMap,
     Json(payload): Json<SaveDownloadRequest>,
 ) -> Response {
     if !is_valid_relative_download_url(&payload.url) {
@@ -609,7 +629,14 @@ async fn save_download(
 
     let active_host = state.upstream();
     let upstream = build_upstream_url(&active_host, &payload.url, false);
-    let resp = match state.client.get(&upstream).send().await {
+    let mut download_req = state.client.get(&upstream);
+    if let Some(cookie) = headers.get(axum::http::header::COOKIE) {
+        download_req = download_req.header(reqwest::header::COOKIE, cookie);
+    }
+    if let Some(token) = state.local_auth_token() {
+        download_req = download_req.header(LOCAL_AUTH_TOKEN_HEADER, token);
+    }
+    let resp = match download_req.send().await {
         Ok(resp) => resp,
         Err(_) => {
             return (
@@ -749,11 +776,97 @@ async fn install_desktop_update(State(state): State<ProxyState>) -> Response {
     }
 }
 
+fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some((name, value)) = trimmed.split_once('=') {
+            if name.trim() == OWNER_SESSION_COOKIE {
+                let token = value.trim();
+                if !token.is_empty() {
+                    return Some(token.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_set_cookie_session(
+    headers: &reqwest::header::HeaderMap,
+) -> Option<Option<String>> {
+    for value in headers.get_all(reqwest::header::SET_COOKIE) {
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        let first = text.split(';').next().unwrap_or("").trim();
+        if let Some((name, raw_val)) = first.split_once('=') {
+            if name.trim() == OWNER_SESSION_COOKIE {
+                let cleaned = raw_val.trim().trim_matches('"');
+                if cleaned.is_empty() {
+                    return Some(None);
+                }
+                return Some(Some(cleaned.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn strip_secure_cookie_attribute(value: &str) -> String {
+    value
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.eq_ignore_ascii_case("secure"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn upstream_origin(upstream: &str) -> Option<String> {
+    let parsed = url::Url::parse(upstream).ok()?;
+    let scheme = parsed.scheme();
+    let host = parsed.host_str()?;
+    let host_part = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    match parsed.port() {
+        Some(port) => Some(format!("{scheme}://{host_part}:{port}")),
+        None => Some(format!("{scheme}://{host_part}")),
+    }
+}
+
+fn rewrite_proxy_origin_header(value: &str, proxy_origin: &str, upstream: &str) -> String {
+    let Some(target_origin) = upstream_origin(upstream) else {
+        return value.to_string();
+    };
+    if value == proxy_origin {
+        return target_origin;
+    }
+    if let Some(rest) = value.strip_prefix(proxy_origin) {
+        if rest.starts_with('/') {
+            return format!("{target_origin}{rest}");
+        }
+    }
+    value.to_string()
+}
+
 async fn proxy_local_work(State(state): State<ProxyState>, req: Request) -> Response {
     let active_host = state.upstream();
+    let session_cookie = if state.mode() == RunMode::Connect {
+        extract_session_cookie(req.headers())
+    } else {
+        None
+    };
     let work_base = match state
         .work_sidecar
-        .ensure_running(&state.client, &active_host)
+        .ensure_running(
+            &state.client,
+            &active_host,
+            state.local_auth_token(),
+            session_cookie.as_deref(),
+        )
         .await
     {
         Ok(base) => base,
@@ -833,10 +946,23 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
 
     if is_websocket_upgrade(req.headers()) {
         let (mut parts, _body) = req.into_parts();
+        let ws_cookie = parts
+            .headers
+            .get(axum::http::header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let ws_origin = parts
+            .headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| rewrite_proxy_origin_header(v, &state.proxy_origin, &active_host));
+        let ws_local_token = state.local_auth_token().map(str::to_string);
         match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
             Ok(upgrade) => {
                 let upstream = build_upstream_url(&active_host, &path_and_query, true);
-                return upgrade.on_upgrade(move |socket| relay_websocket(socket, upstream));
+                return upgrade.on_upgrade(move |socket| {
+                    relay_websocket(socket, upstream, ws_cookie, ws_origin, ws_local_token)
+                });
             }
             Err(resp) => return resp.into_response(),
         }
@@ -848,10 +974,24 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
 
     let mut builder = state.client.request(method, &upstream);
     for (name, value) in &headers {
-        if is_hop_by_hop(name) || name == axum::http::header::HOST {
+        if is_hop_by_hop(name)
+            || name == axum::http::header::HOST
+            || name.as_str().eq_ignore_ascii_case(LOCAL_AUTH_TOKEN_HEADER)
+        {
             continue;
         }
+        if name == axum::http::header::ORIGIN || name == axum::http::header::REFERER {
+            if let Ok(raw) = value.to_str() {
+                let rewritten =
+                    rewrite_proxy_origin_header(raw, &state.proxy_origin, &active_host);
+                builder = builder.header(name, rewritten);
+                continue;
+            }
+        }
         builder = builder.header(name, value);
+    }
+    if let Some(token) = state.local_auth_token() {
+        builder = builder.header(LOCAL_AUTH_TOKEN_HEADER, token);
     }
     // Only a client of another computer is a separate app for that server to update.
     if state.mode() == RunMode::Connect {
@@ -870,11 +1010,32 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
         Ok(resp) => {
             let status = resp.status();
             let resp_headers = resp.headers().clone();
+            if state.mode() == RunMode::Connect {
+                if let Some(updated_cookie) = extract_set_cookie_session(&resp_headers) {
+                    let sidecar = state.work_sidecar.clone();
+                    let client = state.client.clone();
+                    let host_copy = active_host.clone();
+                    tokio::spawn(async move {
+                        sidecar
+                            .update_upstream(&client, &host_copy, None, updated_cookie.as_deref())
+                            .await;
+                    });
+                }
+            }
             let stream = resp.bytes_stream();
             let mut out = Response::builder().status(status);
             for (name, value) in &resp_headers {
                 if is_hop_by_hop(name) {
                     continue;
+                }
+                if name == reqwest::header::SET_COOKIE {
+                    if let Ok(raw) = value.to_str() {
+                        let cleaned = strip_secure_cookie_attribute(raw);
+                        if let Ok(v) = HeaderValue::from_str(&cleaned) {
+                            out = out.header(axum::http::header::SET_COOKIE, v);
+                            continue;
+                        }
+                    }
                 }
                 if let (Ok(n), Ok(v)) = (
                     HeaderName::from_bytes(name.as_str().as_bytes()),
@@ -997,8 +1158,32 @@ async fn host_logs(
     Json(state.supervisor.logs(query.service.as_deref()))
 }
 
-async fn relay_websocket(client_ws: WebSocket, upstream_url: String) {
-    let Ok((upstream_ws, _)) = tokio_tungstenite::connect_async(&upstream_url).await else {
+async fn relay_websocket(
+    client_ws: WebSocket,
+    upstream_url: String,
+    cookie: Option<String>,
+    origin: Option<String>,
+    local_auth_token: Option<String>,
+) {
+    let Ok(mut ws_req) = upstream_url.into_client_request() else {
+        return;
+    };
+    if let Some(cookie) = cookie {
+        if let Ok(val) = cookie.parse() {
+            ws_req.headers_mut().insert("cookie", val);
+        }
+    }
+    if let Some(origin) = origin {
+        if let Ok(val) = origin.parse() {
+            ws_req.headers_mut().insert("origin", val);
+        }
+    }
+    if let Some(token) = local_auth_token {
+        if let Ok(val) = token.parse() {
+            ws_req.headers_mut().insert(LOCAL_AUTH_TOKEN_HEADER, val);
+        }
+    }
+    let Ok((upstream_ws, _)) = tokio_tungstenite::connect_async(ws_req).await else {
         return;
     };
     let (mut client_tx, mut client_rx) = client_ws.split();
@@ -1336,6 +1521,131 @@ mod tests {
             .unwrap();
         assert_eq!(health["status"], "ok");
         assert_eq!(health["desktop_header"], false);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn strips_secure_cookie_attribute_and_rewrites_proxy_origin() {
+        assert_eq!(
+            strip_secure_cookie_attribute(
+                "kadan_session=kdn_own_abc; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax; Secure"
+            ),
+            "kadan_session=kdn_own_abc; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax"
+        );
+        assert_eq!(
+            rewrite_proxy_origin_header(
+                "http://127.0.0.1:51234",
+                "http://127.0.0.1:51234",
+                "https://kadan.tail1234.ts.net"
+            ),
+            "https://kadan.tail1234.ts.net"
+        );
+        assert_eq!(
+            rewrite_proxy_origin_header(
+                "http://127.0.0.1:51234/settings",
+                "http://127.0.0.1:51234",
+                "https://kadan.tail1234.ts.net"
+            ),
+            "https://kadan.tail1234.ts.net/settings"
+        );
+        // Untrusted third-party Origin is never rewritten.
+        assert_eq!(
+            rewrite_proxy_origin_header(
+                "https://evil.example",
+                "http://127.0.0.1:51234",
+                "https://kadan.tail1234.ts.net"
+            ),
+            "https://evil.example"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_mode_sends_local_auth_token_and_connect_mode_does_not() {
+        let upstream_app = Router::new().route(
+            "/kadan/api/echo",
+            get(|headers: HeaderMap| async move {
+                Json(serde_json::json!({
+                    "local_token": headers
+                        .get(LOCAL_AUTH_TOKEN_HEADER)
+                        .and_then(|v| v.to_str().ok()),
+                    "origin": headers
+                        .get(axum::http::header::ORIGIN)
+                        .and_then(|v| v.to_str().ok()),
+                }))
+            }),
+        );
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("kadan-auth-proxy-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let mut host_cfg = ServerConfig::default();
+        host_cfg.server_port = upstream_addr.port();
+        let supervisor = Arc::new(ServerSupervisor::new(host_cfg, None, None));
+        let expected_token = supervisor.local_auth_token().to_string();
+
+        // Host mode injects supervisor local auth token.
+        let (host_proxy_addr, _) = start_loopback_proxy(
+            DesktopConfig {
+                mode: Some(RunMode::Host),
+                active_host: format!("http://{upstream_addr}"),
+                saved_servers: vec![],
+            },
+            tmp.clone(),
+            None,
+            WorkSidecar::fixed_url("http://127.0.0.1:9".to_string()),
+            supervisor.clone(),
+            Arc::new(AppUpdater::new(tmp.clone())),
+        )
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let host_resp: serde_json::Value = client
+            .get(format!("http://{host_proxy_addr}/kadan/api/echo"))
+            .header("Origin", format!("http://{host_proxy_addr}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(host_resp["local_token"], expected_token);
+        assert_eq!(host_resp["origin"], format!("http://{upstream_addr}"));
+
+        // Connect mode never forwards local auth token (even if supplied by caller).
+        let (connect_proxy_addr, _) = start_loopback_proxy(
+            DesktopConfig {
+                mode: Some(RunMode::Connect),
+                active_host: format!("http://{upstream_addr}"),
+                saved_servers: vec![],
+            },
+            tmp.clone(),
+            None,
+            WorkSidecar::fixed_url("http://127.0.0.1:9".to_string()),
+            supervisor,
+            Arc::new(AppUpdater::new(tmp.clone())),
+        )
+        .await
+        .unwrap();
+
+        let connect_resp: serde_json::Value = client
+            .get(format!("http://{connect_proxy_addr}/kadan/api/echo"))
+            .header(LOCAL_AUTH_TOKEN_HEADER, "spoofed")
+            .header("Origin", format!("http://{connect_proxy_addr}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(connect_resp["local_token"].is_null());
+        assert_eq!(connect_resp["origin"], format!("http://{upstream_addr}"));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

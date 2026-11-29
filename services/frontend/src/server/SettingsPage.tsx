@@ -1,5 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import { isDesktopApp } from "../kadan/desktop";
+import RemoteAccessSettings from "../kadan/RemoteAccessSettings";
 import { useServerAddress } from "./address";
 import ThisComputer from "./ThisComputer";
 import { CopyField, PageHeader } from "./common";
@@ -9,6 +10,7 @@ export default function SettingsPage() {
   return (
     <div className="srv-page">
       <PageHeader title="Settings" />
+      <RemoteAccessSettings variant="server" />
       <section className="srv-card">
         <header className="srv-card-head">
           <h2>Connect Kadan</h2>

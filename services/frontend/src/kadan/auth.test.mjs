@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+function loadTs(relativePath, modules = {}, globals = {}) {
+  const source = ts.transpileModule(
+    readFileSync(new URL(relativePath, import.meta.url), "utf8"),
+    {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        jsx: ts.JsxEmit.ReactJSX,
+        target: ts.ScriptTarget.ES2022,
+      },
+    },
+  ).outputText;
+  const exports = {};
+  runInNewContext(source, {
+    exports,
+    require: (name) => modules[name] ?? {},
+    ...globals,
+  });
+  return exports;
+}
+
+test("api dispatches kadan:auth-required on 401 auth_required", async () => {
+  const dispatched = [];
+  const win = {
+    dispatchEvent(event) {
+      dispatched.push(event.type);
+    },
+  };
+  class FakeCustomEvent {
+    constructor(type) {
+      this.type = type;
+    }
+  }
+  const { api, ApiError } = loadTs(
+    "./api.ts",
+    {},
+    {
+      window: win,
+      CustomEvent: FakeCustomEvent,
+      FormData: class FormData {},
+      fetch: async () => ({
+        ok: false,
+        status: 401,
+        json: async () => ({
+          detail: "Sign in with your Kadan owner password to continue.",
+          code: "auth_required",
+        }),
+      }),
+    },
+  );
+
+  await assert.rejects(
+    () => api("/agents"),
+    (err) =>
+      err instanceof ApiError &&
+      err.status === 401 &&
+      err.code === "auth_required",
+  );
+  assert.deepEqual(dispatched, ["kadan:auth-required"]);
+});
+
+test("auth helpers call the expected owner auth endpoints and emit auth-changed", async () => {
+  const calls = [];
+  const dispatched = [];
+  const auth = loadTs(
+    "./auth.ts",
+    {
+      "./api": {
+        api: async (path, body, method) => {
+          calls.push({ path, body, method });
+          if (path === "/auth/sessions") return [];
+          return {
+            configured: true,
+            authenticated: true,
+            is_local: false,
+            can_setup: false,
+            session_id: "sid-1",
+            password_updated_at: "2026-11-28T00:00:00Z",
+          };
+        },
+      },
+    },
+    {
+      window: {
+        dispatchEvent(event) {
+          dispatched.push(event.type);
+        },
+      },
+      CustomEvent: class CustomEvent {
+        constructor(type) {
+          this.type = type;
+        }
+      },
+    },
+  );
+
+  await auth.getAuthStatus();
+  await auth.setupOwnerPassword("secret-pass-1");
+  await auth.loginOwner("secret-pass-1");
+  await auth.changeOwnerPassword({
+    current_password: "secret-pass-1",
+    new_password: "secret-pass-2",
+    revoke_other_sessions: true,
+  });
+  await auth.listOwnerSessions();
+  await auth.revokeOwnerSession("sid-2");
+  await auth.revokeAllOwnerSessions(true);
+  await auth.logoutOwner();
+  await auth.deleteOwnerPassword();
+
+  assert.deepEqual(
+    calls.map((c) => [c.method ?? "GET", c.path]),
+    [
+      ["GET", "/auth/status"],
+      ["POST", "/auth/setup"],
+      ["POST", "/auth/login"],
+      ["POST", "/auth/password"],
+      ["GET", "/auth/sessions"],
+      ["DELETE", "/auth/sessions/sid-2"],
+      ["DELETE", "/auth/sessions?keep_current=true"],
+      ["POST", "/auth/logout"],
+      ["DELETE", "/auth/password"],
+    ],
+  );
+  assert.equal(
+    dispatched.filter((e) => e === "kadan:auth-changed").length,
+    5,
+  );
+});

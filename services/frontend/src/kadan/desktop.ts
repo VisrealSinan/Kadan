@@ -52,7 +52,11 @@ export async function saveDesktopServerConfig(
     const body = await response.json().catch(() => null);
     throw new Error(body?.detail || "Could not save server settings.");
   }
-  return (await response.json()) as DesktopServerConfig;
+  const saved = (await response.json()) as DesktopServerConfig;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("kadan:auth-changed"));
+  }
+  return saved;
 }
 
 export interface DesktopUpdateCheck {

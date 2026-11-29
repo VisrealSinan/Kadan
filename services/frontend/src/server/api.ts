@@ -4,6 +4,14 @@ import type { Agent, Status } from "../kadan/types";
 /** Turn a failed response into a sentence a person can act on. */
 async function failure(response: Response): Promise<Error> {
   const body = await response.json().catch(() => null);
+  const code = typeof body?.code === "string" ? body.code : undefined;
+  if (
+    response.status === 401 &&
+    (code === "auth_required" || code === "auth_not_configured") &&
+    typeof window !== "undefined"
+  ) {
+    window.dispatchEvent(new CustomEvent("kadan:auth-required"));
+  }
   const detail = body?.detail;
   if (typeof detail === "string") return new Error(detail);
   if (response.status === 409) return new Error("This changed somewhere else. Reload it, then try again.");

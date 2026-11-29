@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     server_control_url: str | None = None
     server_control_token: str | None = None
+    local_auth_token: str | None = None
+    session_cookie: str | None = None
     update_repo: str = "ghalrym/Kadan"
     update_api_url: str | None = None
 

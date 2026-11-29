@@ -78,6 +78,11 @@ pub fn run() {
             let work_sidecar = WorkSidecar::new(resource_dir);
             let sidecar_warmup = work_sidecar.clone();
             let initial_upstream = cfg.upstream(host_cfg.server_port);
+            let initial_local_token = if hosting {
+                Some(supervisor.local_auth_token().to_string())
+            } else {
+                None
+            };
             let (addr, shared_config) = tauri::async_runtime::block_on(proxy::start_loopback_proxy(
                 cfg,
                 web_root,
@@ -95,7 +100,14 @@ pub fn run() {
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
                 {
-                    let _ = sidecar_warmup.ensure_running(&client, &initial_upstream).await;
+                    let _ = sidecar_warmup
+                        .ensure_running(
+                            &client,
+                            &initial_upstream,
+                            initial_local_token.as_deref(),
+                            None,
+                        )
+                        .await;
                 }
             });
 

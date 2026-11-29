@@ -2,10 +2,12 @@ import type { Resource } from "./types.ts";
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -29,11 +31,20 @@ export async function api<T>(
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
+    const code = typeof error.code === "string" ? error.code : undefined;
+    if (
+      response.status === 401 &&
+      (code === "auth_required" || code === "auth_not_configured") &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new CustomEvent("kadan:auth-required"));
+    }
     throw new ApiError(
       typeof error.detail === "string"
         ? error.detail
         : `Request failed (${response.status}).`,
       response.status,
+      code,
     );
   }
   return response.status === 204 ? (undefined as T) : response.json();

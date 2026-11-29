@@ -60,10 +60,12 @@ When a topic needs both kinds of documentation, keep the user-visible behavior i
 
 ## Security
 
-- The project is intentionally bare bones and provides only basic API-key authentication where needed, with the default key `insecure-api-key`. It provides no built-in security guarantees. Users are responsible for adding and maintaining any security they require on their machines or in deployments at scale.
-- Prioritize development speed while the project is still being fleshed out. Built-in security is the lowest priority during this phase.
-- Keep security limited to simple API-key checks with the default `insecure-api-key`. Do not add host or origin allowlists, network isolation, container hardening, accounts, or other security layers unless explicitly requested. Users secure their own environments independently.
-- Preserve `docs/user-expectations/security.md` for security and operator responsibility.
+- Kadan uses a single-owner login model for remote access: local desktop host usage on the same computer stays seamless (trusted loopback / desktop host token), while remote requests to Kadan's UI, `/kadan/api/*`, `/tsuchi/*`, `/hikari/*`, and `/kadan/api/group-chat/oauth/authorize` require an authenticated owner session.
+- Owner passwords are stored hashed with stdlib `hashlib.scrypt` in Tsuchi SQLite, and remote sessions use cryptographically random opaque tokens stored as SHA-256 hashes with `HttpOnly`, `SameSite=Lax` (and `Secure` on HTTPS) cookies, CSRF origin checks, login rate-limiting, and immediate session revocation.
+- Keep all owner login setup, password management, sign-in, and session revocation flows completable inside Kadan's UI in plain language (no terminal commands, config files, or environment variables).
+- External MCP/OAuth machine endpoints (`/kadan/mcp/group-chat`, `/.well-known/oauth-*`, `/kadan/api/group-chat/oauth/register`, `/kadan/api/group-chat/oauth/token`) authenticate external agents via their own OAuth/Bearer tokens and must not be broken by owner cookie checks.
+- Hikari workers still use a configurable worker key (defaulting to `insecure-api-key` locally). Do not add multi-user accounts, container hardening, or extra security layers beyond the approved single-owner remote access model unless explicitly requested.
+- Preserve `docs/user-expectations/security.md` and `docs/architecture/kadan/owner-auth.md` in sync with any approved changes.
 
 ## API
 

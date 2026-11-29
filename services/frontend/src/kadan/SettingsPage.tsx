@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import FolderPickerDialog from "./FolderPickerDialog";
 import ProviderIcon from "./ProviderIcon";
+import RemoteAccessSettings from "./RemoteAccessSettings";
 import { pickDesktopFolder } from "./desktop";
 import type { Status } from "./types";
 import {
@@ -390,6 +391,8 @@ export default function SettingsPage({
             </ul>
           )}
         </section>
+
+        <RemoteAccessSettings variant="kadan" />
 
         <section className="page-card settings-card" aria-labelledby="server-title">
           <header className="settings-section-head">

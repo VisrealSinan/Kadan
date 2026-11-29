@@ -11,6 +11,8 @@ from .conversation_client import DEFAULT_CONVERSATION_TITLE, ConversationClient
 from .group_chat_client import GroupChatClient
 from .mcp_client import McpClient
 from .memory_context import CORE_MEMORIES_MAX_CHARS, format_core_memories
+from .owner_auth import LOCAL_AUTH_TOKEN_HEADER, OWNER_SESSION_COOKIE
+from .owner_auth_client import OwnerAuthClient
 from .pet_client import PetClient
 from .pydantic_models.inference import (
     HikariModelLifecycle,
@@ -90,6 +92,7 @@ class LocalServices:
         self.runs = RunClient(self)
         self.mcp = McpClient(self)
         self.group_chat = GroupChatClient(self)
+        self.owner_auth = OwnerAuthClient(self)
         self.conversations = ConversationClient(self)
         self.space = SpaceClient(self)
         self.updates = UpdateClient(self)
@@ -110,6 +113,17 @@ class LocalServices:
             if service == "Tsuchi"
             else self.settings.hikari_url
         )
+        headers = dict(kwargs.pop("headers", None) or {})
+        if self.settings.local_auth_token and LOCAL_AUTH_TOKEN_HEADER not in {
+            k.lower() for k in headers
+        }:
+            headers[LOCAL_AUTH_TOKEN_HEADER] = self.settings.local_auth_token
+        if self.settings.session_cookie and "cookie" not in {
+            k.lower() for k in headers
+        }:
+            headers["Cookie"] = f"{OWNER_SESSION_COOKIE}={self.settings.session_cookie}"
+        if headers:
+            kwargs["headers"] = headers
         try:
             response = await self.client.request(
                 method, base + path, timeout=httpx.Timeout(timeout, connect=3), **kwargs

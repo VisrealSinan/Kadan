@@ -1,0 +1,375 @@
+"""Owner authentication and remote session management routes."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs
+from uuid import UUID
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field
+
+from ..config import ServiceError
+from ..group_chat_oauth import request_mount_prefix
+from ..owner_auth import (
+    SESSION_TTL_SECONDS,
+    OwnerLoginRateLimiter,
+    clear_owner_session_cookie,
+    client_ip_from_request,
+    describe_client_label,
+    extract_owner_token_from_headers,
+    generate_owner_session_token,
+    hash_owner_session_token,
+    is_https_request,
+    render_owner_not_configured_html,
+    render_owner_signin_html,
+    require_owner_auth,
+    resolve_owner_auth,
+    sanitize_next_path,
+    set_owner_session_cookie,
+    validate_csrf_for_cookie_request,
+)
+
+router = APIRouter(prefix="/api/auth", tags=["Auth"])
+
+
+class OwnerAuthStatusResponse(BaseModel):
+    configured: bool
+    authenticated: bool
+    is_local: bool
+    can_setup: bool
+    session_id: UUID | None = None
+    password_updated_at: str | None = None
+
+
+class OwnerSetupRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class OwnerLoginRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+    label: str | None = Field(default=None, max_length=200)
+
+
+class OwnerPasswordChangeRequest(BaseModel):
+    current_password: str | None = Field(default=None, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
+    revoke_other_sessions: bool = True
+
+
+class OwnerSessionSummary(BaseModel):
+    id: UUID
+    label: str
+    client_ip: str | None = None
+    created_at: str
+    last_used_at: str
+    expires_at: str
+    current: bool = False
+
+
+def _rate_limiter(request: Request) -> OwnerLoginRateLimiter:
+    limiter = getattr(request.app.state, "owner_login_rate_limiter", None)
+    if limiter is None:
+        limiter = OwnerLoginRateLimiter()
+        request.app.state.owner_login_rate_limiter = limiter
+    return limiter
+
+
+def _rate_limit_key(request: Request) -> str:
+    return client_ip_from_request(request) or "unknown"
+
+
+@router.get("/status", response_model=OwnerAuthStatusResponse)
+async def get_auth_status(request: Request) -> OwnerAuthStatusResponse:
+    auth = await resolve_owner_auth(request)
+    return OwnerAuthStatusResponse(
+        configured=auth.configured,
+        authenticated=auth.authenticated,
+        is_local=auth.is_local,
+        can_setup=auth.is_local,
+        session_id=auth.session_id,
+        password_updated_at=auth.password_updated_at
+        if (auth.authenticated or auth.is_local)
+        else None,
+    )
+
+
+@router.post("/setup", response_model=OwnerAuthStatusResponse, status_code=201)
+async def setup_owner_password(
+    request: Request, body: OwnerSetupRequest
+) -> OwnerAuthStatusResponse:
+    auth = await resolve_owner_auth(request)
+    if not auth.is_local:
+        raise ServiceError(
+            "An owner password can only be created on the computer running Kadan.",
+            403,
+            "local_only",
+        )
+    if auth.auth_method != "local_token":
+        validate_csrf_for_cookie_request(request)
+    record = await request.app.state.services.owner_auth.set_password(
+        password=body.password,
+        fail_if_configured=True,
+        revoke_other_sessions=True,
+    )
+    return OwnerAuthStatusResponse(
+        configured=True,
+        authenticated=True,
+        is_local=True,
+        can_setup=True,
+        session_id=None,
+        password_updated_at=record.get("password_updated_at"),
+    )
+
+
+@router.post("/login")
+async def login_owner(request: Request, body: OwnerLoginRequest) -> JSONResponse:
+    limiter = _rate_limiter(request)
+    rl_key = _rate_limit_key(request)
+    retry_after = limiter.check(rl_key)
+    if retry_after is not None:
+        return JSONResponse(
+            {
+                "detail": "Too many wrong password attempts. Wait a few minutes and try again.",
+                "code": "rate_limited",
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+
+    services = request.app.state.services
+    result = await services.owner_auth.verify_password(body.password)
+    if not result.get("configured"):
+        return JSONResponse(
+            {
+                "detail": "Remote sign-in isn't set up yet. Open Kadan on the computer running it and create an owner password in Settings.",
+                "code": "auth_not_configured",
+            },
+            status_code=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    if not result.get("valid"):
+        limiter.record_failure(rl_key)
+        return JSONResponse(
+            {
+                "detail": "Incorrect password. Try again.",
+                "code": "invalid_credentials",
+            },
+            status_code=401,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    limiter.record_success(rl_key)
+    raw_token = generate_owner_session_token()
+    expires_at = datetime.now(UTC) + timedelta(seconds=SESSION_TTL_SECONDS)
+    session = await services.owner_auth.create_session(
+        token_hash=hash_owner_session_token(raw_token),
+        label=describe_client_label(request, body.label),
+        client_ip=client_ip_from_request(request),
+        expires_at=expires_at,
+    )
+    status_record = await services.owner_auth.status()
+    payload = OwnerAuthStatusResponse(
+        configured=True,
+        authenticated=True,
+        is_local=False,
+        can_setup=False,
+        session_id=UUID(str(session["id"])),
+        password_updated_at=status_record.get("password_updated_at"),
+    )
+    response = JSONResponse(
+        payload.model_dump(mode="json"),
+        status_code=200,
+        headers={"Cache-Control": "no-store"},
+    )
+    set_owner_session_cookie(response, raw_token, secure=is_https_request(request))
+    return response
+
+
+@router.post("/login-form")
+async def login_owner_form(request: Request) -> Response:
+    """Form-based sign-in endpoint used by browser redirects such as OAuth consent."""
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    parsed = parse_qs(raw, keep_blank_values=True)
+    password = parsed.get("password", [""])[-1]
+    next_path = sanitize_next_path(parsed.get("next", ["/"])[-1])
+    action_url = f"{request_mount_prefix(request)}/api/auth/login-form"
+
+    limiter = _rate_limiter(request)
+    rl_key = _rate_limit_key(request)
+    retry_after = limiter.check(rl_key)
+    if retry_after is not None:
+        return HTMLResponse(
+            render_owner_signin_html(
+                action_url=action_url,
+                next_path=next_path,
+                error_message="Too many wrong password attempts. Wait a few minutes and try again.",
+            ),
+            status_code=429,
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+
+    services = request.app.state.services
+    result = await services.owner_auth.verify_password(password)
+    if not result.get("configured"):
+        return HTMLResponse(
+            render_owner_not_configured_html(),
+            status_code=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    if not result.get("valid"):
+        limiter.record_failure(rl_key)
+        return HTMLResponse(
+            render_owner_signin_html(
+                action_url=action_url,
+                next_path=next_path,
+                error_message="Incorrect password. Try again.",
+            ),
+            status_code=401,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    limiter.record_success(rl_key)
+    raw_token = generate_owner_session_token()
+    expires_at = datetime.now(UTC) + timedelta(seconds=SESSION_TTL_SECONDS)
+    await services.owner_auth.create_session(
+        token_hash=hash_owner_session_token(raw_token),
+        label=describe_client_label(request),
+        client_ip=client_ip_from_request(request),
+        expires_at=expires_at,
+    )
+    response = RedirectResponse(url=next_path, status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    set_owner_session_cookie(response, raw_token, secure=is_https_request(request))
+    return response
+
+
+@router.post("/logout")
+async def logout_owner(request: Request) -> JSONResponse:
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    raw_token, method = extract_owner_token_from_headers(headers)
+    if method == "cookie":
+        validate_csrf_for_cookie_request(request)
+    if raw_token:
+        services = request.app.state.services
+        try:
+            session = await services.owner_auth.resolve_session(
+                hash_owner_session_token(raw_token), touch=False
+            )
+            if session is not None:
+                await services.owner_auth.revoke_session(UUID(str(session["id"])))
+        except (ServiceError, ValueError, KeyError):
+            pass
+    response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+    clear_owner_session_cookie(response, secure=is_https_request(request))
+    return response
+
+
+@router.post("/password", response_model=OwnerAuthStatusResponse)
+async def change_owner_password(
+    request: Request, body: OwnerPasswordChangeRequest
+) -> OwnerAuthStatusResponse:
+    auth = await require_owner_auth(request)
+    limiter = _rate_limiter(request)
+    rl_key = _rate_limit_key(request)
+    if not auth.is_local:
+        retry_after = limiter.check(rl_key)
+        if retry_after is not None:
+            raise ServiceError(
+                "Too many wrong password attempts. Wait a few minutes and try again.",
+                429,
+                "rate_limited",
+            )
+    try:
+        record = await request.app.state.services.owner_auth.set_password(
+            password=body.new_password,
+            current_password=body.current_password,
+            require_current=not auth.is_local,
+            fail_if_configured=False,
+            revoke_other_sessions=body.revoke_other_sessions,
+            keep_session_id=auth.session_id,
+        )
+    except ServiceError as error:
+        if error.code == "invalid_credentials" and not auth.is_local:
+            limiter.record_failure(rl_key)
+        raise
+
+    if not auth.is_local:
+        limiter.record_success(rl_key)
+    return OwnerAuthStatusResponse(
+        configured=True,
+        authenticated=True,
+        is_local=auth.is_local,
+        can_setup=auth.is_local,
+        session_id=auth.session_id,
+        password_updated_at=record.get("password_updated_at"),
+    )
+
+
+@router.delete("/password")
+async def delete_owner_password(request: Request) -> JSONResponse:
+    auth = await resolve_owner_auth(request)
+    if not auth.is_local:
+        raise ServiceError(
+            "Removing the owner password is only allowed on the computer running Kadan.",
+            403,
+            "local_only",
+        )
+    if auth.auth_method != "local_token":
+        validate_csrf_for_cookie_request(request)
+    result = await request.app.state.services.owner_auth.delete_password()
+    response = JSONResponse(
+        {"configured": False, "revoked": int(result.get("revoked", 0))},
+        headers={"Cache-Control": "no-store"},
+    )
+    clear_owner_session_cookie(response, secure=is_https_request(request))
+    return response
+
+
+@router.get("/sessions", response_model=list[OwnerSessionSummary])
+async def list_owner_sessions(request: Request) -> list[OwnerSessionSummary]:
+    auth = await require_owner_auth(request)
+    rows = await request.app.state.services.owner_auth.list_sessions()
+    return [
+        OwnerSessionSummary(
+            id=UUID(str(row["id"])),
+            label=str(row["label"]),
+            client_ip=row.get("client_ip"),
+            created_at=str(row["created_at"]),
+            last_used_at=str(row["last_used_at"]),
+            expires_at=str(row["expires_at"]),
+            current=(
+                auth.session_id is not None and str(row["id"]) == str(auth.session_id)
+            ),
+        )
+        for row in rows
+    ]
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+async def revoke_owner_session(request: Request, session_id: UUID) -> Response:
+    auth = await require_owner_auth(request)
+    await request.app.state.services.owner_auth.revoke_session(session_id)
+    response = Response(status_code=204)
+    if auth.session_id == session_id:
+        clear_owner_session_cookie(response, secure=is_https_request(request))
+    return response
+
+
+@router.delete("/sessions")
+async def revoke_all_owner_sessions(
+    request: Request, keep_current: bool = False
+) -> JSONResponse:
+    auth = await require_owner_auth(request)
+    except_id = auth.session_id if keep_current else None
+    result = await request.app.state.services.owner_auth.revoke_all_sessions(
+        except_session_id=except_id
+    )
+    response = JSONResponse(
+        {"revoked": int(result.get("revoked", 0))},
+        headers={"Cache-Control": "no-store"},
+    )
+    if auth.session_id is not None and not keep_current:
+        clear_owner_session_cookie(response, secure=is_https_request(request))
+    return response

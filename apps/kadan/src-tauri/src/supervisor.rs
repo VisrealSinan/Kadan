@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+use uuid::Uuid;
 
 const MAX_LOG_LINES: usize = 600;
 
@@ -204,6 +205,7 @@ struct ManagedState {
 
 pub struct ServerSupervisor {
     paths: RuntimePaths,
+    local_auth_token: String,
     state: Arc<Mutex<ManagedState>>,
     client: reqwest::Client,
 }
@@ -215,6 +217,7 @@ impl ServerSupervisor {
         control: Option<ControlEndpoint>,
     ) -> Self {
         let paths = discover_runtime_paths(resource_dir.as_deref());
+        let local_auth_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let mut statuses = HashMap::new();
         for id in ServiceId::all() {
             statuses.insert(
@@ -234,6 +237,7 @@ impl ServerSupervisor {
             .expect("http client");
         Self {
             paths,
+            local_auth_token,
             state: Arc::new(Mutex::new(ManagedState {
                 running: false,
                 config,
@@ -244,6 +248,10 @@ impl ServerSupervisor {
             })),
             client,
         }
+    }
+
+    pub fn local_auth_token(&self) -> &str {
+        &self.local_auth_token
     }
 
     pub fn set_control_endpoint(&self, control: ControlEndpoint) {
@@ -546,6 +554,7 @@ impl ServerSupervisor {
                     .env("HIKARI_MODEL_DIR", data_dir.join("models"))
                     .env("KADAN_TSUCHI_URL", format!("{local_base}/tsuchi"))
                     .env("KADAN_HIKARI_URL", format!("{local_base}/hikari"))
+                    .env("KADAN_LOCAL_AUTH_TOKEN", &self.local_auth_token)
                     .env("KADAN_APP_VERSION", env!("CARGO_PKG_VERSION"))
                     .args([
                         "-m",
@@ -584,6 +593,7 @@ impl ServerSupervisor {
                     )
                     .env("KADAN_TSUCHI_URL", format!("{local_base}/tsuchi"))
                     .env("KADAN_HIKARI_URL", format!("{local_base}/hikari"))
+                    .env("KADAN_LOCAL_AUTH_TOKEN", &self.local_auth_token)
                     .env("KADAN_APP_VERSION", env!("CARGO_PKG_VERSION"))
                     .env("KADAN_RUNNER_ID", "runner-1")
                     .args(["-m", "kadan.runner"]);

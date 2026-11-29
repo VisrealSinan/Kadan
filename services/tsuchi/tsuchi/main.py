@@ -32,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.state.repository = repository
     app.add_middleware(RequestTracing)
 
     @app.exception_handler(StorageError)

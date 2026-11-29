@@ -1776,3 +1776,67 @@ class GroupChatOAuthTokenRefresh(Model):
     @classmethod
     def aware_refresh_expires(cls, value: datetime) -> datetime:
         return _require_aware(value, "expires_at")
+
+
+# ── Owner Authentication & Sessions ──────────────────────────────────────────
+
+
+class OwnerAuthRecord(Model):
+    """Owner login configuration metadata (password hashes are never returned)."""
+
+    configured: bool = False
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    password_updated_at: datetime | None = None
+
+
+class OwnerPasswordUpdate(Model):
+    password: str = Field(min_length=1, max_length=1024)
+    current_password: str | None = Field(default=None, max_length=1024)
+    require_current: bool = False
+    fail_if_configured: bool = False
+    revoke_other_sessions: bool = True
+    keep_session_id: UUID | None = None
+
+
+class OwnerPasswordVerify(Model):
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class OwnerPasswordVerifyResult(Model):
+    valid: bool
+    configured: bool
+
+
+class OwnerSession(Model):
+    """Persisted owner session metadata (token hashes are never returned)."""
+
+    id: UUID
+    label: str = Field(max_length=200)
+    client_ip: str | None = Field(default=None, max_length=128)
+    created_at: datetime
+    last_used_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None = None
+
+
+class OwnerSessionInput(Model):
+    token_hash: str = Field(min_length=32, max_length=128)
+    label: str = Field(default="Remote browser", max_length=200)
+    client_ip: str | None = Field(default=None, max_length=128)
+    expires_at: datetime
+
+    @field_validator("expires_at")
+    @classmethod
+    def aware_session_expires(cls, value: datetime) -> datetime:
+        return _require_aware(value, "expires_at")
+
+
+class OwnerSessionResolve(Model):
+    token_hash: str = Field(min_length=32, max_length=128)
+    touch: bool = True
+    extend_ttl_seconds: int | None = Field(default=None, ge=60, le=365 * 86400)
+
+
+class OwnerSessionsRevoked(Model):
+    revoked: int = Field(ge=0)

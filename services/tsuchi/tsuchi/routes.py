@@ -61,6 +61,14 @@ from .models import (
     MessageAppend,
     Model,
     OwnedPersonaUpdate,
+    OwnerAuthRecord,
+    OwnerPasswordUpdate,
+    OwnerPasswordVerify,
+    OwnerPasswordVerifyResult,
+    OwnerSession,
+    OwnerSessionInput,
+    OwnerSessionResolve,
+    OwnerSessionsRevoked,
     PetJob,
     PetManifest,
     PetReferenceMode,
@@ -1113,5 +1121,49 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     @router.delete("/work/harnesses/{harness}", status_code=204)
     def delete_work_harness(harness: WorkHarnessId):
         repository.delete_work_harness(harness)
+
+    # ── Owner Authentication & Sessions ──────────────────────────────────────
+
+    @router.get("/owner-auth/status", response_model=OwnerAuthRecord)
+    def get_owner_auth_status():
+        return repository.get_owner_auth_status()
+
+    @router.put("/owner-auth/password", response_model=OwnerAuthRecord)
+    def set_owner_password(value: OwnerPasswordUpdate):
+        return repository.set_owner_password(value)
+
+    @router.delete("/owner-auth/password", response_model=OwnerSessionsRevoked)
+    def delete_owner_password():
+        return repository.delete_owner_password()
+
+    @router.post(
+        "/owner-auth/verify-password", response_model=OwnerPasswordVerifyResult
+    )
+    def verify_owner_password(value: OwnerPasswordVerify):
+        return repository.verify_owner_password(value.password)
+
+    @router.post("/owner-auth/sessions", response_model=OwnerSession, status_code=201)
+    def create_owner_session(value: OwnerSessionInput):
+        return repository.create_owner_session(value)
+
+    @router.post("/owner-auth/sessions/resolve", response_model=OwnerSession | None)
+    def resolve_owner_session(value: OwnerSessionResolve):
+        return repository.resolve_owner_session(
+            value.token_hash,
+            touch=value.touch,
+            extend_ttl_seconds=value.extend_ttl_seconds,
+        )
+
+    @router.get("/owner-auth/sessions", response_model=list[OwnerSession])
+    def list_owner_sessions():
+        return repository.list_owner_sessions()
+
+    @router.delete("/owner-auth/sessions/{session_id}", status_code=204)
+    def revoke_owner_session(session_id: UUID):
+        repository.revoke_owner_session(session_id)
+
+    @router.delete("/owner-auth/sessions", response_model=OwnerSessionsRevoked)
+    def revoke_all_owner_sessions(except_session_id: UUID | None = None):
+        return repository.revoke_all_owner_sessions(except_session_id=except_session_id)
 
     return router

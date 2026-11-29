@@ -43,6 +43,8 @@ class FakeTsuchiOAuth:
         self.oauth_clients: dict[str, dict[str, Any]] = {}
         self.oauth_codes: dict[str, dict[str, Any]] = {}
         self.oauth_tokens: dict[str, dict[str, Any]] = {}
+        self.owner_password: str | None = None
+        self.owner_sessions: dict[str, dict[str, Any]] = {}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -222,6 +224,57 @@ class FakeTsuchiOAuth:
                 },
             )
 
+        if path == "/api/owner-auth/status" and method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "configured": self.owner_password is not None,
+                    "created_at": now if self.owner_password else None,
+                    "updated_at": now if self.owner_password else None,
+                    "password_updated_at": now if self.owner_password else None,
+                },
+            )
+        if path == "/api/owner-auth/password" and method == "PUT":
+            body = json.loads(request.content)
+            self.owner_password = body["password"]
+            return httpx.Response(
+                200,
+                json={
+                    "configured": True,
+                    "created_at": now,
+                    "updated_at": now,
+                    "password_updated_at": now,
+                },
+            )
+        if path == "/api/owner-auth/verify-password" and method == "POST":
+            body = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "configured": self.owner_password is not None,
+                    "valid": (
+                        self.owner_password is not None
+                        and body["password"] == self.owner_password
+                    ),
+                },
+            )
+        if path == "/api/owner-auth/sessions" and method == "POST":
+            body = json.loads(request.content)
+            rec = {
+                "id": str(uuid4()),
+                "label": body.get("label", "Remote browser"),
+                "client_ip": body.get("client_ip"),
+                "created_at": now,
+                "last_used_at": now,
+                "expires_at": body["expires_at"],
+                "revoked_at": None,
+            }
+            self.owner_sessions[body["token_hash"]] = rec
+            return httpx.Response(201, json=rec)
+        if path == "/api/owner-auth/sessions/resolve" and method == "POST":
+            body = json.loads(request.content)
+            return httpx.Response(200, json=self.owner_sessions.get(body["token_hash"]))
+
         return httpx.Response(404, json={"detail": f"Unhandled {method} {path}"})
 
 
@@ -316,21 +369,57 @@ def test_group_chat_oauth_discovery_dcr_consent_pkce_mcp_and_refresh():
         client_id = reg.json()["client_id"]
         assert client_id.startswith("kdn_gcl_")
 
-        # 4. Consent page renders cleanly in plain language.
+        # 4. Remote consent requires owner login first.
         verifier, challenge = _pkce_pair()
+        auth_params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "xyz-state",
+            "scope": "group_chat",
+            "resource": "https://kadan.example.com/kadan/mcp/group-chat",
+        }
+        blocked = client.get(
+            "/api/group-chat/oauth/authorize", headers=fwd, params=auth_params
+        )
+        assert blocked.status_code == 403
+        assert "Set up an owner password first" in blocked.text
+
+        # Owner creates password on host computer, then remote browser signs in.
+        assert (
+            client.post(
+                "/api/auth/setup", json={"password": "owner-secret-password"}
+            ).status_code
+            == 201
+        )
+        signin_gate = client.get(
+            "/api/group-chat/oauth/authorize", headers=fwd, params=auth_params
+        )
+        assert signin_gate.status_code == 401
+        assert "Sign in to connect an app" in signin_gate.text
+
+        login_res = client.post(
+            "/api/auth/login",
+            headers=fwd,
+            json={"password": "owner-secret-password"},
+        )
+        assert login_res.status_code == 200
+        session_cookie = login_res.cookies.get("kadan_session")
+        assert session_cookie
+
+        authed_fwd = {
+            **fwd,
+            "Cookie": f"kadan_session={session_cookie}",
+            "Origin": "https://kadan.example.com",
+        }
+
+        # Consent page renders cleanly in plain language once signed in.
         auth_page = client.get(
             "/api/group-chat/oauth/authorize",
-            headers=fwd,
-            params={
-                "response_type": "code",
-                "client_id": client_id,
-                "redirect_uri": redirect_uri,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "state": "xyz-state",
-                "scope": "group_chat",
-                "resource": "https://kadan.example.com/kadan/mcp/group-chat",
-            },
+            headers=authed_fwd,
+            params=auth_params,
         )
         assert auth_page.status_code == 200
         assert "Connect ChatGPT" in auth_page.text
@@ -339,7 +428,7 @@ def test_group_chat_oauth_discovery_dcr_consent_pkce_mcp_and_refresh():
         # 5. User approves and creates "Dot" right from the consent screen.
         approved = client.post(
             "/api/group-chat/oauth/authorize",
-            headers=fwd,
+            headers=authed_fwd,
             follow_redirects=False,
             data={
                 "client_id": client_id,
@@ -366,7 +455,7 @@ def test_group_chat_oauth_discovery_dcr_consent_pkce_mcp_and_refresh():
         # 6. Wrong PKCE verifier fails (and consumes the single-use code).
         bad_code = client.post(
             "/api/group-chat/oauth/authorize",
-            headers=fwd,
+            headers=authed_fwd,
             follow_redirects=False,
             data={
                 "client_id": client_id,
@@ -475,7 +564,7 @@ def test_group_chat_oauth_discovery_dcr_consent_pkce_mcp_and_refresh():
         cimd_client = "https://chatgpt.com/oauth/client-metadata.json"
         denied = client.post(
             "/api/group-chat/oauth/authorize",
-            headers=fwd,
+            headers=authed_fwd,
             follow_redirects=False,
             data={
                 "client_id": cimd_client,

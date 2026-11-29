@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 class UpstreamUpdateRequest(BaseModel):
     active_host: str
+    session_cookie: str | None = None
+    local_auth_token: str | None = None
 
 
 def _ensure_cli_paths_in_env() -> None:
@@ -115,6 +117,10 @@ def create_desktop_work_app(
         tsuchi_url, hikari_url = derive_upstream_urls(body.active_host)
         services: LocalServices = request.app.state.services
         old_runner: WorkRunner = request.app.state.work_runner
+        if "session_cookie" in body.model_fields_set:
+            services.settings.session_cookie = body.session_cookie
+        if "local_auth_token" in body.model_fields_set:
+            services.settings.local_auth_token = body.local_auth_token
         if (
             services.settings.tsuchi_url == tsuchi_url
             and services.settings.hikari_url == hikari_url

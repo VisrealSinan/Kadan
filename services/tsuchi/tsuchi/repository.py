@@ -62,6 +62,12 @@ from .models import (
     McpServerUpdate,
     Message,
     OwnedPersonaUpdate,
+    OwnerAuthRecord,
+    OwnerPasswordUpdate,
+    OwnerPasswordVerifyResult,
+    OwnerSession,
+    OwnerSessionInput,
+    OwnerSessionsRevoked,
     PetJob,
     PetManifest,
     PetRef,
@@ -106,6 +112,7 @@ from .models import (
     resource_input_adapter,
     utc_now,
 )
+from .owner_passwords import hash_password, verify_password
 from .transcript_migration import upgrade_transcripts
 
 
@@ -383,6 +390,25 @@ class Repository:
                     updated_at TEXT NOT NULL,
                     data TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS owner_auth (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    password_updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS owner_sessions (
+                    id TEXT PRIMARY KEY,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    label TEXT NOT NULL,
+                    client_ip TEXT,
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS owner_sessions_active
+                    ON owner_sessions(revoked_at, expires_at);
             """)
             # Serialize the additive migration for existing storage volumes.
             db.execute("BEGIN IMMEDIATE")
@@ -5170,3 +5196,243 @@ class Repository:
                 (now.isoformat(), updated.model_dump_json()),
             )
             return updated
+
+    # ── Owner Authentication & Sessions ──────────────────────────────────────
+
+    def _row_to_owner_session(self, row: tuple) -> OwnerSession:
+        return OwnerSession(
+            id=UUID(row[0]),
+            label=row[1],
+            client_ip=row[2],
+            created_at=datetime.fromisoformat(row[3]),
+            last_used_at=datetime.fromisoformat(row[4]),
+            expires_at=datetime.fromisoformat(row[5]),
+            revoked_at=datetime.fromisoformat(row[6]) if row[6] else None,
+        )
+
+    def get_owner_auth_status(self) -> OwnerAuthRecord:
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT created_at, updated_at, password_updated_at
+                FROM owner_auth WHERE id = 1"""
+            ).fetchone()
+            if not row:
+                return OwnerAuthRecord(configured=False)
+            return OwnerAuthRecord(
+                configured=True,
+                created_at=datetime.fromisoformat(row[0]),
+                updated_at=datetime.fromisoformat(row[1]),
+                password_updated_at=datetime.fromisoformat(row[2]),
+            )
+
+    def set_owner_password(self, value: OwnerPasswordUpdate) -> OwnerAuthRecord:
+        with self.connect(write=True) as db:
+            row = db.execute(
+                "SELECT password_hash, created_at FROM owner_auth WHERE id = 1"
+            ).fetchone()
+            if row and value.fail_if_configured:
+                raise StorageError(
+                    "An owner password is already set. Change it instead.",
+                    409,
+                    "owner_auth_already_configured",
+                )
+            if value.require_current:
+                if not row:
+                    raise StorageError(
+                        "Remote sign-in isn't set up yet.",
+                        403,
+                        "auth_not_configured",
+                    )
+                if not value.current_password or not verify_password(
+                    value.current_password, row[0]
+                ):
+                    raise StorageError(
+                        "Current password is incorrect.",
+                        401,
+                        "invalid_credentials",
+                    )
+            elif (
+                row
+                and value.current_password is not None
+                and not verify_password(value.current_password, row[0])
+            ):
+                raise StorageError(
+                    "Current password is incorrect.",
+                    401,
+                    "invalid_credentials",
+                )
+
+            pw_hash = hash_password(value.password)
+            now = utc_now()
+            created_at = datetime.fromisoformat(row[1]) if row else now
+            db.execute(
+                """INSERT INTO owner_auth
+                    (id, password_hash, created_at, updated_at, password_updated_at)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    password_hash = excluded.password_hash,
+                    updated_at = excluded.updated_at,
+                    password_updated_at = excluded.password_updated_at""",
+                (
+                    pw_hash,
+                    created_at.isoformat(),
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            if value.revoke_other_sessions:
+                if value.keep_session_id is not None:
+                    db.execute(
+                        """UPDATE owner_sessions SET revoked_at = ?
+                        WHERE revoked_at IS NULL AND id != ?""",
+                        (now.isoformat(), str(value.keep_session_id)),
+                    )
+                else:
+                    db.execute(
+                        """UPDATE owner_sessions SET revoked_at = ?
+                        WHERE revoked_at IS NULL""",
+                        (now.isoformat(),),
+                    )
+            return OwnerAuthRecord(
+                configured=True,
+                created_at=created_at,
+                updated_at=now,
+                password_updated_at=now,
+            )
+
+    def delete_owner_password(self) -> OwnerSessionsRevoked:
+        with self.connect(write=True) as db:
+            now = utc_now().isoformat()
+            db.execute("DELETE FROM owner_auth WHERE id = 1")
+            cursor = db.execute(
+                """UPDATE owner_sessions SET revoked_at = ?
+                WHERE revoked_at IS NULL""",
+                (now,),
+            )
+            return OwnerSessionsRevoked(revoked=max(0, cursor.rowcount))
+
+    def verify_owner_password(self, password: str) -> OwnerPasswordVerifyResult:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT password_hash FROM owner_auth WHERE id = 1"
+            ).fetchone()
+            if not row:
+                return OwnerPasswordVerifyResult(valid=False, configured=False)
+            return OwnerPasswordVerifyResult(
+                valid=verify_password(password, row[0]),
+                configured=True,
+            )
+
+    def create_owner_session(self, value: OwnerSessionInput) -> OwnerSession:
+        with self.connect(write=True) as db:
+            now = utc_now()
+            session_id = uuid4()
+            label = value.label.strip() or "Remote browser"
+            client_ip = (
+                value.client_ip.strip()[:128]
+                if value.client_ip and value.client_ip.strip()
+                else None
+            )
+            db.execute(
+                """INSERT INTO owner_sessions
+                    (id, token_hash, label, client_ip, created_at, last_used_at, expires_at, revoked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL)""",
+                (
+                    str(session_id),
+                    value.token_hash,
+                    label[:200],
+                    client_ip,
+                    now.isoformat(),
+                    now.isoformat(),
+                    value.expires_at.astimezone(UTC).isoformat(),
+                ),
+            )
+            return OwnerSession(
+                id=session_id,
+                label=label[:200],
+                client_ip=client_ip,
+                created_at=now,
+                last_used_at=now,
+                expires_at=value.expires_at.astimezone(UTC),
+                revoked_at=None,
+            )
+
+    def resolve_owner_session(
+        self,
+        token_hash: str,
+        *,
+        touch: bool = True,
+        extend_ttl_seconds: int | None = None,
+    ) -> OwnerSession | None:
+        if not token_hash:
+            return None
+        now = utc_now()
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT id, label, client_ip, created_at, last_used_at, expires_at, revoked_at
+                FROM owner_sessions WHERE token_hash = ?""",
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            session = self._row_to_owner_session(row)
+        if session.revoked_at is not None or session.expires_at <= now:
+            return None
+        if touch and (now - session.last_used_at) >= timedelta(minutes=15):
+            new_expires = (
+                now + timedelta(seconds=extend_ttl_seconds)
+                if extend_ttl_seconds is not None
+                else session.expires_at
+            )
+            with self.connect(write=True) as db:
+                db.execute(
+                    """UPDATE owner_sessions
+                    SET last_used_at = ?, expires_at = ?
+                    WHERE id = ? AND revoked_at IS NULL""",
+                    (now.isoformat(), new_expires.isoformat(), str(session.id)),
+                )
+            session = session.model_copy(
+                update={"last_used_at": now, "expires_at": new_expires}
+            )
+        return session
+
+    def list_owner_sessions(self) -> list[OwnerSession]:
+        now = utc_now()
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT id, label, client_ip, created_at, last_used_at, expires_at, revoked_at
+                FROM owner_sessions
+                WHERE revoked_at IS NULL
+                ORDER BY last_used_at DESC, created_at DESC"""
+            ).fetchall()
+            sessions = [self._row_to_owner_session(row) for row in rows]
+            return [s for s in sessions if s.expires_at > now]
+
+    def revoke_owner_session(self, session_id: UUID) -> bool:
+        with self.connect(write=True) as db:
+            now = utc_now().isoformat()
+            cursor = db.execute(
+                """UPDATE owner_sessions SET revoked_at = ?
+                WHERE id = ? AND revoked_at IS NULL""",
+                (now, str(session_id)),
+            )
+            return cursor.rowcount > 0
+
+    def revoke_all_owner_sessions(
+        self, *, except_session_id: UUID | None = None
+    ) -> OwnerSessionsRevoked:
+        with self.connect(write=True) as db:
+            now = utc_now().isoformat()
+            if except_session_id is not None:
+                cursor = db.execute(
+                    """UPDATE owner_sessions SET revoked_at = ?
+                    WHERE revoked_at IS NULL AND id != ?""",
+                    (now, str(except_session_id)),
+                )
+            else:
+                cursor = db.execute(
+                    """UPDATE owner_sessions SET revoked_at = ?
+                    WHERE revoked_at IS NULL""",
+                    (now,),
+                )
+            return OwnerSessionsRevoked(revoked=max(0, cursor.rowcount))

@@ -6,6 +6,7 @@ import httpx
 from kadan_tracing import configure, shutdown
 
 from ..api.config import Settings
+from ..api.owner_auth import LOCAL_AUTH_TOKEN_HEADER
 from .config import RunnerSettings
 from .service import serve
 
@@ -31,10 +32,16 @@ async def main() -> None:
         while not stop.is_set():
             try:
                 settings, runner_settings = Settings(), RunnerSettings()
+                default_headers = (
+                    {LOCAL_AUTH_TOKEN_HEADER: settings.local_auth_token}
+                    if settings.local_auth_token
+                    else None
+                )
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(120, connect=3),
                     follow_redirects=False,
                     trust_env=False,
+                    headers=default_headers,
                 ) as client:
                     await serve(client, settings, runner_settings, stop)
                 return

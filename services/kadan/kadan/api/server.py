@@ -8,8 +8,10 @@ from kadan_tracing import RequestTracing, configure, shutdown
 
 from .config import ServiceError, Settings
 from .group_chat_mcp import GroupChatRateLimiter
+from .owner_auth import LOCAL_AUTH_TOKEN_HEADER, OwnerLoginRateLimiter
 from .routes import (
     agents,
+    auth,
     group_chat,
     group_chat_mcp,
     group_chat_oauth,
@@ -42,13 +44,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         provider = configure("kadan-api")
+        default_headers = (
+            {LOCAL_AUTH_TOKEN_HEADER: config.local_auth_token}
+            if config.local_auth_token
+            else None
+        )
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(120, connect=3),
             follow_redirects=False,
             trust_env=False,
+            headers=default_headers,
         ) as client:
             app.state.services = LocalServices(client, config)
             app.state.group_chat_rate_limiter = GroupChatRateLimiter()
+            app.state.owner_login_rate_limiter = OwnerLoginRateLimiter()
             try:
                 yield
             finally:
@@ -65,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for router in (
         health.router,
+        auth.router,
         runners.router,
         status.router,
         updates.router,

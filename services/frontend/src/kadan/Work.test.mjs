@@ -294,6 +294,7 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./ProviderIcon": { default: "ProviderIcon" },
+    "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
     "./desktop": { pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": work,
   }).default;

@@ -1,0 +1,346 @@
+"""Unit tests for Combined API OwnerAuthMiddleware."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from uuid import uuid4
+
+import pytest
+from combined.mounting import create_app
+from combined.owner_auth import (
+    LOCAL_AUTH_TOKEN_ENV,
+    LOCAL_AUTH_TOKEN_HEADER,
+    OWNER_SESSION_COOKIE,
+    is_trusted_local_scope,
+)
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+
+@dataclass
+class _StatusRecord:
+    configured: bool
+    password_updated_at: str | None = None
+
+
+@dataclass
+class _SessionRecord:
+    id: str
+    label: str = "Remote browser"
+
+
+class _FakeRepo:
+    def __init__(self, *, configured: bool = False):
+        self.configured = configured
+        self.password_updated_at = "2026-11-28T00:00:00+00:00" if configured else None
+        self.sessions: dict[str, _SessionRecord] = {}
+
+    def add_session(self, raw_token: str, label: str = "Chrome on Linux") -> str:
+        sid = str(uuid4())
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        self.sessions[token_hash] = _SessionRecord(id=sid, label=label)
+        return sid
+
+    def get_owner_auth_status(self) -> _StatusRecord:
+        return _StatusRecord(
+            configured=self.configured,
+            password_updated_at=self.password_updated_at,
+        )
+
+    def resolve_owner_session(
+        self,
+        token_hash: str,
+        *,
+        touch: bool = True,
+        extend_ttl_seconds: int | None = None,
+    ) -> _SessionRecord | None:
+        _ = (touch, extend_ttl_seconds)
+        return self.sessions.get(token_hash)
+
+
+def _build_combined(repo: _FakeRepo):
+    tsuchi = FastAPI()
+    tsuchi.state.repository = repo
+
+    @tsuchi.get("/api/health")
+    def tsuchi_health():
+        return {"status": "ok"}
+
+    @tsuchi.get("/api/agents")
+    def tsuchi_agents():
+        return [{"key": "kadan"}]
+
+    hikari = FastAPI()
+
+    @hikari.get("/health")
+    def hikari_health():
+        return {"status": "ok"}
+
+    @hikari.get("/v1/models")
+    def hikari_models():
+        return {"data": []}
+
+    @hikari.websocket("/v1/workers")
+    async def hikari_workers(ws: WebSocket):
+        await ws.accept()
+        await ws.send_json({"worker": "connected"})
+        await ws.close()
+
+    kadan = FastAPI()
+
+    @kadan.get("/api/health")
+    def kadan_health():
+        return {"status": "ok"}
+
+    @kadan.get("/api/auth/status")
+    def auth_status(request: Request):
+        return request.scope.get("state", {}).get("owner_auth", {})
+
+    @kadan.post("/api/auth/login")
+    def auth_login():
+        return {"ok": True}
+
+    @kadan.get("/api/agents")
+    def kadan_agents(request: Request):
+        return {"agents": [], "auth": request.scope.get("state", {}).get("owner_auth")}
+
+    @kadan.post("/api/agents")
+    def kadan_create_agent():
+        return {"created": True}
+
+    @kadan.post("/mcp/group-chat")
+    def mcp_group_chat():
+        return {"jsonrpc": "2.0", "result": {}}
+
+    @kadan.get("/.well-known/oauth-protected-resource/{resource_path:path}")
+    def prm(resource_path: str):
+        return {"resource_path": resource_path}
+
+    @kadan.post("/api/group-chat/oauth/register")
+    def oauth_register():
+        return {"client_id": "kdn_gcl_1"}
+
+    @kadan.post("/api/group-chat/oauth/token")
+    def oauth_token():
+        return {"access_token": "kdn_gco_1"}
+
+    @kadan.get("/api/group-chat/oauth/authorize")
+    def oauth_authorize(request: Request):
+        return {
+            "delegated": True,
+            "auth": request.scope.get("state", {}).get("owner_auth"),
+        }
+
+    @kadan.websocket("/api/agents/kadan/calls")
+    async def agent_call_ws(ws: WebSocket):
+        await ws.accept()
+        await ws.send_json({"call": "ok"})
+        await ws.close()
+
+    return create_app({"tsuchi": tsuchi, "hikari": hikari, "kadan": kadan})
+
+
+def test_local_vs_remote_classification():
+    assert is_trusted_local_scope(
+        {"client": ("127.0.0.1", 12345), "headers": [(b"host", b"127.0.0.1:8000")]}
+    ) == (True, "loopback")
+    assert is_trusted_local_scope(
+        {"client": ("::1", 12345), "headers": [(b"host", b"localhost:8000")]}
+    ) == (True, "loopback")
+    # Forwarding headers force remote classification even from 127.0.0.1 (Tailscale Funnel / reverse proxy).
+    assert is_trusted_local_scope(
+        {
+            "client": ("127.0.0.1", 12345),
+            "headers": [
+                (b"host", b"127.0.0.1:8000"),
+                (b"x-forwarded-for", b"203.0.113.5"),
+            ],
+        }
+    ) == (False, None)
+    # Non-loopback Host header forces remote classification.
+    assert is_trusted_local_scope(
+        {"client": ("127.0.0.1", 12345), "headers": [(b"host", b"kadan.tail.ts.net")]}
+    ) == (False, None)
+    # LAN IP is remote.
+    assert is_trusted_local_scope(
+        {
+            "client": ("192.168.1.44", 12345),
+            "headers": [(b"host", b"192.168.1.10:8000")],
+        }
+    ) == (False, None)
+    # Valid local auth token is trusted local even with extra headers.
+    assert is_trusted_local_scope(
+        {
+            "client": ("127.0.0.1", 12345),
+            "headers": [
+                (b"host", b"kadan.local:8000"),
+                (LOCAL_AUTH_TOKEN_HEADER.encode(), b"secret-token"),
+            ],
+        },
+        local_auth_token="secret-token",
+    ) == (True, "local_token")
+
+
+def test_remote_unconfigured_blocks_all_services_but_allows_exempt_paths():
+    repo = _FakeRepo(configured=False)
+    app = _build_combined(repo)
+    remote = {"Host": "kadan.tail.ts.net", "X-Forwarded-Proto": "https"}
+
+    with TestClient(app) as client:
+        # Local loopback works seamlessly without credentials.
+        assert client.get("/kadan/api/agents").status_code == 200
+        assert client.get("/tsuchi/api/agents").status_code == 200
+        assert client.get("/hikari/v1/models").status_code == 200
+
+        # Remote unconfigured gets 401 auth_not_configured across all 3 services.
+        for path in ("/kadan/api/agents", "/tsuchi/api/agents", "/hikari/v1/models"):
+            res = client.get(path, headers=remote)
+            assert res.status_code == 401
+            assert res.json()["code"] == "auth_not_configured"
+
+        # Exempt health, auth, MCP, and OAuth discovery/register/token endpoints stay accessible.
+        assert client.get("/kadan/api/health", headers=remote).status_code == 200
+        assert client.get("/tsuchi/api/health", headers=remote).status_code == 200
+        assert client.get("/hikari/health", headers=remote).status_code == 200
+        assert client.post("/kadan/api/auth/login", headers=remote).status_code == 200
+        assert client.post("/kadan/mcp/group-chat", headers=remote).status_code == 200
+        assert (
+            client.get(
+                "/.well-known/oauth-protected-resource/kadan/mcp/group-chat",
+                headers=remote,
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/kadan/api/group-chat/oauth/register", headers=remote
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post("/kadan/api/group-chat/oauth/token", headers=remote).status_code
+            == 200
+        )
+
+        # Auth status reports unconfigured + unauthenticated.
+        st = client.get("/kadan/api/auth/status", headers=remote)
+        assert st.status_code == 200
+        assert st.json()["authenticated"] is False
+        assert st.json()["configured"] is False
+
+        # OAuth authorize delegates to Kadan route with unauthenticated owner_auth context.
+        authz = client.get("/kadan/api/group-chat/oauth/authorize", headers=remote)
+        assert authz.status_code == 200
+        assert authz.json()["auth"]["authenticated"] is False
+
+
+def test_remote_cookie_bearer_csrf_and_local_token(monkeypatch):
+    monkeypatch.setenv(LOCAL_AUTH_TOKEN_ENV, "desktop-secret-123")
+    repo = _FakeRepo(configured=True)
+    raw_token = "kdn_own_valid_remote_session_token"
+    sid = repo.add_session(raw_token)
+    app = _build_combined(repo)
+    remote = {"Host": "kadan.tail.ts.net", "X-Forwarded-Proto": "https"}
+
+    with TestClient(app) as client:
+        # Missing token -> 401 auth_required.
+        unauth = client.get("/kadan/api/agents", headers=remote)
+        assert unauth.status_code == 401
+        assert unauth.json()["code"] == "auth_required"
+
+        # Valid cookie authenticates across all services.
+        cookie_headers = {**remote, "Cookie": f"{OWNER_SESSION_COOKIE}={raw_token}"}
+        res = client.get("/kadan/api/agents", headers=cookie_headers)
+        assert res.status_code == 200
+        assert res.json()["auth"]["authenticated"] is True
+        assert res.json()["auth"]["session_id"] == sid
+        assert (
+            client.get("/tsuchi/api/agents", headers=cookie_headers).status_code == 200
+        )
+        assert (
+            client.get("/hikari/v1/models", headers=cookie_headers).status_code == 200
+        )
+
+        # Valid Bearer kdn_own_ token authenticates too.
+        bearer_headers = {**remote, "Authorization": f"Bearer {raw_token}"}
+        assert (
+            client.post("/kadan/api/agents", headers=bearer_headers).status_code == 200
+        )
+
+        # Cookie POST with mismatched Origin is blocked by CSRF protection.
+        bad_origin = client.post(
+            "/kadan/api/agents",
+            headers={**cookie_headers, "Origin": "https://evil.example"},
+        )
+        assert bad_origin.status_code == 403
+        assert bad_origin.json()["code"] == "csrf_origin_mismatch"
+
+        # Cookie POST with Sec-Fetch-Site: cross-site is blocked.
+        cross_site = client.post(
+            "/kadan/api/agents",
+            headers={**cookie_headers, "Sec-Fetch-Site": "cross-site"},
+        )
+        assert cross_site.status_code == 403
+        assert cross_site.json()["code"] == "csrf_cross_site"
+
+        # Cookie POST with matching Origin succeeds.
+        good_origin = client.post(
+            "/kadan/api/agents",
+            headers={**cookie_headers, "Origin": "https://kadan.tail.ts.net"},
+        )
+        assert good_origin.status_code == 200
+
+        # Local auth token bypasses remote check (for desktop host supervisor).
+        local_tok = client.get(
+            "/kadan/api/agents",
+            headers={**remote, LOCAL_AUTH_TOKEN_HEADER: "desktop-secret-123"},
+        )
+        assert local_tok.status_code == 200
+        assert local_tok.json()["auth"]["is_local"] is True
+
+
+def test_websocket_auth_and_hikari_workers_exemption():
+    repo = _FakeRepo(configured=True)
+    raw_token = "kdn_own_ws_token"
+    repo.add_session(raw_token)
+    app = _build_combined(repo)
+    remote = {"Host": "kadan.tail.ts.net", "X-Forwarded-Proto": "https"}
+
+    with TestClient(app) as client:
+        # Unauthenticated remote WebSocket to Kadan call endpoint is rejected.
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect("/kadan/api/agents/kadan/calls", headers=remote),
+        ):
+            pass
+
+        # Authenticated remote WebSocket with matching origin succeeds.
+        with client.websocket_connect(
+            "/kadan/api/agents/kadan/calls",
+            headers={
+                **remote,
+                "Cookie": f"{OWNER_SESSION_COOKIE}={raw_token}",
+                "Origin": "https://kadan.tail.ts.net",
+            },
+        ) as ws:
+            assert ws.receive_json() == {"call": "ok"}
+
+        # Cross-origin cookie WebSocket is rejected.
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect(
+                "/kadan/api/agents/kadan/calls",
+                headers={
+                    **remote,
+                    "Cookie": f"{OWNER_SESSION_COOKIE}={raw_token}",
+                    "Origin": "https://evil.example",
+                },
+            ),
+        ):
+            pass
+
+        # /hikari/v1/workers stays reachable for worker token auth.
+        with client.websocket_connect("/hikari/v1/workers", headers=remote) as ws:
+            assert ws.receive_json() == {"worker": "connected"}

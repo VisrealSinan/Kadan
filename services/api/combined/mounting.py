@@ -1,14 +1,15 @@
 """Mount separate FastAPI services under prefixes and run their lifespans."""
 
+import os
 from collections.abc import Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from kadan_tracing import configure, shutdown
 
+from .owner_auth import OwnerAuthMiddleware
 
 _API_PREFIXES = (
     "/.well-known",
@@ -122,6 +123,11 @@ def create_app(apps: Mapping[str, FastAPI]) -> FastAPI:
         app.mount(f"/{name}", service, name=name)
     if "kadan" in apps:
         app.add_middleware(_KadanWellKnownMiddleware, kadan_app=apps["kadan"])
+    app.add_middleware(
+        OwnerAuthMiddleware,
+        tsuchi_app=apps.get("tsuchi"),
+        service_names=tuple(apps.keys()),
+    )
     frontend_dir = os.environ.get("KADAN_FRONTEND_DIR", "").strip()
     if frontend_dir:
         root = Path(frontend_dir).resolve()

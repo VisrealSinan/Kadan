@@ -1,11 +1,21 @@
-# Security and operator responsibility
+# Security and remote access
 
-Kadan is intentionally bare bones. The only built-in security is basic API-key authentication where needed. Every such key defaults to the public value `insecure-api-key`, so the default configuration provides no meaningful protection. Users are responsible for adding and maintaining any protection they require.
+Kadan protects remote access with a single owner password while keeping local use on the computer running Kadan automatic.
 
-Users are responsible for securing the machines and environments where they run Kadan. This responsibility also applies to deployments at scale; the project does not provide security for those deployments on the user's behalf.
+## Owner sign-in for remote access
 
-While the project is still being fleshed out, development speed takes priority. Security work adds development overhead and is the lowest priority during this phase. Users who need security are expected to configure it themselves as part of operating the system.
+Kadan, Tsuchi, and the Combined API work together to manage owner sign-in and remote sessions:
 
-Hikari workers use a configurable API key, defaulting to `insecure-api-key`. Startup does not require generating credentials. See the [installation configuration](../../README.md) for operator settings.
+- **Local use stays seamless:** Opening Kadan on the computer that hosts it does not ask for a password.
+- **Remote access is blocked until set up:** Before an owner password is created, requests from another device, browser, or network address are rejected and instructed to set up an owner password on the host computer first.
+- **Set up and manage in Settings:** On the host computer, the owner creates, changes, or removes the owner password under **Settings → Remote access** (available in both Kadan and Kadan Server). Passwords must be at least 8 characters long and cannot be only spaces.
+- **Changing or removing the password:** Changing the password from a remote device requires entering the current password. On the host computer, the owner can reset or remove the password directly. Changing the password signs out other remote devices by default; removing the password signs out every remote device and blocks remote access until a new password is created.
+- **Signed-in devices and session revocation:** Signed-in remote devices stay signed in across reloads and appear under **Settings → Remote access → Signed-in devices**, where the owner can sign out a single device or sign out all remote devices at once. Signing out or revoking a session takes effect immediately.
+- **Sign-in protection:** Repeated incorrect password attempts are temporarily slowed down and report a clear message asking the user to wait before trying again.
+- **Connecting external apps:** Approving an external app connection on the Group Chat approval screen also requires being signed in as the owner when accessed remotely. Once signed in, external apps continue to connect with their own granted credentials.
 
-The baseline has no host or origin allowlists, network isolation, or container hardening requirements. Published ports listen on all host interfaces. The application interfaces have no login or access-control system. Operators decide how to restrict access to their deployment.
+## Worker keys and operator responsibility
+
+- Hikari workers use a configurable worker key, defaulting to `insecure-api-key` for local use. Operators exposing worker endpoints across untrusted networks should replace the default key.
+- Owner sign-in protects Kadan's user interface and service APIs from unauthorized remote access, but users remain responsible for securing the host computer, operating system accounts, and network transport (such as using HTTPS or a private tunnel when accessing Kadan over the internet).
+- Kadan is designed for personal single-owner use rather than multi-user accounts or enterprise isolation.

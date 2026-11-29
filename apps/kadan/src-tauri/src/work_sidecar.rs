@@ -105,6 +105,8 @@ fn build_pythonpath(services_root: &Path) -> String {
 struct RunningSidecar {
     base_url: String,
     active_host: String,
+    local_auth_token: Option<String>,
+    session_cookie: Option<String>,
     child: Option<Child>,
 }
 
@@ -137,10 +139,15 @@ impl WorkSidecar {
         &self,
         client: &reqwest::Client,
         active_host: &str,
+        local_auth_token: Option<&str>,
+        session_cookie: Option<&str>,
     ) -> Result<String, String> {
         if let Some(url) = &self.fixed_url {
             return Ok(url.clone());
         }
+
+        let next_local_token = local_auth_token.map(str::to_string);
+        let next_session_cookie = session_cookie.map(str::to_string);
 
         let mut guard = self.state.lock().await;
         if let Some(running) = guard.as_mut() {
@@ -150,15 +157,24 @@ impl WorkSidecar {
             };
             if still_alive {
                 let url = running.base_url.clone();
-                if running.active_host != active_host {
+                if running.active_host != active_host
+                    || running.local_auth_token != next_local_token
+                    || running.session_cookie != next_session_cookie
+                {
                     let target = format!("{url}/api/work/upstream");
                     let _ = client
                         .put(&target)
-                        .json(&serde_json::json!({ "active_host": active_host }))
+                        .json(&serde_json::json!({
+                            "active_host": active_host,
+                            "local_auth_token": next_local_token,
+                            "session_cookie": next_session_cookie,
+                        }))
                         .timeout(Duration::from_secs(3))
                         .send()
                         .await;
                     running.active_host = active_host.to_string();
+                    running.local_auth_token = next_local_token;
+                    running.session_cookie = next_session_cookie;
                 }
                 return Ok(url);
             }
@@ -199,6 +215,12 @@ impl WorkSidecar {
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
+        if let Some(ref token) = next_local_token {
+            cmd.env("KADAN_LOCAL_AUTH_TOKEN", token);
+        }
+        if let Some(ref cookie) = next_session_cookie {
+            cmd.env("KADAN_SESSION_COOKIE", cookie);
+        }
 
         let mut child = cmd
             .spawn()
@@ -234,25 +256,41 @@ impl WorkSidecar {
         *guard = Some(RunningSidecar {
             base_url: base_url.clone(),
             active_host: active_host.to_string(),
+            local_auth_token: next_local_token,
+            session_cookie: next_session_cookie,
             child: Some(child),
         });
         Ok(base_url)
     }
 
-    pub async fn update_upstream(&self, client: &reqwest::Client, active_host: &str) {
+    pub async fn update_upstream(
+        &self,
+        client: &reqwest::Client,
+        active_host: &str,
+        local_auth_token: Option<&str>,
+        session_cookie: Option<&str>,
+    ) {
         if self.fixed_url.is_some() {
             return;
         }
+        let next_local_token = local_auth_token.map(str::to_string);
+        let next_session_cookie = session_cookie.map(str::to_string);
         let mut guard = self.state.lock().await;
         if let Some(running) = guard.as_mut() {
             let target = format!("{}/api/work/upstream", running.base_url);
             let _ = client
                 .put(&target)
-                .json(&serde_json::json!({ "active_host": active_host }))
+                .json(&serde_json::json!({
+                    "active_host": active_host,
+                    "local_auth_token": next_local_token,
+                    "session_cookie": next_session_cookie,
+                }))
                 .timeout(Duration::from_secs(3))
                 .send()
                 .await;
             running.active_host = active_host.to_string();
+            running.local_auth_token = next_local_token;
+            running.session_cookie = next_session_cookie;
         }
     }
 

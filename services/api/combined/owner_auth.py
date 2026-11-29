@@ -1,0 +1,491 @@
+"""Combined API owner authentication middleware for remote Kadan access.
+
+This module stays self-contained (no hard imports from kadan/tsuchi) so
+services/api unit tests and deployments work independently of mounted sub-apps.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import ipaddress
+import os
+from collections.abc import Mapping
+from http.cookies import CookieError, SimpleCookie
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+OWNER_SESSION_COOKIE = "kadan_session"
+OWNER_TOKEN_PREFIX = "kdn_own_"
+LOCAL_AUTH_TOKEN_HEADER = "x-kadan-local-token"
+LOCAL_AUTH_TOKEN_ENV = "KADAN_LOCAL_AUTH_TOKEN"
+SESSION_TTL_SECONDS = 30 * 86400
+
+LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+FORWARDING_HEADERS = frozenset(
+    {
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "forwarded",
+        "x-real-ip",
+        "cf-connecting-ip",
+        "tailscale-user-login",
+        "tailscale-user-name",
+        "tailscale-cap",
+    }
+)
+STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+# Exact paths that stay reachable remotely without an owner session.
+_EXEMPT_EXACT_PATHS = frozenset(
+    {
+        "/kadan/api/health",
+        "/tsuchi/api/health",
+        "/hikari/health",
+        "/kadan/api/auth/status",
+        "/kadan/api/auth/login",
+        "/kadan/api/auth/login-form",
+        "/kadan/api/auth/logout",
+        "/kadan/api/group-chat/oauth/register",
+        "/kadan/api/group-chat/oauth/token",
+        "/kadan/api/group-chat/oauth/.well-known/oauth-authorization-server",
+        "/kadan/api/group-chat/oauth/.well-known/openid-configuration",
+    }
+)
+
+# Path prefixes that authenticate external callers via their own OAuth/Bearer flows.
+_EXEMPT_PREFIXES = (
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/openid-configuration",
+    "/kadan/.well-known/oauth-protected-resource",
+    "/kadan/.well-known/oauth-authorization-server",
+    "/kadan/.well-known/openid-configuration",
+    "/kadan/mcp/group-chat",
+)
+
+# Group Chat OAuth authorize route enforces owner auth itself so browsers receive
+# a friendly HTML sign-in page instead of a raw JSON 401.
+_DELEGATED_OWNER_AUTH_PATH = "/kadan/api/group-chat/oauth/authorize"
+
+
+def _normalize_scope_headers(scope: Mapping[str, Any]) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for raw_name, raw_value in scope.get("headers") or ():
+        name = raw_name.decode("latin1").lower()
+        value = raw_value.decode("latin1")
+        if name in headers:
+            if name == "cookie":
+                headers[name] = f"{headers[name]}; {value}"
+            else:
+                headers[name] = f"{headers[name]}, {value}"
+        else:
+            headers[name] = value
+    return headers
+
+
+def _extract_host_hostname(host_header: str | None) -> str:
+    if not host_header:
+        return ""
+    value = host_header.split(",", 1)[0].strip().lower()
+    if not value:
+        return ""
+    if value.startswith("["):
+        end = value.find("]")
+        if end != -1:
+            return value[1:end]
+        return value
+    if value.count(":") == 1:
+        return value.rsplit(":", 1)[0]
+    return value
+
+
+def _is_loopback_ip(host: str | None) -> bool:
+    if not host:
+        return False
+    cleaned = host.strip()
+    if "%" in cleaned:
+        cleaned = cleaned.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
+
+
+def is_trusted_local_scope(
+    scope: Mapping[str, Any],
+    *,
+    local_auth_token: str | None = None,
+) -> tuple[bool, str | None]:
+    """Return (is_local, method) for an ASGI HTTP or WebSocket scope.
+
+    Requests arriving through reverse proxies or Tailscale Funnel (any forwarding
+    header or non-loopback Host header) are always treated as remote even when
+    the proxy connects over 127.0.0.1.
+    """
+    headers = _normalize_scope_headers(scope)
+    expected_token = (
+        local_auth_token
+        if local_auth_token is not None
+        else os.environ.get(LOCAL_AUTH_TOKEN_ENV, "").strip()
+    )
+    supplied_token = headers.get(LOCAL_AUTH_TOKEN_HEADER, "").strip()
+    if (
+        expected_token
+        and supplied_token
+        and hmac.compare_digest(supplied_token, expected_token)
+    ):
+        return True, "local_token"
+
+    if any(name in headers for name in FORWARDING_HEADERS):
+        return False, None
+
+    client = scope.get("client")
+    client_host = (
+        client[0] if isinstance(client, (tuple, list)) and len(client) >= 1 else None
+    )
+    hostname = _extract_host_hostname(headers.get("host"))
+
+    if client_host == "testclient":
+        if not hostname or hostname in LOOPBACK_HOSTNAMES or hostname == "testserver":
+            return True, "loopback"
+        return False, None
+
+    if not _is_loopback_ip(client_host):
+        return False, None
+
+    if hostname and hostname not in LOOPBACK_HOSTNAMES:
+        return False, None
+
+    return True, "loopback"
+
+
+def _extract_owner_token(headers: Mapping[str, str]) -> tuple[str | None, str | None]:
+    auth_header = headers.get("authorization", "")
+    if auth_header:
+        scheme, _, value = auth_header.partition(" ")
+        token = value.strip()
+        if scheme.lower() == "bearer" and token.startswith(OWNER_TOKEN_PREFIX):
+            return token, "bearer"
+
+    cookie_header = headers.get("cookie", "")
+    if cookie_header:
+        jar: SimpleCookie = SimpleCookie()
+        try:
+            jar.load(cookie_header)
+        except (CookieError, ValueError):
+            jar = SimpleCookie()
+        morsel = jar.get(OWNER_SESSION_COOKIE)
+        if morsel is not None:
+            token = morsel.value.strip()
+            if token.startswith(OWNER_TOKEN_PREFIX):
+                return token, "cookie"
+    return None, None
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _origin_of(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def _expected_origin_from_scope(
+    scope: Mapping[str, Any], headers: Mapping[str, str]
+) -> str:
+    fwd_proto = (
+        (headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+    )
+    if fwd_proto in {"http", "https"}:
+        proto = fwd_proto
+    else:
+        raw_scheme = str(scope.get("scheme") or "http").lower()
+        if raw_scheme == "wss":
+            proto = "https"
+        elif raw_scheme == "ws":
+            proto = "http"
+        else:
+            proto = raw_scheme
+    host = (headers.get("x-forwarded-host") or "").split(",", 1)[0].strip()
+    if not host:
+        host = (headers.get("host") or "").split(",", 1)[0].strip()
+    if not host:
+        return ""
+    return f"{proto}://{host.lower()}"
+
+
+def _check_csrf(
+    scope: Mapping[str, Any],
+    headers: Mapping[str, str],
+    *,
+    is_websocket: bool = False,
+) -> tuple[bool, str | None]:
+    if not is_websocket:
+        method = str(scope.get("method") or "GET").upper()
+        if method not in STATE_CHANGING_METHODS:
+            return True, None
+
+    sec_fetch_site = (headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        return False, "csrf_cross_site"
+
+    expected = _expected_origin_from_scope(scope, headers)
+    if not expected:
+        return True, None
+
+    origin = (headers.get("origin") or "").strip()
+    if origin:
+        if _origin_of(origin) != expected:
+            return False, "csrf_origin_mismatch"
+        return True, None
+
+    if not is_websocket:
+        referer = (headers.get("referer") or "").strip()
+        if referer and _origin_of(referer) != expected:
+            return False, "csrf_origin_mismatch"
+
+    return True, None
+
+
+def _matches_prefix(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(f"{prefix}/")
+
+
+def _normalize_path(path: str) -> str:
+    if not path:
+        return "/"
+    trimmed = path.rstrip("/")
+    return trimmed or "/"
+
+
+def _is_exempt_path(path: str, *, scope_type: str) -> bool:
+    normalized = _normalize_path(path)
+    if normalized in _EXEMPT_EXACT_PATHS:
+        return True
+    if any(_matches_prefix(normalized, prefix) for prefix in _EXEMPT_PREFIXES):
+        return True
+    # Hikari workers authenticate with HIKARI_WORKER_TOKEN inside /v1/workers.
+    return scope_type == "websocket" and normalized == "/hikari/v1/workers"
+
+
+def _is_protected_service_path(path: str, service_prefixes: tuple[str, ...]) -> bool:
+    normalized = _normalize_path(path)
+    return any(_matches_prefix(normalized, prefix) for prefix in service_prefixes)
+
+
+def _iso_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())
+    return str(value)
+
+
+class OwnerAuthMiddleware:
+    """Protect remote Combined API requests with owner session authentication."""
+
+    def __init__(
+        self,
+        app,
+        *,
+        tsuchi_app: FastAPI | None = None,
+        service_names: tuple[str, ...] = ("tsuchi", "hikari", "kadan"),
+    ):
+        self.app = app
+        self.tsuchi_app = tsuchi_app
+        self.service_prefixes = tuple(f"/{name.strip('/')}" for name in service_names)
+
+    def _repository(self) -> Any | None:
+        if self.tsuchi_app is None:
+            return None
+        return getattr(self.tsuchi_app.state, "repository", None)
+
+    async def _read_status(self) -> tuple[bool, str | None]:
+        repo = self._repository()
+        if repo is None or not hasattr(repo, "get_owner_auth_status"):
+            return False, None
+        record = await asyncio.to_thread(repo.get_owner_auth_status)
+        return (
+            bool(getattr(record, "configured", False)),
+            _iso_or_none(getattr(record, "password_updated_at", None)),
+        )
+
+    async def _resolve_session(self, token_hash: str) -> dict[str, Any] | None:
+        repo = self._repository()
+        if repo is None or not hasattr(repo, "resolve_owner_session"):
+            return None
+        session = await asyncio.to_thread(
+            repo.resolve_owner_session,
+            token_hash,
+            touch=True,
+            extend_ttl_seconds=SESSION_TTL_SECONDS,
+        )
+        if session is None:
+            return None
+        return {
+            "id": str(getattr(session, "id", "")),
+            "label": str(getattr(session, "label", "")),
+        }
+
+    def _set_scope_auth(self, scope: dict[str, Any], payload: dict[str, Any]) -> None:
+        state = scope.setdefault("state", {})
+        if isinstance(state, dict):
+            state["owner_auth"] = payload
+
+    async def _reject_http(
+        self,
+        scope,
+        receive,
+        send,
+        *,
+        status_code: int,
+        detail: str,
+        code: str,
+    ) -> None:
+        response = JSONResponse(
+            {"detail": detail, "code": code},
+            status_code=status_code,
+            headers={"Cache-Control": "no-store"},
+        )
+        await response(scope, receive, send)
+
+    async def _reject_websocket(self, send, *, code: int, reason: str) -> None:
+        await send({"type": "websocket.close", "code": code, "reason": reason})
+
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get("type")
+        if scope_type not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "/")
+        normalized_path = _normalize_path(path)
+        if not _is_protected_service_path(normalized_path, self.service_prefixes):
+            await self.app(scope, receive, send)
+            return
+
+        headers = _normalize_scope_headers(scope)
+        is_local, local_method = is_trusted_local_scope(scope)
+        exempt = _is_exempt_path(normalized_path, scope_type=scope_type)
+        delegated_authorize = (
+            scope_type == "http"
+            and normalized_path == _DELEGATED_OWNER_AUTH_PATH
+            and str(scope.get("method") or "").upper() in {"GET", "POST"}
+        )
+
+        # Fast-path exempt routes without touching SQLite when not needed.
+        if exempt and normalized_path != "/kadan/api/auth/status":
+            await self.app(scope, receive, send)
+            return
+
+        if is_local:
+            configured, updated_at = await self._read_status()
+            self._set_scope_auth(
+                scope,
+                {
+                    "authenticated": True,
+                    "is_local": True,
+                    "configured": configured,
+                    "session_id": None,
+                    "auth_method": local_method,
+                    "password_updated_at": updated_at,
+                },
+            )
+            await self.app(scope, receive, send)
+            return
+
+        # Remote request: resolve status + session.
+        configured, updated_at = await self._read_status()
+        raw_token, token_method = _extract_owner_token(headers)
+        session = None
+        if configured and raw_token:
+            session = await self._resolve_session(_hash_token(raw_token))
+
+        if session is not None:
+            auth_payload = {
+                "authenticated": True,
+                "is_local": False,
+                "configured": True,
+                "session_id": session["id"],
+                "auth_method": token_method,
+                "password_updated_at": updated_at,
+            }
+            self._set_scope_auth(scope, auth_payload)
+
+            if not exempt and not delegated_authorize and token_method == "cookie":
+                ok, err_code = _check_csrf(
+                    scope, headers, is_websocket=(scope_type == "websocket")
+                )
+                if not ok:
+                    if scope_type == "websocket":
+                        await self._reject_websocket(
+                            send, code=4403, reason="Cross-site request blocked."
+                        )
+                    else:
+                        await self._reject_http(
+                            scope,
+                            receive,
+                            send,
+                            status_code=403,
+                            detail="This request was blocked for security reasons. Reload Kadan and try again.",
+                            code=err_code or "csrf_origin_mismatch",
+                        )
+                    return
+
+            await self.app(scope, receive, send)
+            return
+
+        # Unauthenticated remote request.
+        self._set_scope_auth(
+            scope,
+            {
+                "authenticated": False,
+                "is_local": False,
+                "configured": configured,
+                "session_id": None,
+                "auth_method": None,
+                "password_updated_at": None,
+            },
+        )
+        if exempt or delegated_authorize:
+            await self.app(scope, receive, send)
+            return
+
+        if scope_type == "websocket":
+            await self._reject_websocket(send, code=4401, reason="Sign in required.")
+            return
+
+        if not configured:
+            await self._reject_http(
+                scope,
+                receive,
+                send,
+                status_code=401,
+                detail=(
+                    "Remote sign-in isn't set up yet. Open Kadan on the computer "
+                    "running it and create an owner password in Settings."
+                ),
+                code="auth_not_configured",
+            )
+            return
+
+        await self._reject_http(
+            scope,
+            receive,
+            send,
+            status_code=401,
+            detail="Sign in with your Kadan owner password to continue.",
+            code="auth_required",
+        )
