@@ -96,9 +96,12 @@ Json worker_requirement(
         // and staging envelopes (image_weight_cache_bytes), so preferring
         // 2 * weights + floor lets machines with ample RAM cache the entire
         // checkpoint without raising the 4 GiB admission floor.
+        static_assert(
+            (std::numeric_limits<Bytes>::max() - image_host_floor) / 2
+            <= std::numeric_limits<Bytes>::max() - device_headroom
+        );
         preparation_check(
-            weights <= (std::numeric_limits<Bytes>::max() - image_host_floor) / 2
-                && weights <= std::numeric_limits<Bytes>::max() - device_headroom,
+            weights <= (std::numeric_limits<Bytes>::max() - image_host_floor) / 2,
             "Image weight inventory overflows its memory requirement"
         );
         return footprint(
