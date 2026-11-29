@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .tailscale import TailscaleStatus
 
 PLUGIN_NAME = "kadan-group-chat"
-PLUGIN_VERSION = "1.3.0"
+PLUGIN_VERSION = "1.3.1"
 PLUGIN_DISPLAY_NAME = "Kadan Group Chat"
 PLUGIN_SHORT_DESCRIPTION = "Chat with Kadan & your agents"
 PLUGIN_DESCRIPTION = (
@@ -319,38 +319,28 @@ def build_plugin_manifest() -> dict[str, object]:
     }
 
 
-def build_mcp_config(
-    mcp_url: str, *, oauth_issuer: str | None = None
-) -> dict[str, object]:
-    issuer = (oauth_issuer or derive_oauth_issuer(mcp_url)).rstrip("/")
+def build_mcp_config(mcp_url: str) -> dict[str, object]:
+    """Build a strict Agent Plugins 1.0 mcp.json entry.
+
+    ``mcp.schema.json`` sets ``additionalProperties: false`` on Streamable HTTP
+    server objects (only ``type``, ``url``, and optional ``headers`` are valid),
+    and Codex Desktop's loader rejects unknown keys such as ``extensions``.
+    OAuth 2.1 endpoints, scopes, PKCE, CIMD, and DCR are discovered automatically
+    via RFC 9728 / RFC 8414 from the server's ``401 WWW-Authenticate`` challenge.
+    """
     return {
         "$schema": MCP_SCHEMA_URL,
         "mcpServers": {
             PLUGIN_NAME: {
                 "type": "streamable-http",
                 "url": mcp_url,
-                "extensions": {
-                    "com.openai": {
-                        "auth": {
-                            "type": "oauth",
-                            "client": {
-                                "mode": "dcr",
-                            },
-                            "authorizationUrl": f"{issuer}/authorize",
-                            "tokenUrl": f"{issuer}/token",
-                            "registrationUrl": f"{issuer}/register",
-                            "resource": mcp_url,
-                            "baseScopes": [OAUTH_SCOPE],
-                        }
-                    }
-                },
             }
         },
     }
 
 
-def build_chatgpt_plugin_zip(mcp_url: str, *, oauth_issuer: str | None = None) -> bytes:
-    """Package plugin.json, mcp.json (pre-filled with mcp_url + OAuth), and SKILL.md into a .zip."""
+def build_chatgpt_plugin_zip(mcp_url: str) -> bytes:
+    """Package plugin.json, strict mcp.json (pre-filled with mcp_url), and SKILL.md into a .zip."""
     validated_mcp_url = normalize_public_mcp_url(mcp_url)
     buffer = io.BytesIO()
     skill_md = _load_skill_markdown()
@@ -359,7 +349,7 @@ def build_chatgpt_plugin_zip(mcp_url: str, *, oauth_issuer: str | None = None) -
     ).encode("utf-8")
     mcp_bytes = (
         json.dumps(
-            build_mcp_config(validated_mcp_url, oauth_issuer=oauth_issuer),
+            build_mcp_config(validated_mcp_url),
             indent=2,
             ensure_ascii=False,
         )

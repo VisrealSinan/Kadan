@@ -672,7 +672,7 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
             )
             assert manifest["name"] == "kadan-group-chat"
-            assert manifest["version"] == "1.3.0"
+            assert manifest["version"] == "1.3.1"
             assert "direct chat" in manifest["description"]
             assert manifest["author"] == {"name": "Kadan"}
             # Agent Plugins 1.0 uses a closed schema with fixed root skills/ and mcp.json.
@@ -689,23 +689,14 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
             )
             server = mcp_cfg["mcpServers"]["kadan-group-chat"]
+            # Agent Plugins 1.0 mcp.schema.json sets additionalProperties: false on
+            # streamableHttpServer (only type, url, headers); Codex Desktop rejects
+            # unknown fields such as extensions and discovers OAuth via RFC 9728/8414.
             assert server == {
                 "type": "streamable-http",
                 "url": "https://my-kadan.tail1234.ts.net/kadan/mcp/group-chat",
-                "extensions": {
-                    "com.openai": {
-                        "auth": {
-                            "type": "oauth",
-                            "client": {"mode": "dcr"},
-                            "authorizationUrl": "https://my-kadan.tail1234.ts.net/kadan/api/group-chat/oauth/authorize",
-                            "tokenUrl": "https://my-kadan.tail1234.ts.net/kadan/api/group-chat/oauth/token",
-                            "registrationUrl": "https://my-kadan.tail1234.ts.net/kadan/api/group-chat/oauth/register",
-                            "resource": "https://my-kadan.tail1234.ts.net/kadan/mcp/group-chat",
-                            "baseScopes": ["group_chat"],
-                        }
-                    }
-                },
             }
+            assert "extensions" not in server
 
             skill = zf.read("skills/kadan-group-chat/SKILL.md").decode("utf-8")
             assert "name: kadan-group-chat" in skill

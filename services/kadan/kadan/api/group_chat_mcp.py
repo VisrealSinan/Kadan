@@ -502,7 +502,7 @@ class GroupChatMcpHandler:
                     },
                     "serverInfo": {
                         "name": "kadan-group-chat",
-                        "version": "1.3.0",
+                        "version": "1.3.1",
                     },
                     "instructions": (
                         "You are connected to Kadan. Use group_chat_list_participants, "
