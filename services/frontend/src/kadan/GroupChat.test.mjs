@@ -333,22 +333,30 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   const chips = all.filter(node => node.type === "button" && node.props?.className?.includes("gc-chip"));
   assert.equal(chips.length, 2);
 
-  // Participants & Connections drawer shows ready ChatGPT direct connection steps, wake-up message, optional .zip download, one-time token card, status badges, and Revoke button.
+  // Participants & Connections drawer shows the 4-step ChatGPT connection instructions, URL copy under step 2, wake-up message under step 4, and no confusing .zip download.
   const drawer = all.find(node => node.type === "aside" && node.props?.className === "group-chat-drawer");
   assert.ok(drawer);
   const drawerText = textOf(drawer);
   assert.ok(drawerText.includes("Connect ChatGPT"));
   assert.ok(drawerText.includes("Ready"));
   assert.ok(drawerText.includes("Add custom MCP server"));
-  assert.ok(drawerText.includes("Copy wake-up message"));
+  assert.ok(drawerText.includes("Copy message"));
   assert.ok(drawerText.includes("group_chat.turn_requested"));
-  assert.ok(drawerText.includes("Download plugin package (.zip)"));
-  // No manual URL input box in the ChatGPT setup flow.
-  assert.equal(elements(drawer).some(node => node.type === "input" && node.props?.type === "url"), false);
-  const downloadLink = all.find(
-    node => node.type === "a" && node.props?.href === "/kadan/api/group-chat/chatgpt-plugin.zip",
+  assert.equal(drawerText.includes(".zip"), false);
+  // Single numbered list with 4 steps and no manual URL input box.
+  const stepLists = elements(drawer).filter(
+    node => node.type === "ol" && node.props?.className === "gc-plugin-steps",
   );
-  assert.ok(downloadLink);
+  assert.equal(stepLists.length, 1);
+  const stepItems = elements(stepLists[0]).filter(node => node.type === "li");
+  assert.equal(stepItems.length, 4);
+  assert.ok(textOf(stepItems[1]).includes("https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"));
+  assert.ok(textOf(stepItems[3]).includes("group_chat.turn_requested"));
+  assert.equal(elements(drawer).some(node => node.type === "input" && node.props?.type === "url"), false);
+  assert.equal(
+    all.some(node => node.type === "a" && node.props?.href === "/kadan/api/group-chat/chatgpt-plugin.zip"),
+    false,
+  );
   // Ready card and one-time credential card both show the active public Group Chat address.
   assert.ok(drawerText.includes("https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"));
   assert.ok(drawerText.includes("kdn_gc_one_time_secret_token"));
@@ -385,92 +393,6 @@ test("groupChatRows groups one sender's nearby messages and labels each day", ()
     ["f", true, null],
   ]);
   assert.equal(dayLabel(new Date(2025, 0, 2), now).includes("2025"), true);
-});
-
-test("Download ChatGPT plugin uses desktop Save dialog in Kadan Desktop and native link in browsers", async () => {
-  const snapshot = {
-    room: {
-      id: "room-1",
-      title: "Group Chat",
-      consecutive_agent_turns: 0,
-      max_consecutive_agent_turns: 6,
-      version: 1,
-      created_at: "2026-11-27T12:00:00Z",
-      updated_at: "2026-11-27T12:00:00Z",
-    },
-    participants: SAMPLE_PARTICIPANTS,
-    messages: [],
-    latest_seq: 0,
-    has_more: false,
-    turn_cap_reached: false,
-    mcp_url: "http://127.0.0.1:8000/kadan/mcp/group-chat",
-    public_url: "https://home-pc.tail1234.ts.net",
-    plugin_readiness: READY_PLUGIN_READINESS,
-  };
-  const stateValues = [];
-  stateValues[0] = snapshot;
-  stateValues[1] = [];
-  stateValues[3] = false;
-  stateValues[7] = true; // drawerOpen
-
-  const calls = [];
-  const desktopTree = renderGroupChat({
-    stateValues,
-    desktop: {
-      isDesktopApp: () => true,
-      saveDesktopDownload: async (url, filename) => {
-        calls.push({ url, filename });
-        return {
-          saved: true,
-          cancelled: false,
-          path: "/tmp/kadan-group-chat-plugin.zip",
-          filename: "kadan-group-chat-plugin.zip",
-          supported: true,
-        };
-      },
-    },
-  });
-  const desktopLink = elements(desktopTree).find(
-    node => node.type === "a" && node.props?.href === "/kadan/api/group-chat/chatgpt-plugin.zip",
-  );
-  assert.ok(desktopLink);
-  let prevented = false;
-  desktopLink.props.onClick({
-    preventDefault() {
-      prevented = true;
-    },
-  });
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(prevented, true);
-  assert.deepEqual(calls, [
-    {
-      url: "/kadan/api/group-chat/chatgpt-plugin.zip",
-      filename: "kadan-group-chat-plugin.zip",
-    },
-  ]);
-
-  const browserCalls = [];
-  const browserTree = renderGroupChat({
-    stateValues,
-    desktop: {
-      isDesktopApp: () => false,
-      saveDesktopDownload: async (url, filename) => {
-        browserCalls.push({ url, filename });
-        return { saved: false, cancelled: false, path: null, filename: null, supported: false };
-      },
-    },
-  });
-  const browserLink = elements(browserTree).find(
-    node => node.type === "a" && node.props?.href === "/kadan/api/group-chat/chatgpt-plugin.zip",
-  );
-  let browserPrevented = false;
-  browserLink.props.onClick({
-    preventDefault() {
-      browserPrevented = true;
-    },
-  });
-  assert.equal(browserPrevented, false);
-  assert.equal(browserCalls.length, 0);
 });
 
 test("isAwaitingReply follows the latest hand-off until the agent answers or the window passes", () => {
@@ -515,7 +437,7 @@ test("replying shows the quoted message, a reply bar, highlighted mentions and t
   stateValues[0] = snapshot;
   stateValues[1] = snapshot.messages;
   stateValues[3] = false;
-  stateValues[27] = original; // replyTo
+  stateValues[25] = original; // replyTo
   const tree = renderGroupChat({ stateValues });
   const all = elements(tree);
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -9,7 +9,6 @@ import {
   Circle,
   CornerUpLeft,
   Copy,
-  Download,
   KeyRound,
   Palette,
   Pause,
@@ -23,10 +22,8 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
-import { isDesktopApp, saveDesktopDownload } from "./desktop";
 import {
   CHATGPT_DOT_WAKEUP_PROMPT,
-  CHATGPT_PLUGIN_DOWNLOAD_HREF,
   applyMention,
   filterMentionCandidates,
   findActiveMention,
@@ -194,8 +191,6 @@ export default function GroupChat({
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
-  const [downloadingPlugin, setDownloadingPlugin] = useState(false);
-  const [pluginDownloadNotice, setPluginDownloadNotice] = useState("");
   const [petFor, setPetFor] = useState<GroupChatParticipant | null>(null);
   const petForJob = usePetRefJob(petFor?.pet);
   const [replyTo, setReplyTo] = useState<GroupChatMessage | null>(null);
@@ -575,43 +570,6 @@ export default function GroupChat({
       void checkPluginReadiness();
     }
   }, [drawerOpen, direct, checkPluginReadiness]);
-
-  async function handleDownloadPlugin(event: MouseEvent<HTMLAnchorElement>) {
-    if (!pluginReadiness.ready) {
-      event.preventDefault();
-      return;
-    }
-    if (!isDesktopApp()) return;
-    event.preventDefault();
-    if (downloadingPlugin) return;
-    setDownloadingPlugin(true);
-    setPluginDownloadNotice("");
-    setError("");
-    try {
-      const result = await saveDesktopDownload(
-        CHATGPT_PLUGIN_DOWNLOAD_HREF,
-        "kadan-group-chat-plugin.zip",
-      );
-      if (!activeRef.current) return;
-      if (result.saved) {
-        const savedName = result.filename || "kadan-group-chat-plugin.zip";
-        const message = result.supported
-          ? `Saved ${savedName}. Upload it in ChatGPT under Apps & Plugins to connect.`
-          : `Saved ${savedName} to your Downloads folder. Upload it in ChatGPT under Apps & Plugins to connect.`;
-        setPluginDownloadNotice(message);
-        setNotice(message);
-      }
-    } catch (e) {
-      if (activeRef.current) {
-        setError(
-          (e as Error).message || "Could not download the ChatGPT plugin. Try again.",
-        );
-        void checkPluginReadiness();
-      }
-    } finally {
-      if (activeRef.current) setDownloadingPlugin(false);
-    }
-  }
 
   function senderOf(msg: GroupChatMessage) {
     const isUser = msg.sender_kind === "user";
@@ -1274,13 +1232,16 @@ export default function GroupChat({
                 </div>
 
                 {pluginReadiness.ready ? (
-                  <>
-                    <p className="quiet">
-                      Connect your ChatGPT Dot directly to Kadan using your live Tailscale address.
-                    </p>
-
-                    <div className="gc-connect-step">
-                      <span className="field-hint">1. Copy your Kadan server address</span>
+                  <ol className="gc-plugin-steps">
+                    <li>
+                      In ChatGPT, open <strong>Plugins → + → Add custom MCP server</strong> and keep{" "}
+                      <strong>Server URL</strong> selected.
+                    </li>
+                    <li className="gc-step-with-block">
+                      <span>
+                        Paste this address, choose <strong>OAuth</strong>, and select{" "}
+                        <strong>Create as a plugin</strong>:
+                      </span>
                       <div className="gc-copy-row">
                         <code>{snapshot.plugin_readiness?.mcp_url || snapshot.mcp_url}</code>
                         <button
@@ -1297,27 +1258,13 @@ export default function GroupChat({
                           {copiedField === "chatgptUrl" ? <Check size={14} /> : <Copy size={14} />}
                         </button>
                       </div>
-                      <ol className="gc-plugin-steps">
-                        <li>
-                          In ChatGPT, open <strong>Plugins → + → Add custom MCP server</strong> and
-                          keep <strong>Server URL</strong> selected.
-                        </li>
-                        <li>
-                          Paste the address above, choose <strong>OAuth</strong>, and select{" "}
-                          <strong>Create as a plugin</strong>.
-                        </li>
-                        <li>
-                          Sign in with your Kadan password, choose an existing agent or create a new
-                          one (for example, <strong>Dot</strong>), and turn the plugin on for your
-                          Dot.
-                        </li>
-                      </ol>
-                    </div>
-
-                    <div className="gc-connect-step">
-                      <span className="field-hint">
-                        2. Send this message to your Dot to turn on wake-ups
-                      </span>
+                    </li>
+                    <li>
+                      Sign in with your Kadan password, pick or create your agent, and turn the
+                      plugin on for your Dot.
+                    </li>
+                    <li className="gc-step-with-block">
+                      <span>Send this message to your Dot to turn on wake-ups:</span>
                       <div className="gc-prompt-box">
                         <p className="gc-prompt-text">{CHATGPT_DOT_WAKEUP_PROMPT}</p>
                         <button
@@ -1328,47 +1275,18 @@ export default function GroupChat({
                           {copiedField === "wakeupPrompt" ? (
                             <>
                               <Check size={14} aria-hidden="true" />
-                              Copied message
+                              Copied
                             </>
                           ) : (
                             <>
                               <Copy size={14} aria-hidden="true" />
-                              Copy wake-up message
+                              Copy message
                             </>
                           )}
                         </button>
                       </div>
-                      <p className="field-hint gc-plugin-note">
-                        Once your Dot confirms wake-ups are on, you can tag it here in Group Chat or
-                        message it in its private 1-on-1 chat in the sidebar.
-                      </p>
-                    </div>
-
-                    <details className="gc-plugin-optional">
-                      <summary>Need the plugin package (.zip) for Codex or manual upload?</summary>
-                      <div className="gc-plugin-optional-body">
-                        <p className="field-hint">
-                          Downloads a pre-filled package containing your live public address and
-                          Group Chat instructions.
-                        </p>
-                        <a
-                          className={`gc-plugin-download${downloadingPlugin ? " is-busy" : ""}`}
-                          href={CHATGPT_PLUGIN_DOWNLOAD_HREF}
-                          download="kadan-group-chat-plugin.zip"
-                          aria-disabled={downloadingPlugin || undefined}
-                          onClick={(event) => void handleDownloadPlugin(event)}
-                        >
-                          <Download size={14} aria-hidden="true" />
-                          {downloadingPlugin ? "Saving plugin…" : "Download plugin package (.zip)"}
-                        </a>
-                        {pluginDownloadNotice && (
-                          <p className="quiet gc-download-status" role="status">
-                            {pluginDownloadNotice}
-                          </p>
-                        )}
-                      </div>
-                    </details>
-                  </>
+                    </li>
+                  </ol>
                 ) : (
                   <>
                     <p className="quiet">{pluginReadiness.detail}</p>

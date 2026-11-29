@@ -5651,7 +5651,7 @@ dialog.persona-modal {
   padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--muted);
@@ -5659,13 +5659,9 @@ dialog.persona-modal {
 .gc-plugin-steps strong {
   color: var(--text);
 }
-.gc-plugin-note {
-  margin: 2px 0 0;
-}
-.gc-connect-step {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.gc-step-with-block .gc-copy-row,
+.gc-step-with-block .gc-prompt-box {
+  margin-top: 6px;
 }
 .gc-prompt-box {
   display: flex;
@@ -5690,42 +5686,6 @@ dialog.persona-modal {
   gap: 6px;
   align-self: flex-start;
   font-size: 12.5px;
-}
-.gc-plugin-optional {
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-.gc-plugin-optional summary {
-  cursor: pointer;
-  user-select: none;
-}
-.gc-plugin-optional-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-}
-.gc-plugin-download {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border-radius: var(--r-sm);
-  background: var(--accent);
-  color: var(--accent-ink, #fff);
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
-}
-.gc-plugin-download:hover {
-  filter: brightness(1.06);
-}
-.gc-plugin-download.is-busy {
-  opacity: 0.7;
-  pointer-events: none;
 }
 .gc-download-status {
   margin: 0;
