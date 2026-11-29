@@ -451,3 +451,22 @@ class AgentHeartbeatState(BaseModel):
     updated_at: datetime | None = None
     pulsing: bool = False
     pulse_until: datetime | None = None
+
+
+class AgentHeartbeatStateUpdate(RoutineModel):
+    last_heartbeat_at: datetime | None = None
+    last_wake_at: datetime | None = None
+    last_decision_reason: str | None = Field(default=None, max_length=1000)
+    clear_pulse: bool = False
+
+    @field_validator("last_heartbeat_at", "last_wake_at")
+    @classmethod
+    def aware_heartbeat_update_timestamps(
+        cls, value: datetime | None
+    ) -> datetime | None:
+        return _require_aware(value, "Heartbeat timestamp")
+
+
+class AgentHeartbeatPulseUpdate(RoutineModel):
+    pulsing: bool = True
+    ttl_seconds: int = Field(default=15, ge=1, le=60, strict=True)

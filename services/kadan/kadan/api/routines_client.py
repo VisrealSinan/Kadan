@@ -8,6 +8,9 @@ from uuid import UUID
 
 from .config import ServiceError
 from .pydantic_models.routines import (
+    AgentHeartbeatPulseUpdate,
+    AgentHeartbeatState,
+    AgentHeartbeatStateUpdate,
     AgentRoutine,
     AgentRoutineInput,
     AgentRoutineUpdate,
@@ -44,6 +47,10 @@ class RoutinesClient:
     def runs_path(key: str, run_id: UUID | None = None) -> str:
         base = f"/api/agents/{key}/routine-runs"
         return base if run_id is None else f"{base}/{run_id}"
+
+    @staticmethod
+    def heartbeat_path(key: str) -> str:
+        return f"/api/agents/{key}/heartbeat"
 
     async def list_runner_due_routines(
         self, runner_id: str, *, due_before: datetime | None = None
@@ -290,3 +297,46 @@ class RoutinesClient:
             json=value.model_dump(mode="json", exclude_none=True),
         )
         return RoutineRun.model_validate(raw)
+
+    async def get_heartbeat_state(self, key: str) -> AgentHeartbeatState:
+        raw = await self.services.json_request(
+            "Tsuchi", "GET", self.heartbeat_path(key)
+        )
+        state = AgentHeartbeatState.model_validate(raw)
+        if state.agent_key != key:
+            raise ServiceError(
+                "Tsuchi returned heartbeat state for another agent.", 502
+            )
+        return state
+
+    async def update_heartbeat_state(
+        self, key: str, value: AgentHeartbeatStateUpdate
+    ) -> AgentHeartbeatState:
+        raw = await self.services.json_request(
+            "Tsuchi",
+            "PUT",
+            self.heartbeat_path(key),
+            json=value.model_dump(mode="json", exclude_unset=True),
+        )
+        state = AgentHeartbeatState.model_validate(raw)
+        if state.agent_key != key:
+            raise ServiceError(
+                "Tsuchi returned heartbeat state for another agent.", 502
+            )
+        return state
+
+    async def update_heartbeat_pulse(
+        self, key: str, value: AgentHeartbeatPulseUpdate
+    ) -> AgentHeartbeatState:
+        raw = await self.services.json_request(
+            "Tsuchi",
+            "PUT",
+            self.heartbeat_path(key) + "/pulse",
+            json=value.model_dump(mode="json"),
+        )
+        state = AgentHeartbeatState.model_validate(raw)
+        if state.agent_key != key:
+            raise ServiceError(
+                "Tsuchi returned heartbeat state for another agent.", 502
+            )
+        return state
