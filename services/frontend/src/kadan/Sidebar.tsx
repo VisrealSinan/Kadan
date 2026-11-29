@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import {
   AlarmClockOff,
+  AlertCircle,
   Archive,
   ArchiveRestore,
   ChevronDown,
+  HeartPulse,
   LayoutGrid,
   Loader2,
   Puzzle,
   RefreshCw,
+  Repeat,
   Search,
   Settings,
   SquarePen,
@@ -22,6 +25,19 @@ import PluginIcon from "./PluginIcon";
 import type { UserProfile } from "./profile";
 import { useAgentPet } from "./PetContext";
 import ProviderIcon from "./ProviderIcon";
+import {
+  formatPlainScheduleSummary,
+  formatRoutineNextRun,
+  formatRunTimestamp,
+  groupRoutinesByBucket,
+  isFuzzySchedule,
+  isRecurringSchedule,
+  matchesRoutineQuery,
+  matchesRoutineRunQuery,
+  routineRunStatusLabel,
+  type RoutineRunSummary,
+  type RoutineView,
+} from "./routines";
 import type { Agent, Status } from "./types";
 import {
   groupThreadsByBucket,
@@ -38,6 +54,8 @@ import {
   type WorkThread,
 } from "./work";
 
+export type SidebarMode = "threads" | "routines";
+
 export type Page =
   | { name: "chat" }
   | { name: "group-chat"; openDrawer?: boolean }
@@ -45,15 +63,22 @@ export type Page =
   | { name: "space" }
   | { name: "plugins" }
   | { name: "settings"; section?: "remote-access"; returnToGroupChat?: boolean }
-  | { name: "work-new" }
-  | { name: "work-thread"; threadId: string };
+  | { name: "work-new"; mode?: "work" | "routine" }
+  | { name: "work-thread"; threadId: string }
+  | { name: "routine"; routineId: string }
+  | { name: "routine-run"; runId: string };
 
 type Shelf = "working" | "snoozed" | "settled";
 type Shelves = Record<Shelf, boolean>;
 
+type RoutineShelf = "running" | "settled";
+type RoutineShelves = Record<RoutineShelf, boolean>;
+
 const SHELVES_KEY = "kadan:work:shelves";
+const ROUTINE_SHELVES_KEY = "kadan:routines:shelves";
 const SETTLED_PAGE = 25;
 const DEFAULT_SHELVES: Shelves = { working: true, snoozed: false, settled: false };
+const DEFAULT_ROUTINE_SHELVES: RoutineShelves = { running: true, settled: false };
 
 function readShelves(): Shelves {
   try {
@@ -67,6 +92,24 @@ function readShelves(): Shelves {
 function writeShelves(shelves: Shelves): void {
   try {
     localStorage.setItem(SHELVES_KEY, JSON.stringify(shelves));
+  } catch {
+    // Shelf state is a convenience; ignore storage errors.
+  }
+}
+
+function readRoutineShelves(): RoutineShelves {
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(ROUTINE_SHELVES_KEY) : null;
+    return raw ? { ...DEFAULT_ROUTINE_SHELVES, ...JSON.parse(raw) } : DEFAULT_ROUTINE_SHELVES;
+  } catch {
+    return DEFAULT_ROUTINE_SHELVES;
+  }
+}
+
+function writeRoutineShelves(shelves: RoutineShelves): void {
+  try {
+    localStorage.setItem(ROUTINE_SHELVES_KEY, JSON.stringify(shelves));
   } catch {
     // Shelf state is a convenience; ignore storage errors.
   }
@@ -109,10 +152,24 @@ interface Props {
   onServerSettings?: () => void;
   workThreads?: WorkThread[];
   onOpenWorkThread?: (threadId: string) => void;
-  onNewWorkThread?: () => void;
+  onNewWorkThread?: (initialMode?: "work" | "routine") => void;
   onSettleWorkThread?: (threadId: string) => void;
   onUnsettleWorkThread?: (threadId: string) => void;
   onWakeWorkThread?: (threadId: string) => void;
+  sidebarMode?: SidebarMode;
+  onSidebarModeChange?: (mode: SidebarMode) => void;
+  routines?: RoutineView[];
+  routineHostTimezone?: string | null;
+  runningRoutineRuns?: RoutineRunSummary[];
+  settledRoutineRuns?: RoutineRunSummary[];
+  settledRoutineRunsTotal?: number;
+  settledRoutineRunsHasMore?: boolean;
+  loadingMoreSettledRuns?: boolean;
+  unreadFailedRoutineRuns?: number;
+  heartbeatPulsing?: boolean;
+  onOpenRoutine?: (routineId: string) => void;
+  onOpenRoutineRun?: (runId: string) => void;
+  onLoadMoreSettledRuns?: () => void;
 }
 
 export default function Sidebar(props: Props) {
@@ -129,7 +186,15 @@ export default function Sidebar(props: Props) {
   const [shelves, setShelves] = useState<Shelves>(() => readShelves());
   const [settledLimit, setSettledLimit] = useState(SETTLED_PAGE);
   const [projects, setProjects] = useState<WorkProject[]>([]);
+  const [localMode, setLocalMode] = useState<SidebarMode>("threads");
+  const [routineShelves, setRoutineShelves] = useState<RoutineShelves>(() => readRoutineShelves());
+
+  const activeMode: SidebarMode = props.sidebarMode ?? localMode;
   const workThreads = props.workThreads ?? [];
+  const routines = props.routines ?? [];
+  const runningRoutineRuns = props.runningRoutineRuns ?? [];
+  const settledRoutineRuns = props.settledRoutineRuns ?? [];
+  const unreadFailedCount = props.unreadFailedRoutineRuns ?? 0;
 
   // Project names and badges are shown on each thread row; reload when a thread
   // points at a project we have not seen yet.
@@ -159,10 +224,35 @@ export default function Sidebar(props: Props) {
   buckets.settled.sort(byUpdatedDesc);
   const isOpen = (shelf: Shelf) => shelves[shelf] || (searching && buckets[shelf].length > 0);
 
+  const visibleRoutines = routines.filter((r) => matchesRoutineQuery(r, query));
+  const groupedRoutines = groupRoutinesByBucket(visibleRoutines);
+  const visibleRunningRuns = runningRoutineRuns.filter((run) => matchesRoutineRunQuery(run, query));
+  const visibleSettledRuns = settledRoutineRuns.filter((run) => matchesRoutineRunQuery(run, query));
+  const settledRunsCount = searching
+    ? visibleSettledRuns.length
+    : Math.max(props.settledRoutineRunsTotal ?? 0, visibleSettledRuns.length);
+  const isRoutineShelfOpen = (shelf: RoutineShelf) => {
+    const items = shelf === "running" ? visibleRunningRuns : visibleSettledRuns;
+    return routineShelves[shelf] || (searching && items.length > 0);
+  };
+
+  function selectMode(next: SidebarMode) {
+    setLocalMode(next);
+    props.onSidebarModeChange?.(next);
+  }
+
   function toggleShelf(shelf: Shelf) {
     setShelves((prev) => {
       const next = { ...prev, [shelf]: !prev[shelf] };
       writeShelves(next);
+      return next;
+    });
+  }
+
+  function toggleRoutineShelf(shelf: RoutineShelf) {
+    setRoutineShelves((prev) => {
+      const next = { ...prev, [shelf]: !prev[shelf] };
+      writeRoutineShelves(next);
       return next;
     });
   }
@@ -192,6 +282,8 @@ export default function Sidebar(props: Props) {
         : "Change Kadan Server host";
 
   const selectedWorkId = page.name === "work-thread" ? page.threadId : null;
+  const selectedRoutineId = page.name === "routine" ? page.routineId : null;
+  const selectedRoutineRunId = page.name === "routine-run" ? page.runId : null;
 
   function renderStatus(thread: WorkThread) {
     if (pendingRequestsFor(thread).length > 0) {
@@ -302,6 +394,106 @@ export default function Sidebar(props: Props) {
     );
   }
 
+  function renderRoutineRow(routine: RoutineView) {
+    const selected = selectedRoutineId === routine.id;
+    const recurring = isRecurringSchedule(routine.schedule);
+    const fuzzy = isFuzzySchedule(routine.schedule);
+    const nextLabel = formatRoutineNextRun(routine, props.routineHostTimezone);
+    const plainSchedule = formatPlainScheduleSummary(routine.schedule);
+    return (
+      <div key={routine.id} className={`chat-row work-thread-row routine-row ${selected ? "selected" : ""}`}>
+        <button
+          type="button"
+          className="chat-row-open"
+          aria-current={selected ? "page" : undefined}
+          onClick={() => props.onOpenRoutine?.(routine.id)}
+        >
+          <span className="work-row-title">{routine.title}</span>
+          <span className="work-row-meta routine-row-meta">
+            <span
+              className={`routine-row-when ${fuzzy ? "is-fuzzy" : ""}`}
+              title={plainSchedule}
+            >
+              {fuzzy ? `~${nextLabel}` : nextLabel}
+            </span>
+            {recurring && (
+              <span
+                className="routine-row-repeat"
+                aria-label="Repeating"
+                title={plainSchedule}
+              >
+                <Repeat size={11} aria-hidden="true" />
+              </span>
+            )}
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  function renderRoutineRunRow(run: RoutineRunSummary) {
+    const selected = selectedRoutineRunId === run.id;
+    const active = run.status === "queued" || run.status === "running";
+    const failed = run.status === "failed";
+    const unreadFailure = failed && !run.error_seen_at;
+    const stamp = formatRunTimestamp(
+      run.finished_at ?? run.started_at ?? run.created_at,
+      props.routineHostTimezone,
+    );
+    return (
+      <div
+        key={run.id}
+        className={`chat-row work-thread-row routine-run-row ${selected ? "selected" : ""} ${unreadFailure ? "is-unread-error" : ""}`}
+      >
+        <button
+          type="button"
+          className="chat-row-open"
+          aria-current={selected ? "page" : undefined}
+          onClick={() => props.onOpenRoutineRun?.(run.id)}
+        >
+          <span className="work-row-top">
+            <span className="routine-run-source">
+              {run.source === "heartbeat" ? (
+                <>
+                  <HeartPulse size={11} aria-hidden="true" />
+                  Heartbeat
+                </>
+              ) : (
+                "Routine"
+              )}
+            </span>
+            <time className="work-row-time" dateTime={run.finished_at ?? run.created_at}>
+              {stamp}
+            </time>
+          </span>
+          <span className="work-row-title">{run.routine_title_snapshot}</span>
+          <span className="work-row-meta">
+            {active ? (
+              <span className="work-row-status is-active">
+                <Loader2 size={11} className="spin" aria-hidden="true" />
+                {routineRunStatusLabel(run.status)}
+              </span>
+            ) : failed ? (
+              <span className="routine-run-error-badge">
+                <AlertCircle size={11} aria-hidden="true" />
+                Failed
+              </span>
+            ) : (
+              <span className="work-row-status">{routineRunStatusLabel(run.status)}</span>
+            )}
+            {unreadFailure && (
+              <span
+                className="routine-error-dot inline"
+                aria-label="Unread failure"
+                title="Unread failure"
+              />
+            )}
+          </span>
+        </button>
+      </div>
+    );
+  }
+
   function renderShelf(shelf: Shelf, label: string, threads: WorkThread[]) {
     const open = isOpen(shelf);
     const shown = shelf === "settled" ? threads.slice(0, settledLimit) : threads;
@@ -335,6 +527,57 @@ export default function Sidebar(props: Props) {
     );
   }
 
+  function renderRoutineShelf(
+    shelf: RoutineShelf,
+    label: string,
+    runs: RoutineRunSummary[],
+    count: number,
+  ) {
+    const open = isRoutineShelfOpen(shelf);
+    const showErrorDot = shelf === "settled" && unreadFailedCount > 0 && !open;
+    return (
+      <div className="work-shelf" data-routine-bucket={shelf}>
+        <button
+          type="button"
+          className="work-shelf-toggle"
+          aria-expanded={open}
+          onClick={() => toggleRoutineShelf(shelf)}
+        >
+          <span className="work-shelf-label">{label}</span>
+          {showErrorDot && (
+            <span
+              className="routine-error-dot inline"
+              aria-label={`${unreadFailedCount} failed`}
+            />
+          )}
+          <span className="work-shelf-count">{count}</span>
+          <ChevronDown size={13} className="work-shelf-chevron" aria-hidden="true" />
+        </button>
+        {open && (
+          <div className="work-shelf-list">
+            {runs.length === 0 ? (
+              <p className="panel-hint work-empty-hint">
+                {searching ? "No matching runs" : "No past runs yet"}
+              </p>
+            ) : (
+              runs.map((run) => renderRoutineRunRow(run))
+            )}
+            {shelf === "settled" && !searching && props.settledRoutineRunsHasMore && (
+              <button
+                type="button"
+                className="work-show-more"
+                disabled={props.loadingMoreSettledRuns}
+                onClick={() => props.onLoadMoreSettledRuns?.()}
+              >
+                {props.loadingMoreSettledRuns ? "Loading…" : "Show more"}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <>
       <div className="panel-head">
@@ -351,18 +594,18 @@ export default function Sidebar(props: Props) {
           <Search size={15} aria-hidden="true" />
           <input
             type="search"
-            aria-label="Search threads"
-            placeholder="Search threads"
+            aria-label={activeMode === "routines" ? "Search routines" : "Search threads"}
+            placeholder={activeMode === "routines" ? "Search routines" : "Search threads"}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
         <button
           className={`icon sidebar-head-btn ${page.name === "work-new" ? "selected" : ""}`}
-          aria-label="New work thread"
-          title="New thread"
+          aria-label={activeMode === "routines" ? "New routine or thread" : "New work thread"}
+          title={activeMode === "routines" ? "New routine or thread" : "New thread"}
           disabled={!key}
-          onClick={() => props.onNewWorkThread?.()}
+          onClick={() => props.onNewWorkThread?.(activeMode === "routines" ? "routine" : "work")}
         >
           <SquarePen size={17} />
         </button>
@@ -385,7 +628,7 @@ export default function Sidebar(props: Props) {
           <button className={`agent-link ${page.name === "chat" ? "selected" : ""}`} disabled={!key}
             aria-current={page.name === "chat" ? "page" : undefined} onClick={() => props.onPage("chat")}>
             <span className="agent-link-pet" aria-hidden="true">
-              <Pet sheet={sheet} state="idle" size={28} />
+              <Pet sheet={sheet} state={props.heartbeatPulsing ? "waiting" : "idle"} size={28} />
             </span>
             <span className="agent-link-name">{agent.name}</span>
             {props.chatUnread && <span className="unread-dot" role="status" aria-label="New messages" />}
@@ -435,22 +678,86 @@ export default function Sidebar(props: Props) {
         </button>
       </nav>
 
-      <section className="panel-scroll work-sidebar" aria-label="Work threads">
-        <div className="work-active" data-bucket="default">
-          {buckets.default.length === 0 ? (
-            <p className="panel-hint work-empty-hint">
-              {searching ? "No threads found" : "No active threads"}
-            </p>
-          ) : (
-            buckets.default.map((thread) => renderThreadRow(thread))
+      <div className="sidebar-mode-bar">
+        <div className="sidebar-mode-toggle" role="tablist" aria-label="Threads and routines">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === "threads"}
+            className={`sidebar-mode-btn ${activeMode === "threads" ? "selected" : ""}`}
+            onClick={() => selectMode("threads")}
+          >
+            Threads
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === "routines"}
+            className={`sidebar-mode-btn ${activeMode === "routines" ? "selected" : ""}`}
+            onClick={() => selectMode("routines")}
+          >
+            <span>Routines</span>
+            {unreadFailedCount > 0 && (
+              <span
+                className="routine-error-dot"
+                role="status"
+                aria-label={`${unreadFailedCount} failed routine ${unreadFailedCount === 1 ? "run" : "runs"}`}
+                title={`${unreadFailedCount} failed routine ${unreadFailedCount === 1 ? "run" : "runs"}`}
+              />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {activeMode === "threads" ? (
+        <section className="panel-scroll work-sidebar" aria-label="Work threads">
+          <div className="work-active" data-bucket="default">
+            {buckets.default.length === 0 ? (
+              <p className="panel-hint work-empty-hint">
+                {searching ? "No threads found" : "No active threads"}
+              </p>
+            ) : (
+              buckets.default.map((thread) => renderThreadRow(thread))
+            )}
+          </div>
+          <div className="work-shelves">
+            {buckets.working.length > 0 && renderShelf("working", "Working", buckets.working)}
+            {buckets.snoozed.length > 0 && renderShelf("snoozed", "Snoozed", buckets.snoozed)}
+            {renderShelf("settled", "Settled", buckets.settled)}
+          </div>
+        </section>
+      ) : (
+        <section className="panel-scroll work-sidebar routine-sidebar" aria-label="Routines">
+          {visibleRunningRuns.length > 0 &&
+            renderRoutineShelf("running", "Running", visibleRunningRuns, visibleRunningRuns.length)}
+
+          <div className="routine-bucket-group" data-routine-bucket="upcoming">
+            {groupedRoutines.upcoming.length > 0 ? (
+              <>
+                <div className="routine-group-label">Upcoming</div>
+                {groupedRoutines.upcoming.map((routine) => renderRoutineRow(routine))}
+              </>
+            ) : (
+              groupedRoutines.later.length === 0 && (
+                <p className="panel-hint work-empty-hint">
+                  {searching ? "No routines found" : "No routines scheduled"}
+                </p>
+              )
+            )}
+          </div>
+
+          {groupedRoutines.later.length > 0 && (
+            <div className="routine-bucket-group" data-routine-bucket="later">
+              <div className="routine-group-label">Later</div>
+              {groupedRoutines.later.map((routine) => renderRoutineRow(routine))}
+            </div>
           )}
-        </div>
-        <div className="work-shelves">
-          {buckets.working.length > 0 && renderShelf("working", "Working", buckets.working)}
-          {buckets.snoozed.length > 0 && renderShelf("snoozed", "Snoozed", buckets.snoozed)}
-          {renderShelf("settled", "Settled", buckets.settled)}
-        </div>
-      </section>
+
+          <div className="work-shelves">
+            {renderRoutineShelf("settled", "Settled", visibleSettledRuns, settledRunsCount)}
+          </div>
+        </section>
+      )}
 
       <footer className="panel-foot">
         <button className="profile-link" onClick={props.onProfile} title="Your name and pet">

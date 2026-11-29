@@ -18,6 +18,20 @@ runInNewContext(workSource, {
   },
 });
 
+const routinesSource = ts.transpileModule(
+  readFileSync(new URL("./routines.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+const routinesExports = {};
+runInNewContext(routinesSource, {
+  exports: routinesExports,
+  require: name => {
+    if (name === "./api") return { agentPath: key => `/agents/${key}`, api: async () => null };
+    throw new Error(`Unexpected import ${name}`);
+  },
+});
+
 const source = ts.transpileModule(
   readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
@@ -47,6 +61,7 @@ function renderSidebar(overrides = {}, stateOverrides = []) {
     "./PetContext": { useAgentPet: () => null },
     "./groupChat": { isParticipantActive: p => p.enabled && p.revoked_at === null },
     "./ProviderIcon": { default: "ProviderIcon" },
+    "./routines": routinesExports,
     "./work": workExports,
   };
   const exports = {};
@@ -329,4 +344,206 @@ test("private chats with external agents come first, open on click and show unre
   assert.equal(buttons[2].props.className.includes("selected"), false);
   buttons[0].props.onClick();
   assert.deepEqual(opened, ["dot"]);
+});
+
+const sampleRoutines = [
+  {
+    id: "r-upcoming-fuzzy",
+    agent_key: "mi",
+    title: "Morning inbox check",
+    instructions: "Check unread mail and summarize.",
+    schedule: { kind: "recurring_fuzzy", cadence: "daily", time_of_day: "08:00", jitter_minutes: 10 },
+    schedule_summary: "Daily at 8:00 AM (±10m)",
+    only_when_idle: false,
+    next_run_at: new Date(Date.now() + 42 * 60_000).toISOString(),
+    next_run_local: "2026-11-29T14:35:00-05:00",
+    bucket: "upcoming",
+    last_run_at: null,
+    version: 1,
+    created_at: "2026-11-29T10:00:00Z",
+    updated_at: "2026-11-29T10:00:00Z",
+  },
+  {
+    id: "r-later",
+    agent_key: "mi",
+    title: "Monthly budget review",
+    instructions: "Review monthly spending.",
+    schedule: { kind: "recurring_fixed", cadence: "monthly", day_of_month: 15, time_of_day: "09:00" },
+    schedule_summary: "Monthly (day 15) at 9:00 AM",
+    only_when_idle: true,
+    next_run_at: new Date(Date.now() + 10 * 86_400_000).toISOString(),
+    next_run_local: "2026-12-09T09:00:00-05:00",
+    bucket: "later",
+    last_run_at: null,
+    version: 1,
+    created_at: "2026-11-29T10:00:00Z",
+    updated_at: "2026-11-29T10:00:00Z",
+  },
+];
+
+const sampleRunningRuns = [
+  {
+    id: "run-active",
+    source: "heartbeat",
+    routine_id: null,
+    routine_title_snapshot: "Heartbeat check",
+    trigger_reason: "heartbeat",
+    scheduled_for: null,
+    status: "running",
+    error: null,
+    error_seen_at: null,
+    posted_to_primary_chat: false,
+    primary_chat_message_ids: [],
+    started_at: new Date().toISOString(),
+    finished_at: null,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  },
+];
+
+const sampleSettledRuns = [
+  {
+    id: "run-failed",
+    source: "routine",
+    routine_id: "r-upcoming-fuzzy",
+    routine_title_snapshot: "Morning inbox check",
+    trigger_reason: "scheduled",
+    scheduled_for: "2026-11-29T13:00:00Z",
+    status: "failed",
+    error: "Local storage was briefly unavailable.",
+    error_seen_at: null,
+    posted_to_primary_chat: false,
+    primary_chat_message_ids: [],
+    started_at: "2026-11-29T13:00:00Z",
+    finished_at: "2026-11-29T13:01:00Z",
+    created_at: "2026-11-29T13:00:00Z",
+    updated_at: "2026-11-29T13:01:00Z",
+  },
+  {
+    id: "run-done",
+    source: "heartbeat",
+    routine_id: null,
+    routine_title_snapshot: "Quiet check-in",
+    trigger_reason: "heartbeat",
+    scheduled_for: null,
+    status: "completed",
+    error: null,
+    error_seen_at: null,
+    posted_to_primary_chat: true,
+    primary_chat_message_ids: ["m1"],
+    started_at: "2026-11-29T12:00:00Z",
+    finished_at: "2026-11-29T12:00:20Z",
+    created_at: "2026-11-29T12:00:00Z",
+    updated_at: "2026-11-29T12:00:20Z",
+  },
+];
+
+test("sidebar shows Threads/Routines toggle with unread failed dot and renders Running, Upcoming, Later, and Settled buckets", () => {
+  const modeChanges = [];
+  const openedRoutines = [];
+  const openedRuns = [];
+  let loadedMore = 0;
+
+  // In Threads mode, unread failed count shows an error dot on the Routines tab.
+  const threadsTree = renderSidebar({
+    sidebarMode: "threads",
+    unreadFailedRoutineRuns: 2,
+    onSidebarModeChange: m => modeChanges.push(m),
+  });
+  const tabs = elements(threadsTree).filter(n => n.props?.role === "tab");
+  assert.deepEqual(tabs.map(t => textOf(t)), ["Threads", "Routines"]);
+  assert.equal(tabs[0].props["aria-selected"], true);
+  assert.equal(tabs[1].props["aria-selected"], false);
+  assert.ok(elements(tabs[1]).some(n => n.props?.className === "routine-error-dot"));
+  tabs[1].props.onClick();
+  assert.deepEqual(modeChanges, ["routines"]);
+
+  // In Routines mode with Settled expanded: Running, Upcoming, Later, Settled with error badge and Show more.
+  const routinesTree = renderSidebar(
+    {
+      sidebarMode: "routines",
+      routines: sampleRoutines,
+      runningRoutineRuns: sampleRunningRuns,
+      settledRoutineRuns: sampleSettledRuns,
+      settledRoutineRunsTotal: 4,
+      settledRoutineRunsHasMore: true,
+      unreadFailedRoutineRuns: 1,
+      onOpenRoutine: id => openedRoutines.push(id),
+      onOpenRoutineRun: id => openedRuns.push(id),
+      onLoadMoreSettledRuns: () => { loadedMore++; },
+    },
+    ["", { working: true, snoozed: false, settled: false }, 25, [], "routines", { running: true, settled: true }],
+  );
+  const nodes = elements(routinesTree);
+  const routineBuckets = nodes.filter(n => n.props?.["data-routine-bucket"]);
+  assert.deepEqual(
+    routineBuckets.map(b => b.props["data-routine-bucket"]),
+    ["running", "upcoming", "later", "settled"],
+  );
+  assert.ok(textOf(routineBuckets[0]).includes("Heartbeat check"));
+  assert.ok(textOf(routineBuckets[0]).includes("Running"));
+  assert.ok(textOf(routineBuckets[1]).includes("Morning inbox check"));
+  assert.ok(textOf(routineBuckets[1]).includes("~In 42 min"), "fuzzy routines show ~ indicator");
+  assert.ok(elements(routineBuckets[1]).some(n => n.props?.["aria-label"] === "Repeating"));
+  const whenNode = elements(routineBuckets[1]).find(n => n.props?.className?.includes?.("routine-row-when"));
+  assert.equal(whenNode.props.title, "Every day at 8:00 AM (around ±10 min)");
+  assert.ok(textOf(routineBuckets[2]).includes("Monthly budget review"));
+  assert.ok(textOf(routineBuckets[3]).includes("Settled4"));
+  assert.ok(elements(routineBuckets[3]).some(n => n.props?.className === "routine-run-error-badge"));
+
+  elements(routineBuckets[1]).find(n => n.props?.className === "chat-row-open").props.onClick();
+  assert.deepEqual(openedRoutines, ["r-upcoming-fuzzy"]);
+  elements(routineBuckets[0]).find(n => n.props?.className === "chat-row-open").props.onClick();
+  assert.deepEqual(openedRuns, ["run-active"]);
+  elements(routineBuckets[3]).find(n => n.props?.className === "work-show-more").props.onClick();
+  assert.equal(loadedMore, 1);
+});
+
+test("sidebar Routines mode searches across routines and reveals matching Settled runs, and pulses agent pet on heartbeat", () => {
+  const searched = renderSidebar(
+    {
+      sidebarMode: "routines",
+      routines: sampleRoutines,
+      runningRoutineRuns: [],
+      settledRoutineRuns: sampleSettledRuns,
+      settledRoutineRunsTotal: 2,
+      heartbeatPulsing: true,
+    },
+    ["quiet", { working: true, snoozed: false, settled: false }, 25, [], "routines", { running: true, settled: false }],
+  );
+  const nodes = elements(searched);
+  const searchInput = nodes.find(n => n.type === "input" && n.props?.type === "search");
+  assert.equal(searchInput.props.placeholder, "Search routines");
+  const text = textOf(searched);
+  assert.ok(text.includes("Quiet check-in"), "search expands Settled shelf for matching runs");
+  assert.ok(!text.includes("Monthly budget review"));
+  const agentPet = nodes.find(n => n.type === "Pet");
+  assert.equal(agentPet.props.state, "waiting", "sidebar agent pet enters waiting state during heartbeat pulse");
+});
+
+test("sidebar routine row tooltips use plain language for once_exact instead of raw ISO or IANA timezone strings", () => {
+  const onceRoutine = {
+    id: "r-once-exact",
+    agent_key: "mi",
+    title: "Dentist reminder",
+    instructions: "Remind me about dentist.",
+    schedule: { kind: "once_exact", local_datetime: "2026-12-01T20:00", timezone: "America/New_York" },
+    schedule_summary: "Once at 2026-12-01T20:00 (America/New_York)",
+    only_when_idle: false,
+    next_run_at: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+    next_run_local: "2026-12-01T20:00:00-05:00",
+    bucket: "later",
+    last_run_at: null,
+    version: 1,
+    created_at: "2026-11-29T10:00:00Z",
+    updated_at: "2026-11-29T10:00:00Z",
+  };
+  const tree = renderSidebar(
+    { sidebarMode: "routines", routines: [onceRoutine] },
+    ["", { working: true, snoozed: false, settled: false }, 25, [], "routines", { running: true, settled: false }],
+  );
+  const whenNode = elements(tree).find(n => n.props?.className?.includes?.("routine-row-when"));
+  assert.equal(whenNode.props.title, "Once on Dec 1 at 8:00 PM");
+  assert.equal(whenNode.props.title.includes("2026-12-01T"), false);
+  assert.equal(whenNode.props.title.includes("America/New_York"), false);
 });

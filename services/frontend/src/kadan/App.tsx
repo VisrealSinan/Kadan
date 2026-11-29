@@ -21,12 +21,26 @@ import PersonaEditor from "./PersonaEditor";
 import RenameAgent from "./RenameAgent";
 import DeleteAgent from "./DeleteAgent";
 import Plugins from "./Plugins";
-import Sidebar, { type Page } from "./Sidebar";
+import Sidebar, { type Page, type SidebarMode } from "./Sidebar";
 import SpaceLibrary from "./SpaceLibrary";
 import ServerSettings, { runLocationLabel } from "./ServerSettings";
 import SettingsPage from "./SettingsPage";
 import WorkThreadView from "./WorkThreadView";
+import NewRoutineView from "./NewRoutineView";
+import RoutineDetailView from "./RoutineDetailView";
+import RoutineRunView from "./RoutineRunView";
 import { listWorkThreads, organizeWorkThread, parseWorkHash, type WorkThread } from "./work";
+import {
+  EMPTY_SETTLED_RUNS,
+  appendSettledRunsPage,
+  getHeartbeatState,
+  listRoutineRuns,
+  listRoutines,
+  mergeSettledRunsRefresh,
+  type RoutineRunSummary,
+  type RoutineView,
+  type SettledRunsState,
+} from "./routines";
 import { PetContext, usePetRefJob } from "./PetContext";
 import ProfileDialog from "./ProfileDialog";
 import { useChatUnread, useDirectChats, useGroupChatSummary, useNavPreviews, useProfile } from "./community";
@@ -81,6 +95,14 @@ export default function App() {
   profileRef.current = profile;
   const [editingProfile, setEditingProfile] = useState(false);
   const [editingUserPet, setEditingUserPet] = useState(false);
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("threads");
+  const [routines, setRoutines] = useState<RoutineView[]>([]);
+  const [routineHostTimezone, setRoutineHostTimezone] = useState<string | null>(null);
+  const [runningRoutineRuns, setRunningRoutineRuns] = useState<RoutineRunSummary[]>([]);
+  const [settledRoutineState, setSettledRoutineState] = useState<SettledRunsState>(EMPTY_SETTLED_RUNS);
+  const [loadingMoreSettledRuns, setLoadingMoreSettledRuns] = useState(false);
+  const [unreadFailedRoutineRuns, setUnreadFailedRoutineRuns] = useState(0);
+  const [heartbeatPulsing, setHeartbeatPulsing] = useState(false);
   const userPetJob = usePetRefJob(profile.pet);
   const groupChat = useGroupChatSummary(!!agent, page.name === "group-chat");
   const navPreviews = useNavPreviews(key, page.name);
@@ -256,6 +278,11 @@ export default function App() {
         setEditingPersona(false);
         setRenaming(false);
         setDeletingAgent(false);
+        setRoutines([]);
+        setRunningRoutineRuns([]);
+        setSettledRoutineState(EMPTY_SETTLED_RUNS);
+        setUnreadFailedRoutineRuns(0);
+        setHeartbeatPulsing(false);
         setPage({ name: "chat" });
       }
       setAgent(first ?? null);
@@ -275,6 +302,47 @@ export default function App() {
       // Ignore transient Work polling errors so chat stays uninterrupted.
     }
   }, []);
+
+  const refreshRoutines = useCallback(async (targetKey?: string, resetSettled = false) => {
+    const activeKey = targetKey ?? currentAgentKey.current;
+    if (!activeKey) return;
+    try {
+      const [routineList, runningPage, settledPage] = await Promise.all([
+        listRoutines(activeKey),
+        listRoutineRuns(activeKey, { bucket: "running", limit: 50 }),
+        listRoutineRuns(activeKey, { bucket: "settled", limit: 25 }),
+      ]);
+      if (currentAgentKey.current !== activeKey) return;
+      setRoutines(routineList.items);
+      setRoutineHostTimezone(routineList.host_timezone);
+      setRunningRoutineRuns(runningPage.items);
+      setSettledRoutineState((prev) => mergeSettledRunsRefresh(prev, settledPage, resetSettled));
+      setUnreadFailedRoutineRuns(settledPage.unread_failed_count);
+    } catch {
+      // Ignore transient routine polling errors so chat stays uninterrupted.
+    }
+  }, []);
+
+  const loadMoreSettledRuns = useCallback(async () => {
+    const activeKey = currentAgentKey.current;
+    const cursor = settledRoutineState.nextCursor;
+    if (!activeKey || !cursor || loadingMoreSettledRuns) return;
+    setLoadingMoreSettledRuns(true);
+    try {
+      const pageData = await listRoutineRuns(activeKey, {
+        bucket: "settled",
+        limit: 25,
+        cursor,
+      });
+      if (currentAgentKey.current !== activeKey) return;
+      setSettledRoutineState((prev) => appendSettledRunsPage(prev, pageData));
+      setUnreadFailedRoutineRuns(pageData.unread_failed_count);
+    } catch {
+      // Ignore transient pagination errors.
+    } finally {
+      setLoadingMoreSettledRuns(false);
+    }
+  }, [settledRoutineState.nextCursor, loadingMoreSettledRuns]);
 
   useEffect(() => {
     void refreshAgent();
@@ -311,6 +379,40 @@ export default function App() {
     void refreshPetSelection(key, () => current, true).catch(() => {});
     return () => { current = false; };
   }, [key, refreshPetSelection, petRetry]);
+
+  useEffect(() => {
+    if (!key) return;
+    void refreshRoutines(key);
+    const pollMs =
+      runningRoutineRuns.length > 0 || page.name === "routine-run"
+        ? 4000
+        : sidebarMode === "routines" || page.name === "routine"
+          ? 15000
+          : 30000;
+    const timer = setInterval(() => void refreshRoutines(key), pollMs);
+    return () => clearInterval(timer);
+  }, [key, refreshRoutines, sidebarMode, page.name, runningRoutineRuns.length]);
+
+  useEffect(() => {
+    if (!key || page.name === "chat") return;
+    let cancelled = false;
+    const pollHeartbeat = async () => {
+      try {
+        const state = await getHeartbeatState(key);
+        if (!cancelled && currentAgentKey.current === key) {
+          setHeartbeatPulsing(Boolean(state.pulsing));
+        }
+      } catch {
+        // Ignore transient heartbeat polling errors.
+      }
+    };
+    void pollHeartbeat();
+    const timer = setInterval(() => void pollHeartbeat(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [key, page.name]);
   // Resolve the agent's single persistent thread, creating it if none exists yet.
   useEffect(() => {
     if (!key) return;
@@ -377,6 +479,29 @@ export default function App() {
   }
   const disabled = busy || loading;
   const hue = key ? agentHue(key) : 252;
+  const creationMode = page.name === "work-new" ? (page.mode ?? "work") : "work";
+  const creationModeToggle = (
+    <div className="new-mode-toggle" role="tablist" aria-label="Create work thread or routine">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={creationMode === "work"}
+        className={`new-mode-btn ${creationMode === "work" ? "selected" : ""}`}
+        onClick={() => show({ name: "work-new", mode: "work" })}
+      >
+        Work thread
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={creationMode === "routine"}
+        className={`new-mode-btn ${creationMode === "routine" ? "selected" : ""}`}
+        onClick={() => show({ name: "work-new", mode: "routine" })}
+      >
+        Routine
+      </button>
+    </div>
+  );
   return (
     <PetContext.Provider value={pets}>
     <div className="app" style={{ "--agent-h": hue } as React.CSSProperties}>
@@ -446,6 +571,7 @@ export default function App() {
             void refreshAgent();
             void refreshStatus();
             void refreshWorkThreads();
+            void refreshRoutines(undefined, true);
           }}
           onPage={(name) => {
             if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
@@ -468,11 +594,11 @@ export default function App() {
             }
             show({ name: "work-thread", threadId });
           }}
-          onNewWorkThread={() => {
+          onNewWorkThread={(initialMode) => {
             if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
               window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
             }
-            show({ name: "work-new" });
+            show({ name: "work-new", mode: initialMode ?? "work" });
           }}
           onSettleWorkThread={(threadId) => {
             void organizeWorkThread(threadId, { action: "settle" })
@@ -489,6 +615,32 @@ export default function App() {
               .then(() => refreshWorkThreads())
               .catch(() => {});
           }}
+          sidebarMode={sidebarMode}
+          onSidebarModeChange={setSidebarMode}
+          routines={routines}
+          routineHostTimezone={routineHostTimezone}
+          runningRoutineRuns={runningRoutineRuns}
+          settledRoutineRuns={settledRoutineState.items}
+          settledRoutineRunsTotal={settledRoutineState.total}
+          settledRoutineRunsHasMore={settledRoutineState.hasMore}
+          loadingMoreSettledRuns={loadingMoreSettledRuns}
+          unreadFailedRoutineRuns={unreadFailedRoutineRuns}
+          heartbeatPulsing={heartbeatPulsing}
+          onOpenRoutine={(routineId) => {
+            if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
+              window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
+            }
+            setSidebarMode("routines");
+            show({ name: "routine", routineId });
+          }}
+          onOpenRoutineRun={(runId) => {
+            if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
+              window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
+            }
+            setSidebarMode("routines");
+            show({ name: "routine-run", runId });
+          }}
+          onLoadMoreSettledRuns={() => void loadMoreSettledRuns()}
           desktopHost={desktopHost}
           onServerSettings={desktopMode ? () => { setMenu(false); setServerSettingsOpen(true); } : undefined}
         />
@@ -562,10 +714,59 @@ export default function App() {
             onSnapshot={groupChat.onSnapshot} onEditProfile={() => setEditingProfile(true)}
             onEditAgentPet={() => setEditingPet(true)}
             onOpenRemoteAccess={() => show({ name: "settings", section: "remote-access", returnToGroupChat: true })} />
+        ) : page.name === "routine" ? (
+          <RoutineDetailView
+            key={page.routineId}
+            agentKey={key}
+            routineId={page.routineId}
+            onOpenRun={(runId) => {
+              setSidebarMode("routines");
+              show({ name: "routine-run", runId });
+            }}
+            onChanged={() => void refreshRoutines(key)}
+            onCancelled={() => {
+              setSidebarMode("routines");
+              show({ name: "work-new", mode: "routine" });
+            }}
+          />
+        ) : page.name === "routine-run" ? (
+          <RoutineRunView
+            key={page.runId}
+            agentKey={key}
+            runId={page.runId}
+            hostTimezone={routineHostTimezone}
+            onOpenRoutine={(routineId) => {
+              setSidebarMode("routines");
+              show({ name: "routine", routineId });
+            }}
+            onOpenChat={() => show({ name: "chat" })}
+            onChanged={() => void refreshRoutines(key)}
+            onAcknowledged={(updatedRun, unreadCount) => {
+              setUnreadFailedRoutineRuns(unreadCount);
+              setSettledRoutineState((prev) => ({
+                ...prev,
+                items: prev.items.map((item) => (item.id === updatedRun.id ? updatedRun : item)),
+              }));
+            }}
+          />
+        ) : page.name === "work-new" && creationMode === "routine" ? (
+          <NewRoutineView
+            key={`${key}:new-routine`}
+            agentKey={key}
+            agentName={agent?.name || key}
+            hostTimezone={routineHostTimezone}
+            headerSlot={creationModeToggle}
+            onCreated={(created) => {
+              setSidebarMode("routines");
+              void refreshRoutines(key);
+              show({ name: "routine", routineId: created.id });
+            }}
+          />
         ) : page.name === "work-thread" || page.name === "work-new" ? (
           <WorkThreadView
             key={page.name === "work-thread" ? page.threadId : "work-new"}
             threadId={page.name === "work-thread" ? page.threadId : null}
+            newThreadHeader={page.name === "work-new" ? creationModeToggle : undefined}
             onThreadCreated={(threadId) => {
               window.history.replaceState(null, "", `#work/${threadId}`);
               show({ name: "work-thread", threadId });
@@ -614,6 +815,9 @@ export default function App() {
             onRename={() => setRenaming(true)}
             onDeleteAgent={() => setDeletingAgent(true)}
             onAgentName={(name) => setAgent((current) => current?.key === key && current.name !== name ? { ...current, name } : current)}
+            heartbeatPulsing={heartbeatPulsing}
+            onHeartbeatPulsing={setHeartbeatPulsing}
+            onUnreadFailedRoutineRuns={setUnreadFailedRoutineRuns}
             blocked={loading}
             refreshStatus={refreshStatus}
           />
@@ -645,6 +849,11 @@ export default function App() {
           setSelection(null);
           setChain(null);
           setResourceOwner("");
+          setRoutines([]);
+          setRunningRoutineRuns([]);
+          setSettledRoutineState(EMPTY_SETTLED_RUNS);
+          setUnreadFailedRoutineRuns(0);
+          setHeartbeatPulsing(false);
           setPage({ name: "chat" });
           void refreshAgent();
         }}

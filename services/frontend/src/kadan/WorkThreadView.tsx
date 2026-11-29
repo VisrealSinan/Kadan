@@ -63,6 +63,7 @@ const LAST_OPTIONS_KEY = "kadan:work:lastModelOptions";
 
 interface Props {
   threadId: string | null;
+  newThreadHeader?: React.ReactNode;
   onThreadCreated?: (threadId: string) => void;
   onOpenSettings?: () => void;
   onChanged: () => void;
@@ -335,6 +336,7 @@ function ActivityRow({ item, isLive = false }: { item: WorkActivityItem; isLive?
 
 export default function WorkThreadView({
   threadId,
+  newThreadHeader,
   onThreadCreated,
   onOpenSettings,
   onChanged,
@@ -971,6 +973,7 @@ export default function WorkThreadView({
           </div>
         )}
         <div className="work-new-stage">
+          {newThreadHeader}
           <h1 className="work-new-title">
             {project ? (
               <>

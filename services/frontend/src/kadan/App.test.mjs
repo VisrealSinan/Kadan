@@ -76,10 +76,36 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     "./ServerSettings": { default: "ServerSettings", runLocationLabel: (config) => config.mode === "connect" ? config.active_host : "This computer" },
     "./SettingsPage": { default: "SettingsPage" },
     "./WorkThreadView": { default: "WorkThreadView" },
+    "./NewRoutineView": { default: "NewRoutineView" },
+    "./RoutineDetailView": { default: "RoutineDetailView" },
+    "./RoutineRunView": { default: "RoutineRunView" },
     "./work": {
       listWorkThreads: async () => [],
       organizeWorkThread: async () => null,
       parseWorkHash: () => null,
+    },
+    "./routines": {
+      EMPTY_SETTLED_RUNS: { items: [], total: 0, hasMore: false, nextCursor: null, loadedExtraPages: false },
+      mergeSettledRunsRefresh: (_prev, page) => ({
+        items: page.items,
+        total: page.total,
+        hasMore: page.has_more,
+        nextCursor: page.next_cursor,
+        loadedExtraPages: false,
+      }),
+      appendSettledRunsPage: (prev, page) => ({
+        items: [...prev.items, ...page.items],
+        total: page.total,
+        hasMore: page.has_more,
+        nextCursor: page.next_cursor,
+        loadedExtraPages: true,
+      }),
+      listRoutines: async () => {
+        requests.push({ routines: "list" });
+        return { host_timezone: "UTC", items: [] };
+      },
+      listRoutineRuns: async () => ({ items: [], total: 0, has_more: false, next_cursor: null, unread_failed_count: 0 }),
+      getHeartbeatState: async () => ({ agent_key: agent.key, pulsing: false }),
     },
     "./desktop": {
       isDesktopApp: () => false,
@@ -467,4 +493,15 @@ test("a previous agent's chat callback cannot update the newly loaded agent", as
   const chat = view.findAll(node => node.type === "Chat")[0];
   assert.equal(chat.props.agentKey, "other");
   assert.equal(chat.props.chain, otherChain);
+});
+
+test("switching the sidebar to Routines triggers one refresh without duplicating the effect fetch", async () => {
+  const view = await app();
+  const before = view.requests.filter(r => r.routines === "list").length;
+  const sidebar = view.findAll(node => node.type === "Sidebar")[0];
+  sidebar.props.onSidebarModeChange("routines");
+  view.render();
+  await settle();
+  const after = view.requests.filter(r => r.routines === "list").length;
+  assert.equal(after - before, 1);
 });

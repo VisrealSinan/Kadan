@@ -124,6 +124,7 @@ test("Chat passes saved history to export while its draft and optimistic outgoin
     "./presence": {}, "./PetContext": { useAgentPet: () => null },
     "./api": {}, "./uuid": {},
     "./agentRuns": agentRuns,
+    "./routines": { resolveChatPetRestingMood: () => "idle" },
     "./outbox": outbox,
   };
   const exports = {};

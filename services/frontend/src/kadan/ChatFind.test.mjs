@@ -71,6 +71,7 @@ function chat(chain, storageValues = {}) {
     "./PetContext": { useAgentPet: () => null },
     "./api": { agentPath: key => `/agents/${key}`, api: () => new Promise(resolve => { resolveSnapshot = resolve; }) },
     "./agentRuns": agentRuns,
+    "./routines": { resolveChatPetRestingMood: () => "idle" },
     "./uuid": { randomUuid: () => "outgoing" },
     "./outbox": outbox,
     "./attachments": { ChatAttachments: class {
