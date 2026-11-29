@@ -804,6 +804,45 @@ def test_state_snapshot_strictly_bounded_for_hikari_decisions_limits():
     assert len(serialized) <= 16000
 
 
+def test_state_snapshot_keeps_newest_recent_messages_within_budget():
+    now = datetime(2026, 11, 29, 15, 0, tzinfo=UTC)
+    long_messages = [
+        Message(
+            id=uuid4(),
+            role="user" if i % 2 == 0 else "assistant",
+            content=f"MARKER_{i}_START " + ("a" * 260) + f" MARKER_{i}_END",
+            created_at=now - timedelta(minutes=60 - i * 5),
+        )
+        for i in range(1, 7)
+    ]
+    conv = Resource(
+        id=uuid4(),
+        agent_key="nova",
+        kind=ResourceKind.CONVERSATION,
+        title="Long chat",
+        messages=long_messages,
+        version=1,
+        created_at=now - timedelta(hours=2),
+        updated_at=now,
+    )
+
+    snapshot = build_heartbeat_state_snapshot(
+        now=now,
+        conversation=conv,
+        tz=UTC,
+        tz_name="UTC",
+    )
+
+    # Newest messages (6, 5, 4, 3) must be preserved in chronological order, while
+    # the oldest messages (1, 2) are dropped to stay within _RECENT_MESSAGES_BUDGET.
+    assert "MARKER_6_START" in snapshot
+    assert "MARKER_5_START" in snapshot
+    assert "MARKER_1_START" not in snapshot
+    assert "MARKER_2_START" not in snapshot
+    assert snapshot.index("MARKER_5_START") < snapshot.index("MARKER_6_START")
+    assert len(snapshot) <= MAX_HEARTBEAT_STATE_CHARS
+
+
 def test_evaluate_decisions_sends_valid_hikari_payload_without_forbidden_fields():
     seen_bodies: list[dict[str, Any]] = []
 
@@ -920,7 +959,8 @@ def test_heartbeat_skips_when_interactive_chat_or_heartbeat_run_is_active():
     async def check():
         tsuchi = _MockHeartbeatTsuchi(["busy_chat", "busy_hb", "idle_agent"])
         t0 = datetime(2026, 11, 29, 18, 0, tzinfo=UTC)
-        # Active interactive chat run for busy_chat
+        # Active interactive chat run for busy_chat suppresses ALL agents globally
+        # so heartbeat never thrashes against reconcile()'s GPU-protecting preemption.
         tsuchi.agent_runs.append(
             AgentRun(
                 id=uuid4(),
@@ -957,9 +997,27 @@ def test_heartbeat_skips_when_interactive_chat_or_heartbeat_run_is_active():
             inference=fake,
         )
         async with client:
-            assert await hb.tick(now=t0) == 1
-            assert [ev[0] for ev in tsuchi.pulse_events] == ["idle_agent"]
+            # 1. Global interactive-chat deferral: no agent pulses or evaluates while
+            #    any interactive chat run is queued/running.
+            assert await hb.tick(now=t0) == 0
+            assert fake.calls == []
+            assert tsuchi.pulse_events == []
             assert tsuchi.heartbeat_states["busy_chat"].last_heartbeat_at is None
+            assert tsuchi.heartbeat_states["busy_hb"].last_heartbeat_at is None
+            assert tsuchi.heartbeat_states["idle_agent"].last_heartbeat_at is None
+
+            # 2. Once interactive chat completes, per-agent active-heartbeat-run deferral
+            #    still skips busy_hb while evaluating busy_chat and idle_agent.
+            tsuchi.agent_runs[0] = tsuchi.agent_runs[0].model_copy(
+                update={
+                    "status": "completed",
+                    "owner_id": None,
+                    "lease_expires_at": None,
+                }
+            )
+            assert await hb.tick(now=t0) == 2
+            assert [ev[0] for ev in tsuchi.pulse_events] == ["busy_chat", "idle_agent"]
+            assert tsuchi.heartbeat_states["busy_chat"].last_heartbeat_at == t0
             assert tsuchi.heartbeat_states["busy_hb"].last_heartbeat_at is None
             assert tsuchi.heartbeat_states["idle_agent"].last_heartbeat_at == t0
 
@@ -1139,16 +1197,17 @@ def test_heartbeat_clears_pulse_on_decision_error():
 
 def test_heartbeat_rechecks_interactive_chat_before_enqueue_and_cancels_wake():
     async def check():
-        tsuchi = _MockHeartbeatTsuchi(["nova"])
+        tsuchi = _MockHeartbeatTsuchi(["nova", "other"])
         t0 = datetime(2026, 11, 29, 18, 0, tzinfo=UTC)
         client, services = _make_services(tsuchi)
 
         async def arrive_mid_eval(_):
-            # Simulate a user message arriving while /v1/decisions is running!
+            # Simulate a user message arriving (even on another agent sharing the local
+            # worker) while /v1/decisions is running!
             tsuchi.agent_runs.append(
                 AgentRun(
                     id=uuid4(),
-                    agent_key="nova",
+                    agent_key="other",
                     conversation_id=uuid4(),
                     status="queued",
                     version=1,
@@ -1230,6 +1289,68 @@ def test_heartbeat_preempt_cancels_inflight_evaluation_and_clears_live_pulse():
             hb2.preempt("nova")
             await hb2.close()
             assert tsuchi.heartbeat_states["nova"].pulsing is False
+
+    asyncio.run(check())
+
+
+def test_heartbeat_repeated_preempt_does_not_abort_pulse_cleanup():
+    async def check():
+        tsuchi = _MockHeartbeatTsuchi(["nova"])
+        t0 = datetime(2026, 11, 29, 18, 0, tzinfo=UTC)
+        client, services = _make_services(tsuchi)
+        eval_started = asyncio.Event()
+        eval_gate = asyncio.Event()
+        cleanup_started = asyncio.Event()
+        cleanup_release = asyncio.Event()
+        cleanup_aborted = False
+
+        orig_update_pulse = services.routines.update_heartbeat_pulse
+
+        async def tracked_update_pulse(key: str, value: AgentHeartbeatPulseUpdate):
+            nonlocal cleanup_aborted
+            if not value.pulsing:
+                cleanup_started.set()
+                try:
+                    await cleanup_release.wait()
+                except asyncio.CancelledError:
+                    cleanup_aborted = True
+                    raise
+            return await orig_update_pulse(key, value)
+
+        services.routines.update_heartbeat_pulse = tracked_update_pulse  # type: ignore[method-assign]
+
+        async def slow_decision(_):
+            eval_started.set()
+            await eval_gate.wait()
+            return {"should_wake": 0.99}
+
+        hb = AgentHeartbeat(
+            services,
+            agent_keys=lambda: ["nova"],
+            inference=_ScriptedDecisionInference(slow_decision),
+        )
+        async with client:
+            tick_task = asyncio.create_task(hb.tick(now=t0))
+            await asyncio.wait_for(eval_started.wait(), timeout=2.0)
+
+            # First preempt cancels the active evaluation and triggers pulse cleanup.
+            assert hb.preempt() is True
+            await asyncio.wait_for(cleanup_started.wait(), timeout=2.0)
+
+            # Repeated preempt() calls (as reconcile() ticks every 0.5s) must NOT
+            # double-cancel the in-flight pulse-clear HTTP request or duplicate it.
+            assert hb.preempt() is False
+            assert hb.preempt("nova") is False
+
+            cleanup_release.set()
+            result = await asyncio.wait_for(tick_task, timeout=2.0)
+            assert result == 0
+            assert cleanup_aborted is False
+            assert tsuchi.heartbeat_states["nova"].pulsing is False
+            assert tsuchi.pulse_events == [
+                ("nova", True, HEARTBEAT_PULSE_TTL_SECONDS),
+                ("nova", False, 15),
+            ]
 
     asyncio.run(check())
 

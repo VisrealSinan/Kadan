@@ -182,6 +182,33 @@ def _join_bounded_section(
     return "\n".join(out)
 
 
+def _join_bounded_recent_section(
+    header: str,
+    lines: Sequence[str],
+    *,
+    max_chars: int,
+    empty_text: str,
+) -> str:
+    """Join lines chronologically while preserving the newest lines within max_chars."""
+    if not lines:
+        section = f"{header}\n{empty_text}"
+        return section[:max_chars] if len(section) > max_chars else section
+    selected_reversed: list[str] = []
+    used = len(header)
+    for line in reversed(lines):
+        candidate_len = used + 1 + len(line)
+        if candidate_len <= max_chars:
+            selected_reversed.append(line)
+            used = candidate_len
+            continue
+        remaining = max_chars - used - 1
+        if not selected_reversed and remaining >= 24:
+            selected_reversed.append(line[: remaining - 1].rstrip() + "…")
+        break
+    selected_reversed.reverse()
+    return "\n".join([header, *selected_reversed])
+
+
 def heartbeat_idempotency_key(agent_key: str, now: datetime) -> str:
     """Deterministic per-minute idempotency key so duplicate ticks cannot double-enqueue."""
     minute_bucket = now.astimezone(UTC).strftime("%Y%m%dT%H%MZ")
@@ -422,7 +449,7 @@ def build_heartbeat_state_snapshot(
         speaker = "User" if msg.role == "user" else "Assistant"
         excerpt = _collapse(msg.content, _MESSAGE_EXCERPT_CHARS)
         recent_msg_lines.append(f"- [{stamp}] {speaker}: {excerpt or '(empty)'}")
-    recent_block = _join_bounded_section(
+    recent_block = _join_bounded_recent_section(
         "Recent primary chat:",
         recent_msg_lines,
         max_chars=_RECENT_MESSAGES_BUDGET,
@@ -584,9 +611,11 @@ class AgentHeartbeat:
         preempted = False
         task = self._active_work
         active_key = self._active_agent_key
+        task_active = task is not None and not task.done()
+        already_cancelling = task_active and bool(task.cancelling())
         if (
-            task is not None
-            and not task.done()
+            task_active
+            and not already_cancelling
             and (agent_key is None or active_key == agent_key)
         ):
             logger.info(
@@ -604,8 +633,8 @@ class AgentHeartbeat:
             if expiry > now_mono and (agent_key is None or key == agent_key)
         ]
         for key in live_keys:
-            # If the cancelled active task is already clearing this agent's pulse, don't duplicate.
-            if preempted and key == active_key:
+            # If the cancelling active task is already clearing this agent's pulse, don't duplicate.
+            if (preempted or already_cancelling) and key == active_key:
                 continue
             self._pulsed_until.pop(key, None)
             self._schedule_pulse_clear(key)
@@ -627,7 +656,7 @@ class AgentHeartbeat:
         self._stopping = True
         self.wakeup.set()
         active = self._active_work
-        if active is not None and not active.done():
+        if active is not None and not active.done() and not active.cancelling():
             active.cancel()
         if self._task is not None:
             self._task.cancel()
@@ -800,10 +829,10 @@ class AgentHeartbeat:
                 build_heartbeat_decision_questions(),
             )
 
-            # Re-check interactive chat activity right before acting so a user message
-            # that arrived during evaluation cancels any heartbeat wake-up cleanly.
+            # Re-check interactive chat activity right before acting so any user message
+            # that arrived during evaluation cancels this heartbeat wake-up cleanly.
             active_chat_agents = await self._active_chat_agent_keys()
-            if agent_key in active_chat_agents:
+            if active_chat_agents:
                 if pulsed:
                     await self._clear_pulse_best_effort(agent_key)
                 logger.info(
@@ -900,13 +929,12 @@ class AgentHeartbeat:
             return 0
 
         active_chat_agents = await self._active_chat_agent_keys()
+        if active_chat_agents:
+            return 0
         evaluated_count = 0
         soonest_wait: float | None = None
 
         for agent_key in agent_keys:
-            if agent_key in active_chat_agents:
-                continue
-
             try:
                 hb_state = await self.services.routines.get_heartbeat_state(agent_key)
             except ServiceError as error:
