@@ -1,10 +1,13 @@
 """Hikari model loading controls, separate from versioned inference endpoints."""
 
 from typing import Literal
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from api.services.inference_errors import InferenceFailure
+
+from api.pydantic_models.inference import InferenceProgress
 from api.services.inference import inference
+from api.services.inference_errors import InferenceFailure
 
 router = APIRouter(prefix="/model-lifecycle", tags=["Model lifecycle"])
 
@@ -18,6 +21,7 @@ class ModelLifecycleStatus(BaseModel):
     effective_context_limit: int | None = None
     supported_context_limit: int | None = None
     max_output_tokens: int | None = None
+    inference_progress: InferenceProgress | None = None
 
 
 @router.get("", operation_id="getModelLifecycleStatus")

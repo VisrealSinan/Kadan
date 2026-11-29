@@ -505,6 +505,52 @@ def test_priority_and_visible_text_deltas():
     assert deltas == ["Hello ", "world!"]
 
 
+def test_agent_inference_fires_on_stream_open_only_on_accepted_event_stream():
+    events = []
+
+    async def on_open():
+        events.append("open")
+
+    async def on_delta(text: str):
+        events.append(f"delta:{text}")
+
+    async def check():
+        stream = chunk("Hi") + chunk(finish="stop") + "data: [DONE]\n\n"
+        responses = [
+            httpx.Response(503, json={"detail": "Busy"}),
+            httpx.Response(
+                200, text=stream, headers={"content-type": "text/event-stream"}
+            ),
+        ]
+
+        def respond(request):
+            return responses.pop(0)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            inference = AgentInference(client, "http://hikari")
+            with pytest.raises(ServiceError):
+                await inference.call(
+                    [HumanMessage(content="Hi")],
+                    "inkling-2-mini-iq4-nl",
+                    "kadan:test:conversation",
+                    TOOLS,
+                    on_stream_open=on_open,
+                    on_text_delta=on_delta,
+                )
+            assert events == []
+            await inference.call(
+                [HumanMessage(content="Hi")],
+                "inkling-2-mini-iq4-nl",
+                "kadan:test:conversation",
+                TOOLS,
+                on_stream_open=on_open,
+                on_text_delta=on_delta,
+            )
+
+    asyncio.run(check())
+    assert events == ["open", "delta:Hi"]
+
+
 def test_hikari_chat_model_rejects_unknown_content_parts():
     with pytest.raises(TypeError):
         HikariChatModel._wire_messages([HumanMessage(content=[{"type": "unknown"}])])

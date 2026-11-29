@@ -2091,3 +2091,50 @@ def test_persona_chat_routes_to_abliterated_via_task_class_when_available(bounda
     asyncio.run(boundary.controller.process(boundary.current))
     assert seen_calls == [(None, "persona_chat")]
     assert boundary.current.status == "completed"
+
+
+def test_read_at_persists_when_stream_opens_and_stays_unset_on_pre_inference_failure(
+    boundary,
+):
+    observed = []
+
+    async def infer(
+        messages,
+        model_id,
+        conversation_key,
+        tools,
+        *,
+        priority="interactive",
+        on_stream_open=None,
+        **kwargs,
+    ):
+        observed.append(("before_open", boundary.current.read_at))
+        assert on_stream_open is not None
+        await on_stream_open()
+        observed.append(("after_open", boundary.current.read_at))
+        return RunCall(command=send(content="Read and replied", end_run=True))
+
+    boundary.controller.inference = SimpleNamespace(call=infer)
+    asyncio.run(boundary.controller.process(boundary.current))
+    assert observed[0] == ("before_open", None)
+    assert observed[1][0] == "after_open"
+    assert observed[1][1] is not None
+    assert boundary.current.read_at == observed[1][1]
+    assert boundary.current.status == "completed"
+    assert boundary.current.error is None
+
+
+def test_read_at_remains_unset_when_inference_unavailable(boundary):
+    async def unavailable():
+        return SimpleNamespace(
+            state="unavailable",
+            model_id=None,
+            context_limit=None,
+            message="Hikari is offline.",
+        )
+
+    boundary.inference_status = unavailable
+    asyncio.run(boundary.controller.process(boundary.current))
+    assert boundary.current.status == "completed"
+    assert boundary.current.error == "Hikari is offline."
+    assert boundary.current.read_at is None

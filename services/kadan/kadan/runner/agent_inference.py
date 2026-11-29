@@ -146,6 +146,9 @@ class HikariChatModel(BaseChatModel):
     on_text_delta: Callable[[str], Awaitable[None]] | None = Field(
         default=None, exclude=True
     )
+    on_stream_open: Callable[[], Awaitable[None]] | None = Field(
+        default=None, exclude=True
+    )
 
     @field_validator(
         "temperature",
@@ -305,6 +308,8 @@ class HikariChatModel(BaseChatModel):
                     raise ServiceError(
                         "Hikari did not return a chat stream.", 502, "invalid_stream"
                     )
+                if self.on_stream_open is not None:
+                    await self.on_stream_open()
                 async for data in stream_data(response.aiter_lines()):
                     if data == "[DONE]":
                         done = True
@@ -411,6 +416,7 @@ class AgentInference:
         weight_variant: WeightVariant | None = None,
         task_class: TaskClass | None = None,
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+        on_stream_open: Callable[[], Awaitable[None]] | None = None,
     ) -> RunCall:
         resolved_variant = resolve_task_weight_variant(
             task_class=task_class, weight_variant=weight_variant
@@ -431,6 +437,7 @@ class AgentInference:
             presence_penalty=presence_penalty,
             seed=seed,
             on_text_delta=on_text_delta,
+            on_stream_open=on_stream_open,
         ).bind_tools(tools)
         response = await model.ainvoke(messages)
         if not response.tool_calls:

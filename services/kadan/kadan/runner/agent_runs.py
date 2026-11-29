@@ -1444,6 +1444,7 @@ class AgentRuns(RunClient):
         tools: list[StructuredTool],
         *,
         task_class: Literal["persona_chat", "harness"] | None = None,
+        on_stream_open: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[RunCall, ToolCommand, ArgumentRejection | None]:
         started = monotonic()
         logger.info(
@@ -1493,6 +1494,8 @@ class AgentRuns(RunClient):
             }
             if task_class is not None:
                 call_kwargs["task_class"] = task_class
+            if on_stream_open is not None:
+                call_kwargs["on_stream_open"] = on_stream_open
             call = await self.inference.call(
                 messages,
                 model_id,
@@ -1559,6 +1562,20 @@ class AgentRuns(RunClient):
             call: RunCall | None = None
             command = None
             rejection = None
+            marked_read = run.read_at is not None
+
+            async def mark_read() -> None:
+                nonlocal run, marked_read
+                if marked_read or run.trigger_message_id is None:
+                    return
+                try:
+                    run = await self.update(run, read_at=datetime.now(UTC))
+                    marked_read = True
+                except ServiceError as error:
+                    if is_lease_lost(error):
+                        raise
+                    logger.debug("Skipping transient read_at update for run=%s", run.id)
+
             for attempt in range(MAX_ERROR_RETRIES + 1):
                 if attempt > 0:
                     run = await self.owned(run)
@@ -1582,6 +1599,11 @@ class AgentRuns(RunClient):
                         None if abliterated_available else status.model_id,
                         tools,
                         task_class="persona_chat" if abliterated_available else None,
+                        on_stream_open=(
+                            mark_read
+                            if run.trigger_message_id is not None and not marked_read
+                            else None
+                        ),
                     )
                     break
                 except (ServiceError, ValidationError, OSError) as error:
@@ -1609,6 +1631,11 @@ class AgentRuns(RunClient):
                     else:
                         retry_messages = []
             assert call is not None and command is not None
+            read_update = (
+                {"read_at": datetime.now(UTC)}
+                if run.trigger_message_id is not None and not marked_read
+                else {}
+            )
             if rejection is not None:
                 # A rejection is feedback, never a pending assistant action. Save
                 # it atomically so restart cannot replay it or reset the budget.
@@ -1622,6 +1649,7 @@ class AgentRuns(RunClient):
                             data=rejection.model_dump(mode="json"),
                         ),
                     ],
+                    **read_update,
                 )
                 return {"run": run, "command": None, "replayed": False}
         if not replayed:
@@ -1632,6 +1660,7 @@ class AgentRuns(RunClient):
                     *run.transcript,
                     call,
                 ],
+                **read_update,
             )
         return {"run": run, "command": command, "replayed": replayed}
 

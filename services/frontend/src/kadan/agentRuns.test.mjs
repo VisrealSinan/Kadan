@@ -57,7 +57,7 @@ test("loading clears without treating a resident model as proof of prompt proces
   assert.equal(responseProgress(runs, { state: "unavailable", model_state: "loading" }), "Waiting for response…");
 });
 
-test("Reading… is shown only while a running response reports an active reading stage", () => {
+test("Reading… is shown only while a running response has a ready model in the reading stage", () => {
   const running = [{ status: "running" }];
   assert.equal(
     responseProgress(running, { state: "ready", model_state: "ready", inference_stage: "reading" }),
@@ -72,6 +72,10 @@ test("Reading… is shown only while a running response reports an active readin
     "Getting the chat model ready…",
   );
   assert.equal(
+    responseProgress(running, { state: "ready", model_state: "unloaded", inference_stage: "reading" }),
+    "Waiting for response…",
+  );
+  assert.equal(
     responseProgress([{ status: "queued" }], { state: "ready", model_state: "ready", inference_stage: "reading" }),
     "Response queued…",
   );
@@ -81,48 +85,75 @@ test("Reading… is shown only while a running response reports an active readin
   );
 });
 
-test("message receipt transitions from Sending… to Delivered to Read only when the message's run starts or completes", () => {
+test("message receipt transitions cleanly without cold-start flicker, offline false reads, or failed-run false reads", () => {
   const outgoing = { id: "u1", role: "user" };
   const saved = { id: "u1", role: "user" };
-  const readyHikari = { state: "ready", model_state: "ready" };
+  const readyLocal = { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "ready" };
+  const readySubscription = { state: "ready", model_id: null, model_state: null };
+  const readAt = "2026-10-23T10:00:01Z";
 
-  assert.equal(messageReceipt("chat", [], -1, null, [], readyHikari), null);
-  assert.equal(messageReceipt("chat", [outgoing], 0, outgoing, [], readyHikari), "Sending…");
-  assert.equal(messageReceipt("chat", [saved], 0, null, [], readyHikari), "Delivered");
+  assert.equal(messageReceipt("chat", [], -1, null, [], readyLocal), null);
+  assert.equal(messageReceipt("chat", [outgoing], 0, outgoing, [], readyLocal, false), "Sending…");
+  assert.equal(messageReceipt("chat", [saved], 0, null, [], readyLocal, false), null);
+  assert.equal(messageReceipt("chat", [saved], 0, null, [], readyLocal, true), "Delivered");
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "queued" }], readyHikari),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "queued" }], readyLocal),
     "Delivered",
   );
+  // Running in prepare() before Hikari accepts the stream (read_at unset) stays Delivered.
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running" }], { state: "ready", model_state: "loading" }),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running", read_at: null }], readyLocal),
     "Delivered",
   );
+  // Cold-start unloaded/loading/downloading/error/unavailable/unknown states never mark Read.
+  for (const hikari of [
+    undefined,
+    { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "unloaded" },
+    { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "loading" },
+    { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "offloaded" },
+    { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "error" },
+    { state: "model_required", model_id: "inkling-2-mini-iq4-nl", download_state: "downloading" },
+    { state: "model_required", model_id: "inkling-2-mini-iq4-nl", download_state: "not_downloaded" },
+    { state: "unavailable", model_id: null },
+  ]) {
+    assert.equal(
+      messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running", read_at: readAt }], hikari),
+      "Delivered",
+    );
+  }
+  // Ready local model and ready subscription mark Read once the stream opens (read_at set).
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running" }], { state: "model_required", download_state: "downloading" }),
-    "Delivered",
-  );
-  assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running" }], readyHikari),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running", read_at: readAt }], readyLocal),
     "Read",
   );
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "completed" }], readyHikari),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running", read_at: readAt }], readySubscription),
     "Read",
   );
+  // Clean completions (including historical runs without read_at) are Read.
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "cancelled" }], readyHikari),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "completed", error: null }], readyLocal),
+    "Read",
+  );
+  // 1-on-1 failure recovery completes with error != null and must stay Delivered.
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "completed", error: "Hikari offline" }], readyLocal),
     "Delivered",
   );
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "failed" }], readyHikari),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "cancelled", error: null }], readyLocal),
     "Delivered",
   );
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "other", trigger_message_id: "u1", status: "completed" }], readyHikari),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "failed", error: "Failed" }], readyLocal),
     "Delivered",
   );
   assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "older", status: "completed" }], readyHikari),
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "other", trigger_message_id: "u1", status: "completed", error: null }], readyLocal),
+    "Delivered",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "older", status: "completed", error: null }], readyLocal),
     "Delivered",
   );
 });

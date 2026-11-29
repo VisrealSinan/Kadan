@@ -1996,6 +1996,16 @@
             ],
             "title": "Error"
           },
+          "inference_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InferenceProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "max_output_tokens": {
             "anyOf": [
               {

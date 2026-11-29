@@ -950,6 +950,11 @@ class Repository:
                 {
                     **current.model_dump(),
                     **value.model_dump(),
+                    "read_at": (
+                        current.read_at
+                        if current.read_at is not None
+                        else value.read_at
+                    ),
                     "version": current.version + 1,
                     "updated_at": now,
                 }

@@ -109,6 +109,7 @@ export interface AgentRun {
   delivered_message_ids: string[];
   draft?: string | null;
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  read_at?: string | null;
   error: string | null;
   created_at: string;
   updated_at: string;

@@ -32,17 +32,14 @@ class HikariSubscriptions(BaseModel):
     capabilities: HikariCapabilityProviders
 
 
-class HikariModelLifecycle(BaseModel):
-    state: Literal["unloaded", "loading", "ready", "offloaded", "unloading", "error"]
-    model_id: str | None = None
-
-
 class HikariInferenceProgress(BaseModel):
     workload: str | None = None
     stage: str | None = None
 
 
-class HikariMetrics(BaseModel):
+class HikariModelLifecycle(BaseModel):
+    state: Literal["unloaded", "loading", "ready", "offloaded", "unloading", "error"]
+    model_id: str | None = None
     inference_progress: HikariInferenceProgress | None = None
 
 

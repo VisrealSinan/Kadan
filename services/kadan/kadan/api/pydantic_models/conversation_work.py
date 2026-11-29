@@ -17,6 +17,7 @@ class AgentRunSummary(BaseModel):
     delivered_message_ids: list[UUID]
     draft: str | None = None
     status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    read_at: datetime | None = None
     error: str | None
     created_at: datetime
     updated_at: datetime

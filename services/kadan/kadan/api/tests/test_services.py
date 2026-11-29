@@ -113,8 +113,6 @@ class Boundary:
             )
         if request.url.path == "/v1/models":
             return httpx.Response(200, json=self.settings)
-        if request.url.path == "/v1/metrics":
-            return httpx.Response(200, json={"inference_progress": None})
         if request.url.path == "/api/health":
             return httpx.Response(200, json={"status": "ok"})
         if request.url.path.endswith(f"/{PERSONA_ID}") and request.method == "GET":
@@ -507,136 +505,75 @@ def test_status_reports_whether_the_selected_model_is_loaded(lifecycle, state):
 
 
 @pytest.mark.parametrize(
-    ("metrics", "expected_stage"),
+    ("progress", "expected_stage"),
     [
-        (
-            httpx.Response(
-                200,
-                json={
-                    "inference_progress": {
-                        "workload": "llm",
-                        "stage": "prefill_begin",
-                    }
-                },
-            ),
-            "reading",
-        ),
-        (
-            httpx.Response(
-                200,
-                json={
-                    "inference_progress": {
-                        "workload": "llm",
-                        "stage": "prefill_layer",
-                    }
-                },
-            ),
-            "reading",
-        ),
-        (
-            httpx.Response(
-                200,
-                json={
-                    "inference_progress": {
-                        "workload": "llm",
-                        "stage": "prefill_chunk",
-                    }
-                },
-            ),
-            "reading",
-        ),
-        (
-            httpx.Response(
-                200,
-                json={
-                    "inference_progress": {
-                        "workload": "llm",
-                        "stage": "prefill_token",
-                    }
-                },
-            ),
-            "reading",
-        ),
-        (
-            httpx.Response(
-                200,
-                json={
-                    "inference_progress": {
-                        "workload": "llm",
-                        "stage": "decode_token",
-                    }
-                },
-            ),
-            "responding",
-        ),
-        (
-            httpx.Response(
-                200,
-                json={
-                    "inference_progress": {
-                        "workload": "llm",
-                        "stage": "evaluating",
-                    }
-                },
-            ),
-            None,
-        ),
-        (
-            httpx.Response(
-                200,
-                json={
-                    "inference_progress": {
-                        "workload": "image",
-                        "stage": "prefill_layer",
-                    }
-                },
-            ),
-            None,
-        ),
-        (httpx.Response(200, json={"inference_progress": None}), None),
-        (httpx.Response(503, json={"detail": "Busy"}), None),
+        ({"workload": "llm", "stage": "prefill_begin"}, "reading"),
+        ({"workload": "llm", "stage": "prefill_layer"}, "reading"),
+        ({"workload": "llm", "stage": "prefill_chunk"}, "reading"),
+        ({"workload": "llm", "stage": "prefill_token"}, "reading"),
+        ({"workload": "llm", "stage": "decode_token"}, "responding"),
+        ({"workload": "llm", "stage": "evaluating"}, None),
+        ({"workload": "image", "stage": "prefill_layer"}, None),
+        (None, None),
     ],
 )
-def test_status_forwards_active_llm_inference_stage(metrics, expected_stage):
+def test_status_forwards_active_llm_inference_stage_from_lifecycle_without_metrics(
+    progress, expected_stage
+):
     boundary = Boundary()
+    seen_paths = []
 
     def transport(request):
+        seen_paths.append(request.url.path)
         if request.url.path == "/model-lifecycle":
             return httpx.Response(
-                200, json={"state": "ready", "model_id": "inkling-2-mini-iq4-nl"}
+                200,
+                json={
+                    "state": "ready",
+                    "model_id": "inkling-2-mini-iq4-nl",
+                    "inference_progress": progress,
+                },
             )
-        if request.url.path == "/v1/metrics":
-            return metrics
         return boundary(request)
 
     status = run(transport, lambda service: service.status())
     assert status.hikari.state == "ready"
     assert status.hikari.model_state == "ready"
     assert status.hikari.inference_stage == expected_stage
+    assert "/v1/metrics" not in seen_paths
 
 
-def test_status_suppresses_inference_stage_while_model_is_loading():
+@pytest.mark.parametrize(
+    ("lifecycle_state", "model_id", "expected_model_state"),
+    [
+        ("loading", "inkling-2-mini-iq4-nl", "loading"),
+        ("unloaded", "inkling-2-mini-iq4-nl", "unloaded"),
+        ("error", "inkling-2-mini-iq4-nl", "error"),
+        ("ready", "other-model", "unloaded"),
+    ],
+)
+def test_status_suppresses_inference_stage_when_model_is_not_ready(
+    lifecycle_state, model_id, expected_model_state
+):
     boundary = Boundary()
 
     def transport(request):
         if request.url.path == "/model-lifecycle":
             return httpx.Response(
-                200, json={"state": "loading", "model_id": "inkling-2-mini-iq4-nl"}
-            )
-        if request.url.path == "/v1/metrics":
-            return httpx.Response(
                 200,
                 json={
+                    "state": lifecycle_state,
+                    "model_id": model_id,
                     "inference_progress": {
                         "workload": "llm",
                         "stage": "prefill_layer",
-                    }
+                    },
                 },
             )
         return boundary(request)
 
     status = run(transport, lambda service: service.status())
-    assert status.hikari.model_state == "loading"
+    assert status.hikari.model_state == expected_model_state
     assert status.hikari.inference_stage is None
 
 
