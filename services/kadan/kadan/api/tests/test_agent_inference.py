@@ -613,31 +613,26 @@ def test_complete_text_reuse_prefix_false_omits_conversation_id():
         assert payload["priority"] == "background"
 
 
-def test_evaluate_decisions_local_and_subscription_fallback():
+def test_evaluate_decisions_calls_local_hikari_decisions():
     seen = []
 
     async def check():
         def respond(request):
             body = json.loads(request.content)
             seen.append((request.url.path, body))
-            if request.url.path == "/v1/decisions":
-                return httpx.Response(
-                    200,
-                    json={
-                        "answers": [
-                            {
-                                "key": "should_save_memory",
-                                "type": "Noul",
-                                "value": 0.87,
-                            },
-                            {"key": "is_core_memory", "type": "Noul", "value": 0.12},
-                        ]
-                    },
-                )
+            assert request.url.path == "/v1/decisions"
             return httpx.Response(
                 200,
-                text=completed('{"should_save_memory": 0.9, "is_core_memory": false}'),
-                headers={"content-type": "text/event-stream"},
+                json={
+                    "answers": [
+                        {
+                            "key": "should_save_memory",
+                            "type": "Noul",
+                            "value": 0.87,
+                        },
+                        {"key": "is_core_memory", "type": "Noul", "value": 0.12},
+                    ]
+                },
             )
 
         questions = [
@@ -654,31 +649,20 @@ def test_evaluate_decisions_local_and_subscription_fallback():
         ]
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             inference = AgentInference(client, "http://hikari")
-            local_scores = await inference.evaluate_decisions(
+            scores = await inference.evaluate_decisions(
                 "User: I live in Seattle.",
                 questions,
-                use_local_decisions=True,
-                model_id="inkling-2-mini-iq4-nl",
             )
-            fallback_scores = await inference.evaluate_decisions(
-                "User: I live in Seattle.",
-                questions,
-                use_local_decisions=False,
-                model_id=None,
-            )
-            return local_scores, fallback_scores
+            empty = await inference.evaluate_decisions("   ", questions)
+            return scores, empty
 
-    local_scores, fallback_scores = asyncio.run(check())
-    assert local_scores == {"should_save_memory": 0.87, "is_core_memory": 0.12}
-    assert fallback_scores == {"should_save_memory": 0.9, "is_core_memory": 0.0}
+    scores, empty = asyncio.run(check())
+    assert scores == {"should_save_memory": 0.87, "is_core_memory": 0.12}
+    assert empty == {}
+    assert len(seen) == 1
     assert seen[0][0] == "/v1/decisions"
-    assert seen[1][0] == "/v1/chat/completions"
-    assert seen[1][1]["reuse_prefix"] is False
-    assert "conversation_id" not in seen[1][1]
-    assert seen[1][1]["priority"] == "background"
-    assert seen[1][1]["max_tokens"] == 512
-    assert seen[1][1]["reasoning_tokens"] == 128
-    assert seen[1][1]["reasoning_effort"] == "low"
+    assert seen[0][1]["state"] == "User: I live in Seattle."
+    assert len(seen[0][1]["questions"]) == 2
 
 
 def test_complete_text_and_chat_model_send_optional_token_and_reasoning_caps():

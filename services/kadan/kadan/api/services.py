@@ -18,7 +18,6 @@ from .pydantic_models.inference import (
     HikariInferenceProgress,
     HikariModelLifecycle,
     HikariModels,
-    HikariSubscriptions,
     InferenceStage,
 )
 from .pydantic_models.resources import Agent, Memory, Message, Resource, ResourceKind
@@ -373,16 +372,6 @@ class LocalServices:
 
     async def inference_status(self) -> InferenceState:
         try:
-            providers = HikariSubscriptions.model_validate(
-                await self.json_request("Hikari", "GET", "/v1/subscriptions")
-            )
-            if providers.capabilities.language != "local":
-                # Hikari routes omitted-model chat requests to the user's subscription.
-                return InferenceState(
-                    state="ready",
-                    model_id=None,
-                    message=f"Chat uses your {'ChatGPT' if providers.capabilities.language == 'codex' else providers.capabilities.language.title()} subscription.",
-                )
             catalog = HikariModels.model_validate(
                 await self.json_request("Hikari", "GET", "/v1/models")
             )
@@ -443,15 +432,6 @@ class LocalServices:
 
     async def image_inference_status(self) -> InferenceState:
         try:
-            providers = HikariSubscriptions.model_validate(
-                await self.json_request("Hikari", "GET", "/v1/subscriptions")
-            )
-            if providers.capabilities.image != "local":
-                return InferenceState(
-                    state="ready",
-                    model_id=None,
-                    message="Image generation uses your ChatGPT subscription.",
-                )
             catalog = HikariModels.model_validate(
                 await self.json_request("Hikari", "GET", "/v1/models")
             )
@@ -495,10 +475,9 @@ class LocalServices:
                 model_id=model.id,
                 download_state=model.status,
                 message=(
-                    "Image generation is not set up yet because the image model has not been "
+                    "Image generation is not set up yet because the local image model has not been "
                     "downloaded. Tell the user to open Kadan Server, go to AI models, "
-                    "and either download Images or sign in to ChatGPT under "
-                    "'Use a subscription instead' and switch Images to ChatGPT."
+                    "and download Images."
                 ),
             )
         except (ServiceError, ValidationError):

@@ -311,7 +311,6 @@ class MemoryQueue:
         status = await self.services.inference_status()
         if status.state != "ready":
             return 0
-        use_local_decisions = status.model_id is not None
 
         agent_keys = await self._resolve_agent_keys()
         if not agent_keys:
@@ -363,7 +362,6 @@ class MemoryQueue:
                         conversation=conversation,
                         new_messages=new_messages,
                         model_id=status.model_id,
-                        use_local_decisions=use_local_decisions,
                     ),
                     name=f"memory-queue-work-{agent_key}",
                 )
@@ -420,7 +418,6 @@ class MemoryQueue:
         conversation: Resource,
         new_messages: list[Message],
         model_id: str | None,
-        use_local_decisions: bool,
     ) -> bool:
         last_message_id = new_messages[-1].id
         # If the unprocessed slice has no user messages (e.g. initial onboarding greeting),
@@ -458,8 +455,6 @@ class MemoryQueue:
         scores = await self.inference.evaluate_decisions(
             decision_state,
             questions,
-            use_local_decisions=use_local_decisions,
-            model_id=model_id,
         )
         save_memory = scores.get("should_save_memory", 0.0) >= self.decision_threshold
         is_core = scores.get("is_core_memory", 0.0) >= self.decision_threshold

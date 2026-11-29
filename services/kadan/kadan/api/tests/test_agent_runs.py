@@ -1058,10 +1058,9 @@ def test_generate_image_without_downloaded_model_returns_user_instructions(
             model_id="flux.2-klein-4b",
             download_state="not_downloaded",
             message=(
-                "Image generation is not set up yet because the image model has not been "
+                "Image generation is not set up yet because the local image model has not been "
                 "downloaded. Tell the user to open Kadan Server, go to AI models, "
-                "and either download Images or sign in to ChatGPT under "
-                "'Use a subscription instead' and switch Images to ChatGPT."
+                "and download Images."
             ),
         )
 

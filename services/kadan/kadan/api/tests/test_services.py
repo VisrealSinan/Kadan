@@ -102,15 +102,10 @@ class Boundary:
         self.inference_body = None
         self.assistant_conflict = False
         self.inference_status = 200
-        self.language = "local"
         self.note_conflict = False
 
     def __call__(self, request):
         self.requests.append((request.method, request.url.path))
-        if request.url.path == "/v1/subscriptions":
-            return httpx.Response(
-                200, json={"capabilities": {"language": self.language}}
-            )
         if request.url.path == "/v1/models":
             return httpx.Response(200, json=self.settings)
         if request.url.path == "/api/health":
@@ -167,18 +162,7 @@ def test_readiness_uses_actual_active_language_checkpoint(settings, state):
     boundary = Boundary(settings=settings)
     status = run(boundary, lambda service: service.inference_status())
     assert status.state == state
-    assert boundary.requests == [("GET", "/v1/subscriptions"), ("GET", "/v1/models")]
-
-
-@pytest.mark.parametrize("provider", ["claude", "codex"])
-def test_subscription_language_is_ready_without_local_download(provider):
-    boundary = Boundary(settings={"models": []})
-    boundary.language = provider
-    status = run(boundary, lambda service: service.inference_status())
-    assert status.state == "ready"
-    assert status.model_id is None
-    assert {"claude": "Claude", "codex": "ChatGPT"}[provider] in status.message
-    assert boundary.requests == [("GET", "/v1/subscriptions")]
+    assert boundary.requests == [("GET", "/v1/models")]
 
 
 @pytest.mark.parametrize(
@@ -246,8 +230,6 @@ def test_active_inkling_requires_its_own_downloaded_worker(
     async def check():
         def boundary(request):
             assert request.method == "GET"
-            if request.url.path == "/v1/subscriptions":
-                return httpx.Response(200, json={"capabilities": {"language": "local"}})
             assert request.url.path == "/v1/models"
             return httpx.Response(
                 200, json={"models": models, "selected_model_id": selected}
@@ -266,7 +248,6 @@ def test_active_inkling_requires_its_own_downloaded_worker(
 
 @pytest.mark.parametrize(
     (
-        "image_provider",
         "models",
         "expected_state",
         "expected_download",
@@ -274,14 +255,6 @@ def test_active_inkling_requires_its_own_downloaded_worker(
     ),
     [
         (
-            "codex",
-            [],
-            "ready",
-            None,
-            "ChatGPT",
-        ),
-        (
-            "local",
             [
                 {
                     "id": "flux.2-klein-4b",
@@ -295,7 +268,6 @@ def test_active_inkling_requires_its_own_downloaded_worker(
             "ready",
         ),
         (
-            "local",
             [
                 {
                     "id": "flux.2-klein-4b",
@@ -309,7 +281,6 @@ def test_active_inkling_requires_its_own_downloaded_worker(
             "Kadan Server",
         ),
         (
-            "local",
             [
                 {
                     "id": "flux.2-klein-4b",
@@ -323,7 +294,6 @@ def test_active_inkling_requires_its_own_downloaded_worker(
             "currently downloading",
         ),
         (
-            "local",
             [
                 {
                     "id": "flux.2-klein-4b",
@@ -339,17 +309,11 @@ def test_active_inkling_requires_its_own_downloaded_worker(
     ],
 )
 def test_image_inference_status_reports_readiness_and_setup_guidance(
-    image_provider, models, expected_state, expected_download, expected_text
+    models, expected_state, expected_download, expected_text
 ):
     async def check():
         def boundary(request):
-            if request.url.path == "/v1/subscriptions":
-                return httpx.Response(
-                    200,
-                    json={
-                        "capabilities": {"language": "local", "image": image_provider}
-                    },
-                )
+            assert request.method == "GET"
             assert request.url.path == "/v1/models"
             return httpx.Response(200, json={"models": models})
 
@@ -359,6 +323,8 @@ def test_image_inference_status_reports_readiness_and_setup_guidance(
             assert status.state == expected_state
             assert status.download_state == expected_download
             assert expected_text in status.message
+            assert "ChatGPT" not in status.message
+            assert "subscription" not in status.message.lower()
 
     asyncio.run(check())
 
@@ -447,8 +413,6 @@ def test_docker_status_requests_internal_origins_and_returns_browser_links(unava
             raise httpx.ConnectError("offline", request=request)
         if request.url.host == "tsuchi-api":
             return httpx.Response(200, json={"status": "ok"})
-        if request.url.path == "/v1/subscriptions":
-            return httpx.Response(200, json={"capabilities": {"language": "local"}})
         return httpx.Response(200, json={"models": []})
 
     async def status():
@@ -463,8 +427,7 @@ def test_docker_status_requests_internal_origins_and_returns_browser_links(unava
     result = asyncio.run(status())
     assert set(requests) == {
         "http://tsuchi-api:8000/api/health",
-        "http://hikari-api:8000/v1/subscriptions",
-        *(() if unavailable else ("http://hikari-api:8000/v1/models",)),
+        "http://hikari-api:8000/v1/models",
     }
     assert result.tsuchi.state == ("unavailable" if unavailable else "ready")
     assert result.hikari.state == "unavailable"

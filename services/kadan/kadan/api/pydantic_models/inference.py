@@ -23,15 +23,6 @@ class HikariModels(BaseModel):
     selected_model_id: str | None = None
 
 
-class HikariCapabilityProviders(BaseModel):
-    language: Literal["local", "claude", "codex"] = "local"
-    image: Literal["local", "codex"] = "local"
-
-
-class HikariSubscriptions(BaseModel):
-    capabilities: HikariCapabilityProviders
-
-
 class HikariInferenceProgress(BaseModel):
     workload: str | None = None
     stage: str | None = None
