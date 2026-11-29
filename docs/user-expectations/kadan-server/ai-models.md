@@ -10,15 +10,6 @@ Kadan Server's **AI models** section manages the one fixed model behind each abi
 - An ability whose part of the server is not running shows **Not running** and suggests restarting Kadan Server and checking its logs.
 - If a request to start downloads fails or times out, the page says some downloads may have started and offers **Check again** before retrying.
 
-## Using a subscription instead
-
-**Use a subscription instead** lets users sign in to Claude or ChatGPT and choose what serves each ability:
-
-- **Chat & thinking**: This computer, Claude or ChatGPT.
-- **Images**: This computer or ChatGPT. Claude cannot create images, and editing pictures and pets always uses this computer.
-
-A choice stays unavailable until its account is signed in. **Sign in** opens the provider's page. For Claude, approve access and paste the code Claude shows back into Kadan Server. For ChatGPT, enter the code Kadan Server shows on the ChatGPT page; Kadan Server notices when sign-in finishes. **Sign out** returns that account's abilities to this computer. See [Subscription language providers](../hikari/subscriptions.md) for limits and failure behavior.
-
 ## Advanced
 
 Collapsed by default, **Advanced** changes the chat model:

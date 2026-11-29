@@ -23,7 +23,7 @@ The section imports `src/kadan/styles.css` and sets `html[data-app="kadan"]`, so
 | Page | Reads | Writes |
 | --- | --- | --- |
 | Home | `GET /kadan/api/status`, `/hikari/v1/models`, `/hikari/v1/metrics`, Tsuchi `/agents/{key}/stats` | — |
-| AI models | Hikari's generated client via `src/hikari/api/settings.ts` and `subscriptions.ts` | downloads with license acknowledgement, `llm_model` switches, provider choices, sign-in flows |
+| AI models | Hikari's generated client via `src/hikari/api/settings.ts` | downloads with license acknowledgement, `llm_model` switches |
 | Your agent | Kadan `/agents`, `/agents/{key}/pet`, `/memories`, `/persona`, `/conversations`, `/resources/{id}`; Tsuchi `/resources/{id}/versions`, trashed `/resources` and `/assets` | memory `PUT` through Kadan (so its version checks apply), forgetting via Tsuchi `DELETE /resources/{id}`, persona `PUT` through Kadan, version restore and trash restore through Tsuchi |
 | Activity | `GET /hikari/v1/requests` (paged, filtered by type) | — |
 

@@ -7,7 +7,7 @@ The sidebar offers, from top to bottom:
 | Section | What to expect |
 | --- | --- |
 | [Home](home.md) | Whether everything is ready, the address to connect Kadan, what each ability needs, and memory in use. |
-| [AI models](ai-models.md) | Download the model behind each ability, use a Claude or ChatGPT subscription instead, and adjust advanced quality options. |
+| [AI models](ai-models.md) | Download the model behind each ability and adjust advanced quality options. |
 | [Your agent](your-agent.md) | The agent's memories, persona and its history, chat history, trash and backup. The row shows the agent's name and pet. |
 | [Activity](activity.md) | What the AI models have worked on recently, in plain words. |
 | [Settings](settings.md) | Addresses for connecting Kadan and other apps, and, in the Kadan app on the hosting computer, starting, stopping and configuring Kadan's services. |

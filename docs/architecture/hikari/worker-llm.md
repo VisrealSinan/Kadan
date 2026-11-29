@@ -17,7 +17,7 @@ Serves public chat, agent tool-calling turns, and multimodal screenshot vision u
 
 ## Serves
 
-- `POST /v1/chat/completions` (text, structured tools, and multimodal `image_url` screenshots) when the Language capability provider is set to `local`.
+- `POST /v1/chat/completions` (text, structured tools, and multimodal `image_url` screenshots).
 - Public lifecycle reads and explicit unload via `/model-lifecycle`.
 
 ## Engine

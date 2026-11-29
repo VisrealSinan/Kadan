@@ -8,8 +8,6 @@ Public conversations, agent runs, and screenshot vision use Thinking Machines La
 
 The engine keeps model weights, vision projector, and KV cache within the memory budget granted by the API. Offloading and admission preserve the configured checkpoint rather than substituting another model or silently truncating context.
 
-When a user connects a Claude or Codex subscription and switches the Language capability to it, chat and screenshot requests bypass the local worker and memory scheduler entirely without requiring the Inkling 2 Mini checkpoint to be downloaded.
-
 ## Memory accounting
 
 Workers on the same computer share that computer's memory capacity, including when they run in separate containers. Hikari accounts for RAM and each physical GPU separately. Several GPUs may participate where supported, but their VRAM is not one contiguous allocation; each GPU must satisfy its own placement requirements. Workers on different computers use their respective computers' resources.
