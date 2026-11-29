@@ -622,7 +622,11 @@ public:
     }
 
     std::size_t device_state_bytes() const override {
-        return inkling2_loop_device_state_bytes(context_);
+        return inkling2_loop_device_state_bytes(context_, true);
+    }
+
+    std::size_t hybrid_device_state_bytes() const override {
+        return inkling2_loop_device_state_bytes(context_, false);
     }
 
     void reset() override {
@@ -630,16 +634,18 @@ public:
             init_state();
         } else {
             for (auto& slot : slots_) {
-                std::fill(
-                    slot.attention.keys.begin(),
-                    slot.attention.keys.end(),
-                    std::uint16_t(0)
-                );
-                std::fill(
-                    slot.attention.values.begin(),
-                    slot.attention.values.end(),
-                    std::uint16_t(0)
-                );
+                if (!slot.attention.keys.empty())
+                    std::fill(
+                        slot.attention.keys.begin(),
+                        slot.attention.keys.end(),
+                        std::uint16_t(0)
+                    );
+                if (!slot.attention.values.empty())
+                    std::fill(
+                        slot.attention.values.begin(),
+                        slot.attention.values.end(),
+                        std::uint16_t(0)
+                    );
                 std::fill(slot.conv.begin(), slot.conv.end(), 0.0f);
             }
         }
@@ -651,6 +657,7 @@ public:
     }
 
     ModelState take_state() override {
+        ensure_all_host_kv(context_);
         if (host_state_stale_ && gpu_) {
             gpu_->sync_to_host(slots_, gpu_valid_tokens_, weights_.cancel());
             host_state_stale_ = false;
@@ -664,6 +671,11 @@ public:
     }
 
     ModelState snapshot_state(std::size_t tokens, std::size_t context) override {
+        const std::size_t need_rows = std::min(
+            context_,
+            std::max(tokens, host_state_stale_ ? gpu_valid_tokens_ : std::size_t(0))
+        );
+        ensure_all_host_kv(need_rows);
         if (host_state_stale_ && gpu_) {
             gpu_->sync_to_host(slots_, gpu_valid_tokens_, weights_.cancel());
             host_state_stale_ = false;
@@ -678,8 +690,7 @@ public:
                 copy.attention.keys = s.attention.keys;
                 copy.attention.values = s.attention.values;
             } else {
-                const std::size_t width = s.attention.keys.size() / context;
-                const std::size_t keep = tokens * width;
+                const std::size_t keep = tokens * n_embd_k_gqa;
                 copy.attention.keys.assign(
                     s.attention.keys.begin(),
                     s.attention.keys.begin() + std::ptrdiff_t(keep)
@@ -712,6 +723,43 @@ public:
         }
         host_state_stale_ = false;
         gpu_needs_upload_ = true;
+    }
+
+    bool restore_compact_state_direct(
+        const ModelState& compact, std::size_t positions
+    ) override {
+        if (compact.layers.size() != n_slots || positions > context_)
+            return false;
+        if (slots_.size() != n_slots)
+            init_state();
+        for (std::size_t s = 0; s < n_slots; ++s) {
+            const auto* src = std::get_if<InklingLayerState>(&compact.layers[s]);
+            if (!src)
+                return false;
+            const bool is_swa = is_swa_phys(slot_phys(s));
+            const std::size_t expected_vals =
+                (is_swa ? slot_kv_capacity(s, context_) : positions) * n_embd_k_gqa;
+            if (src->sliding_window != is_swa
+                || src->attention.keys.size() != expected_vals
+                || src->attention.values.size() != expected_vals
+                || src->conv.size() != n_conv_hist * n_conv_channels)
+                return false;
+        }
+        for (std::size_t s = 0; s < n_slots; ++s) {
+            const auto& src = std::get<InklingLayerState>(compact.layers[s]);
+            auto& dst = slots_[s];
+            dst.sliding_window = src.sliding_window;
+            dst.attention.keys.assign(
+                src.attention.keys.begin(), src.attention.keys.end()
+            );
+            dst.attention.values.assign(
+                src.attention.values.begin(), src.attention.values.end()
+            );
+            std::copy(src.conv.begin(), src.conv.end(), dst.conv.begin());
+        }
+        host_state_stale_ = false;
+        gpu_needs_upload_ = true;
+        return true;
     }
 
     void save_gpu_boundary(
@@ -847,6 +895,7 @@ public:
             gpu_valid_tokens_ = 0;
             gpu_needs_upload_ = false;
         } else if (gpu_needs_upload_ || gpu_valid_tokens_ != position) {
+            ensure_all_host_kv(position);
             gpu_->sync_from_host(slots_, position, weights_.cancel());
             gpu_valid_tokens_ = position;
             gpu_needs_upload_ = false;
@@ -869,6 +918,7 @@ public:
             return chosen;
         }
         if (host_state_stale_) {
+            ensure_all_host_kv(context_);
             gpu_->sync_to_host(slots_, gpu_valid_tokens_, weights_.cancel());
             host_state_stale_ = false;
         }
@@ -904,6 +954,7 @@ public:
                 gpu_valid_tokens_ = 0;
                 gpu_needs_upload_ = false;
             } else if (gpu_needs_upload_ || gpu_valid_tokens_ != position) {
+                ensure_all_host_kv(position);
                 gpu_->sync_from_host(slots_, position, weights_.cancel());
                 gpu_valid_tokens_ = position;
                 gpu_needs_upload_ = false;
@@ -920,6 +971,7 @@ public:
             // Device could not grow state; sync back to host and fall back cleanly to
             // Strata.
             if (host_state_stale_) {
+                ensure_all_host_kv(context_);
                 gpu_->sync_to_host(slots_, gpu_valid_tokens_, weights_.cancel());
                 host_state_stale_ = false;
             }
@@ -1107,12 +1159,32 @@ private:
         for (std::size_t s = 0; s < n_slots; ++s) {
             InklingLayerState st;
             st.sliding_window = is_swa_phys(slot_phys(s));
-            const auto cap = slot_kv_capacity(s, context_);
-            st.attention.keys.assign(cap * n_embd_k_gqa, std::uint16_t(0));
-            st.attention.values.assign(cap * n_embd_k_gqa, std::uint16_t(0));
+            // Keep host KV buffers empty until materialized by a host snapshot,
+            // state transfer, or Strata fallback, saving ~2.16 GiB RAM at 64K.
             st.conv.assign(n_conv_hist * n_conv_channels, 0.0f);
             slots_.push_back(std::move(st));
         }
+    }
+
+    void ensure_host_kv_slot(std::size_t s, std::size_t min_full_rows) {
+        if (slots_.size() != n_slots)
+            init_state();
+        auto& st = slots_[s];
+        const std::size_t cap = is_swa_phys(slot_phys(s))
+                                    ? slot_kv_capacity(s, context_)
+                                    : std::min(context_, min_full_rows);
+        const std::size_t need_vals = cap * n_embd_k_gqa;
+        if (st.attention.keys.size() < need_vals) {
+            st.attention.keys.resize(need_vals, std::uint16_t(0));
+            st.attention.values.resize(need_vals, std::uint16_t(0));
+        }
+    }
+
+    void ensure_all_host_kv(std::size_t min_full_rows) {
+        if (slots_.size() != n_slots)
+            init_state();
+        for (std::size_t s = 0; s < n_slots; ++s)
+            ensure_host_kv_slot(s, min_full_rows);
     }
 
     // Cross-pass gated control for one or more controllers batched on device.
@@ -1193,6 +1265,7 @@ private:
         const Vec& tau
     ) {
         weights_.check_cancel();
+        ensure_host_kv_slot(slot, context_);
         const auto& l = layers_[ip];
         auto& st = slots_[slot];
 
@@ -2150,11 +2223,13 @@ std::size_t inkling2_loop_state_bytes(std::size_t context) {
     return kv_values * sizeof(std::uint16_t) + conv_floats * sizeof(float);
 }
 
-std::size_t inkling2_loop_device_state_bytes(std::size_t context) {
+std::size_t
+inkling2_loop_device_state_bytes(std::size_t context, bool include_boundaries) {
     // Mirrored KV caches stay in FP16 (2 bytes/value); short-conv state,
     // relative-position bias tables and small resident layer params stay F32.
     // Includes 2 bounded GPU boundary snapshots (40 FP16 SWA windows + 48 conv
-    // states each) for zero-reupload prefix rewind across turns.
+    // states each) on the full-resident path for zero-reupload prefix rewind;
+    // hybrid mode skips boundary snapshots to maximize resident expert layers.
     std::size_t total = 0;
     for (std::size_t s = 0; s < n_slots; ++s) {
         const std::size_t cap =
@@ -2162,8 +2237,9 @@ std::size_t inkling2_loop_device_state_bytes(std::size_t context) {
         total += 2 * cap * n_embd_k_gqa * sizeof(std::uint16_t);
         total += n_conv_hist * n_conv_channels * sizeof(float);
     }
-    total +=
-        InklingGeometry::n_gpu_boundary_slots * inkling_gpu_boundary_bytes(context);
+    if (include_boundaries)
+        total +=
+            InklingGeometry::n_gpu_boundary_slots * inkling_gpu_boundary_bytes(context);
     total += n_phys * n_rel_extent * n_rel * sizeof(float);
     total += 16ULL * 1024 * 1024;  // small layer params, pointer tables & step state
     return total;

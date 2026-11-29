@@ -33,7 +33,9 @@ Architecture architecture(const std::string& name) {
         return {
             bind_inkling2_loop,
             inkling2_loop_state_bytes,
-            inkling2_loop_device_state_bytes,
+            [](std::size_t context) {
+                return inkling2_loop_device_state_bytes(context, true);
+            },
             inkling2_loop_model
         };
     throw std::runtime_error("gguf_text_architecture");
@@ -141,14 +143,18 @@ struct Engine::Impl {
 
     void restore_pool_entry(const CheckpointPool::Entry& entry) {
         const auto started = std::chrono::steady_clock::now();
-        auto state = model->take_state();
-        try {
-            restore_compact_state(entry.state, state, entry.tokens.size(), p.context);
-        } catch (...) {
+        if (!model->restore_compact_state_direct(entry.state, entry.tokens.size())) {
+            auto state = model->take_state();
+            try {
+                restore_compact_state(
+                    entry.state, state, entry.tokens.size(), p.context
+                );
+            } catch (...) {
+                model->restore_state(std::move(state));
+                throw;
+            }
             model->restore_state(std::move(state));
-            throw;
         }
-        model->restore_state(std::move(state));
         tokens = entry.tokens.size();
         live_images = entry.images;
         prefix.resume(
@@ -196,8 +202,12 @@ struct Engine::Impl {
                 p.context,
                 inkling_variant_numeric_id(active_variant)
             );
-            // KV mirrors stay out of the weight bank's reservation.
-            execution.compute->reserve_device_state(model->device_state_bytes());
+            // KV mirrors stay out of the weight bank's reservation; hybrid mode
+            // skips GPU boundary snapshots so constrained GPUs keep that VRAM
+            // available for routed experts.
+            execution.compute->reserve_device_state(
+                model->device_state_bytes(), model->hybrid_device_state_bytes()
+            );
             // GGUF weight banks retain packed tensor bytes rather than decoded
             // F32 tensors; +12.5% slack keeps Placement's 90% device residency
             // threshold above the full packed footprint without locking away

@@ -1321,7 +1321,8 @@ public:
         std::uint64_t layer,
         std::size_t positions,
         std::size_t width,
-        bool use_fp16 = false
+        bool use_fp16 = false,
+        std::size_t max_positions = 0
     ) {
         auto& m = mirrors[layer];
         if (m.width != width || m.fp16 != use_fp16) {
@@ -1331,7 +1332,9 @@ public:
         }
         if (m.capacity >= positions)
             return &m;
-        const auto capacity = std::max<std::size_t>({positions, 2 * m.capacity, 256});
+        auto capacity = std::max<std::size_t>({positions, 2 * m.capacity, 256});
+        if (max_positions > 0 && capacity > max_positions)
+            capacity = std::max(positions, max_positions);
         const std::size_t elem_bytes = use_fp16 ? sizeof(__half) : sizeof(float);
         float* data = nullptr;
         Handle reservation = 0;
@@ -1991,7 +1994,7 @@ class Compute final : public DenseCompute {
     Footprint weight_reservations_;
     std::vector<Bytes> weight_capacities_;
     std::vector<Bytes> scratch_limits_;
-    Bytes inventory_bytes_ = 0, state_reserve_ = 0;
+    Bytes inventory_bytes_ = 0, state_reserve_ = 0, hybrid_state_reserve_ = 0;
     std::size_t state_device_ = 0;
     bool replan_ = false;
 
@@ -2016,10 +2019,13 @@ class Compute final : public DenseCompute {
     Footprint release_scratch_locked(bool retain_prefix = false) {
         Footprint state(weight_reservations_.size());
         all_devices([&](DeviceWorkspace& workspace) {
-            if (!retain_prefix)
+            if (!retain_prefix) {
                 static_cast<CudaDeviceOperations&>(workspace.operations())
                     .release_mirrors();
-            workspace.release();
+                workspace.release();
+            } else {
+                workspace.park_retained();
+            }
         });
         weight_reservations_[0] = 0;
         for (std::size_t i = 0; i < threads_.size(); ++i)
@@ -2034,6 +2040,7 @@ class Compute final : public DenseCompute {
                     if (retain_prefix) {
                         const auto& ops =
                             static_cast<CudaDeviceOperations&>(workspace.operations());
+                        state[devices_[i] + 1] += workspace.retained_bytes();
                         for (const auto& [layer, mirror] : ops.mirrors)
                             state[devices_[i] + 1] +=
                                 Bytes(2) * mirror.capacity * mirror.width
@@ -3010,10 +3017,11 @@ public:
                 best_available = available;
                 state_device_ = i;
             }
-            // Text projections and grouped attention stay within 1 GiB; the
-            // rest of the device goes to the routed-expert bank.
+            // LLM 512-row scratch (full-resident ~242 MiB, hybrid ~274 MiB) fits
+            // cleanly inside 384 MiB, reclaiming 640 MiB for the weight bank.
             const Bytes scratch = std::min<Bytes>(
-                (workload_ == Workload::llm ? 1ULL : 2ULL) * 1024 * 1024 * 1024,
+                workload_ == Workload::llm ? (384ULL * 1024 * 1024)
+                                           : (2ULL * 1024 * 1024 * 1024),
                 available
             );
             scratch_limits_.push_back(scratch);
@@ -3382,9 +3390,10 @@ public:
         return result;
     }
 
-    void reserve_device_state(Bytes bytes) override {
+    void reserve_device_state(Bytes bytes, Bytes hybrid_bytes = 0) override {
         std::lock_guard lock(operation_mutex_);
         state_reserve_ = bytes;
+        hybrid_state_reserve_ = hybrid_bytes;
     }
 
     bool prepare_weights(Bytes bytes) override {
@@ -3432,8 +3441,13 @@ private:
                         locked_state_device = i;
                 })
                 .get();
-        const auto plan =
-            plan_device_weights(capacities, bytes, state_reserve_, locked_state_device);
+        const auto plan = plan_device_weights(
+            capacities,
+            bytes,
+            state_reserve_,
+            locked_state_device,
+            hybrid_state_reserve_
+        );
         state_device_ = plan.state_device;
         weight_capacities_ = plan.weight_capacities;
         for (std::size_t i = 0; i < threads_.size(); ++i)

@@ -293,7 +293,9 @@ void WorkerHost::handle(const std::string& line) {
                 };
             }
             try {
-                route(request).owner->submit(std::move(request));
+                auto& target = route(request);
+                target.owner->submit(std::move(request));
+                target.wake();
             } catch (...) {
                 std::lock_guard guard(traces_mutex_);
                 auto found = traces_.find(id);
@@ -302,11 +304,16 @@ void WorkerHost::handle(const std::string& line) {
                 throw;
             }
         } else if (command == "cancel") {
-            for (auto& worker : workers_)
-                if (worker->owner->cancel(id))
+            for (auto& worker : workers_) {
+                if (worker->owner->cancel(id)) {
+                    worker->wake();
                     break;
+                }
+            }
         } else if (command == "stop") {
             stopping_.store(true);
+            for (auto& worker : workers_)
+                worker->wake();
         } else if (command == "status") {
             auto message = status();
             message["state"] = "status";
@@ -323,6 +330,7 @@ void WorkerHost::handle(const std::string& line) {
                     throw RequestError("Budget does not match this machine.", 422);
                 const auto idle = command_message.value("kv_cache_idle_seconds", 3600);
                 const bool ok = target.owner->load(budget, std::chrono::seconds(idle));
+                target.wake();
                 reply(
                     {{"state", "control"},
                      {"worker", target.spec.name},
@@ -331,6 +339,7 @@ void WorkerHost::handle(const std::string& line) {
                 );
             } else if (command == "offload") {
                 const bool ok = target.owner->offload();
+                target.wake();
                 reply(
                     {{"state", "control"},
                      {"worker", target.spec.name},
@@ -377,15 +386,26 @@ void WorkerHost::handle(const std::string& line) {
 
 void WorkerHost::run(Worker& worker) {
     try {
+        std::uint64_t seen = 0;
         while (!stopping_.load()) {
-            if (!worker.owner->advance())
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            {
+                std::lock_guard guard(worker.wake_mutex);
+                seen = worker.wake_seq;
+            }
+            if (!worker.owner->advance()) {
+                std::unique_lock lock(worker.wake_mutex);
+                worker.wake_cv.wait_for(lock, std::chrono::milliseconds(100), [&] {
+                    return stopping_.load() || worker.wake_seq != seen;
+                });
+            }
         }
     } catch (const std::exception& error) {
         std::lock_guard guard(failure_mutex_);
         if (!failure_)
             failure_ = worker.spec.name + ": " + error.what();
         stopping_.store(true);
+        for (auto& item : workers_)
+            item->wake();
     }
 }
 
@@ -408,8 +428,10 @@ std::optional<std::string> WorkerHost::failure() const {
 
 void WorkerHost::stop() {
     stopping_.store(true);
-    for (auto& worker : workers_)
+    for (auto& worker : workers_) {
         worker->owner->stop();
+        worker->wake();
+    }
     for (auto& worker : workers_)
         if (worker->thread.joinable())
             worker->thread.join();

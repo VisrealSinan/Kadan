@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -108,6 +109,17 @@ private:
         WorkerChannel channel;
         std::unique_ptr<InferenceOwner> owner;
         std::thread thread;
+        std::mutex wake_mutex;
+        std::condition_variable wake_cv;
+        std::uint64_t wake_seq = 0;
+
+        void wake() {
+            {
+                std::lock_guard guard(wake_mutex);
+                ++wake_seq;
+            }
+            wake_cv.notify_one();
+        }
     };
 
     Worker& worker(const std::string& name);

@@ -343,9 +343,20 @@ public:
         return 0;
     }
 
+    virtual std::size_t hybrid_device_state_bytes() const {
+        return device_state_bytes();
+    }
+
     virtual void reset() = 0;
     virtual ModelState take_state() = 0;
     virtual void restore_state(ModelState) = 0;
+
+    // Optional fast path restoring a compacted checkpoint directly without
+    // materializing full-context host KV buffers. Returns false if unsupported.
+    virtual bool
+    restore_compact_state_direct(const ModelState&, std::size_t /*positions*/) {
+        return false;
+    }
 
     // Returns a compacted copy of the live prefix state without invalidating
     // resident device state (used by CheckpointPool boundary saves).
@@ -426,7 +437,8 @@ std::size_t inkling2_loop_state_bytes(std::size_t context);
 
 // Device bytes of FP16 KV mirrors, short-conv state, relative-bias tables and
 // small resident layer parameters for a context across all logical slots.
-std::size_t inkling2_loop_device_state_bytes(std::size_t context);
+std::size_t
+inkling2_loop_device_state_bytes(std::size_t context, bool include_boundaries = true);
 
 std::unique_ptr<Model> inkling2_loop_model(
     const GgufWeights&,

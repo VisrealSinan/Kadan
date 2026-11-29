@@ -106,6 +106,10 @@ public:
             // Even a failed selection may have initialized a context. Keep its
             // ownership until a successful explicit reset or process exit.
             activate();
+            if (handle_) {
+                operations_->destroy_handle();
+                handle_ = false;
+            }
             release_buffer();
             auto footprint = resources_.snapshot().capacity;
             std::fill(footprint.begin(), footprint.end(), 0);
@@ -177,6 +181,19 @@ public:
             return;
         try {
             operations_->synchronize();
+        } catch (...) {
+            quarantined_ = true;
+            throw;
+        }
+    }
+
+    // Retains scratch, BLAS handle, pinned host staging, and read threads across
+    // warm retained-prefix turns after confirming all device work finished.
+    void park_retained() {
+        healthy();
+        try {
+            if (touched_)
+                operations_->synchronize();
         } catch (...) {
             quarantined_ = true;
             throw;

@@ -89,7 +89,9 @@ public:
 
     // Device bytes per device kept out of the weight bank for request state such
     // as attend_cached mirrors; it applies from the next prepare_weights.
-    virtual void reserve_device_state(Bytes) {
+    virtual void reserve_device_state(Bytes full, Bytes hybrid = 0) {
+        (void)full;
+        (void)hybrid;
     }
 
     // Header-derived execution bytes, before any weight placement. True means the

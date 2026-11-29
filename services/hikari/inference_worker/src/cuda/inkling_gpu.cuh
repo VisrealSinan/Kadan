@@ -1996,10 +1996,7 @@ struct ScratchViews {
     float* ctrl_f = nullptr;
     float* router_logits = nullptr;
     float* moe_in = nullptr;  // also reused as down_out
-    __half* moe_in_fp16 = nullptr;
-    float* gate_up_out = nullptr;
     float* act_out = nullptr;
-    __half* act_out_fp16 = nullptr;
     __half* in_fp16 = nullptr;
     __half* w_fp16 = nullptr;
     Q8Block* x_q8 = nullptr;
@@ -2058,10 +2055,7 @@ struct ScratchViews {
         const auto off_ctrl_f = l.add(rows * G::n_embd * sizeof(float));
         const auto off_router = l.add(rows * G::n_experts * sizeof(float));
         const auto off_moe_in = l.add(expert_rows * G::n_embd * sizeof(float));
-        const auto off_moe_in_fp16 = l.add(expert_rows * G::n_embd * sizeof(__half));
-        const auto off_gate_up = l.add(expert_rows * 2 * G::n_ff_exp * sizeof(float));
         const auto off_act = l.add(expert_rows * G::n_ff_exp * sizeof(float));
-        const auto off_act_fp16 = l.add(expert_rows * G::n_ff_exp * sizeof(__half));
         const auto off_in_fp16 = l.add(rows * 2 * G::n_embd * sizeof(__half));
         const auto off_w_fp16 = l.add(G::n_embd_q * G::n_embd * sizeof(__half));
         const auto off_x_q8 = l.add(expert_rows * (G::n_embd / 32) * sizeof(Q8Block));
@@ -2109,10 +2103,7 @@ struct ScratchViews {
         v.ctrl_f = arena.at<float>(off_ctrl_f);
         v.router_logits = arena.at<float>(off_router);
         v.moe_in = arena.at<float>(off_moe_in);
-        v.moe_in_fp16 = arena.at<__half>(off_moe_in_fp16);
-        v.gate_up_out = arena.at<float>(off_gate_up);
         v.act_out = arena.at<float>(off_act);
-        v.act_out_fp16 = arena.at<__half>(off_act_fp16);
         v.in_fp16 = arena.at<__half>(off_in_fp16);
         v.w_fp16 = arena.at<__half>(off_w_fp16);
         v.x_q8 = arena.at<Q8Block>(off_x_q8);
@@ -3040,7 +3031,13 @@ public:
                     is_swa ? 2 * swa_win : std::max<std::size_t>(valid_tokens, 256);
                 const std::size_t old_cap =
                     arena.mirrors.count(s) ? arena.mirrors[s].capacity : 0;
-                auto* m = arena.mirror(s, need_pos, G::n_embd_k_gqa, true);
+                auto* m = arena.mirror(
+                    s,
+                    need_pos,
+                    G::n_embd_k_gqa,
+                    true,
+                    is_swa ? 2 * swa_win : desc_.context
+                );
                 if (!m)
                     return;
                 if (m->capacity != old_cap)
@@ -3251,7 +3248,13 @@ public:
                     arena.mirrors.count(s) ? arena.mirrors[s].capacity : 0;
                 if (old_cap < need_pos)
                     arena.sync_inkling_stream();
-                auto* m = arena.mirror(s, need_pos, G::n_embd_k_gqa, true);
+                auto* m = arena.mirror(
+                    s,
+                    need_pos,
+                    G::n_embd_k_gqa,
+                    true,
+                    is_swa ? 2 * swa_win : desc_.context
+                );
                 if (!m)
                     return;
                 if (m->capacity != old_cap)

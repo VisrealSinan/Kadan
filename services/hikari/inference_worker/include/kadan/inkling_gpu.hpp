@@ -319,13 +319,10 @@ inkling_gpu_scratch_bytes(std::size_t max_rows, bool hybrid_mode = false) {
     total += 2 * up(rows * G::n_conv * G::n_kv_heads * sizeof(float));  // dyn conv taps
     total += up(rows * 2 * G::n_embd * sizeof(float));                  // ctrl concat
     total += up(rows * G::loop_gate_rank * sizeof(float));              // ctrl gate
-    total += 2 * up(rows * G::n_embd * sizeof(float));     // ctrl gain/forget
-    total += up(rows * G::n_experts * sizeof(float));      // router logits
-    total += up(expert_rows * G::n_embd * sizeof(float));  // moe gather / down_out
-    total += up(expert_rows * G::n_embd * sizeof(std::uint16_t));    // moe gather fp16
-    total += up(expert_rows * 2 * G::n_ff_exp * sizeof(float));      // gate_up_out
-    total += up(expert_rows * G::n_ff_exp * sizeof(float));          // act_out f32
-    total += up(expert_rows * G::n_ff_exp * sizeof(std::uint16_t));  // act_out fp16
+    total += 2 * up(rows * G::n_embd * sizeof(float));       // ctrl gain/forget
+    total += up(rows * G::n_experts * sizeof(float));        // router logits
+    total += up(expert_rows * G::n_embd * sizeof(float));    // moe gather / down_out
+    total += up(expert_rows * G::n_ff_exp * sizeof(float));  // act_out f32
     total +=
         up(rows * 2 * G::n_embd
            * sizeof(std::uint16_t));  // dense / ctrl concat fp16 input
