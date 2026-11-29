@@ -235,17 +235,30 @@ void plan_device_weights_tests() {
         check(caps[0] - plan.bank_bounds[0] == 4ULL * gib);
     }
 
-    // Oversubscribed dual GPU: reserves at most state_cap / 8 on state_device
-    // only, leaving the secondary GPU's full capacity for weights.
+    // Oversubscribed dual GPU: reserves up to state_cap / 4 on state_device
+    // only, protecting full-context KV mirrors while leaving the secondary GPU's
+    // full capacity for weights.
     {
         const std::array<Bytes, 2> caps{8ULL * gib, 16ULL * gib};
         const auto plan = plan_device_weights(caps, 30ULL * gib, 4ULL * gib);
         check(!plan.fits);
         check(plan.state_device == 1);
         check(plan.weight_capacities[0] == 8ULL * gib);
-        check(plan.weight_capacities[1] == 14ULL * gib);
+        check(plan.weight_capacities[1] == 12ULL * gib);
         check(plan.bank_bounds[0] <= 8ULL * gib);
-        check(plan.bank_bounds[1] <= 14ULL * gib);
+        check(plan.bank_bounds[1] <= 12ULL * gib);
+    }
+
+    // Oversubscribed single 16 GiB GPU: reserves full 65k FP16 KV state (~2.67 GiB)
+    // so mirrors never fail mid-conversation, leaving ~10.8 GiB for hybrid weights.
+    {
+        const std::array<Bytes, 1> caps{13ULL * gib + 512 * mib};
+        const Bytes state_reserve = 2ULL * gib + 700 * mib;
+        const auto plan = plan_device_weights(caps, 18ULL * gib, state_reserve);
+        check(!plan.fits);
+        check(plan.state_device == 0);
+        check(caps[0] - plan.bank_bounds[0] >= state_reserve);
+        check(plan.bank_bounds[0] == caps[0] - state_reserve);
     }
 
     // Locked state device preserves an existing mirror owner even if another

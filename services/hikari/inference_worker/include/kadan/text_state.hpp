@@ -1,18 +1,94 @@
 #pragma once
 #include <algorithm>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <type_traits>
 #include <variant>
 #include <vector>
 
 namespace kadan::text {
+// Pure-C++ IEEE-754 binary16 conversions (round-to-nearest-even) matching
+// CUDA __float2half_rn / __half2float so host KV caches stay in FP16 alongside
+// GPU KV mirrors without precision mismatch or extra conversion overhead.
+inline std::uint16_t fp32_to_fp16(float value) {
+    const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
+    const std::uint32_t sign = (bits >> 16) & 0x8000u;
+    const std::uint32_t exp = (bits >> 23) & 0xffu;
+    const std::uint32_t mant = bits & 0x7fffffu;
+    if (exp == 0xffu) {
+        if (mant == 0u)
+            return static_cast<std::uint16_t>(sign | 0x7c00u);
+        const std::uint32_t payload = (mant >> 13) | 1u;
+        return static_cast<std::uint16_t>(sign | 0x7c00u | (payload & 0x03ffu));
+    }
+    const int unbiased = int(exp) - 127;
+    if (unbiased > 15)
+        return static_cast<std::uint16_t>(sign | 0x7c00u);
+    if (unbiased < -24)
+        return static_cast<std::uint16_t>(sign);
+    if (unbiased < -14) {
+        // Subnormal binary16: implicit leading 1 shifted right by (-14 - unbiased)
+        // + 13.
+        const unsigned shift = unsigned(-1 - unbiased);
+        const std::uint32_t sig = 0x800000u | mant;
+        const std::uint32_t half_ulp = std::uint32_t(1) << (shift - 1u);
+        const std::uint32_t rem_mask = (std::uint32_t(1) << shift) - 1u;
+        const std::uint32_t rem = sig & rem_mask;
+        std::uint32_t rounded = sig >> shift;
+        if (rem > half_ulp || (rem == half_ulp && (rounded & 1u)))
+            ++rounded;
+        return static_cast<std::uint16_t>(sign | rounded);
+    }
+    const std::uint32_t h_exp = std::uint32_t(unbiased + 15);
+    const std::uint32_t rem = mant & 0x1fffu;
+    std::uint32_t h_mant = mant >> 13;
+    if (rem > 0x1000u || (rem == 0x1000u && (h_mant & 1u))) {
+        ++h_mant;
+        if (h_mant == 0x0400u) {
+            if (h_exp + 1u >= 31u)
+                return static_cast<std::uint16_t>(sign | 0x7c00u);
+            return static_cast<std::uint16_t>(sign | ((h_exp + 1u) << 10));
+        }
+    }
+    return static_cast<std::uint16_t>(sign | (h_exp << 10) | h_mant);
+}
+
+inline float fp16_to_fp32(std::uint16_t bits) {
+    const std::uint32_t sign = std::uint32_t(bits & 0x8000u) << 16;
+    std::uint32_t exp = (bits >> 10) & 0x1fu;
+    std::uint32_t mant = bits & 0x03ffu;
+    if (exp == 31u)
+        return std::bit_cast<float>(sign | 0x7f800000u | (mant << 13));
+    if (exp != 0u)
+        return std::bit_cast<float>(sign | ((exp + 112u) << 23) | (mant << 13));
+    if (mant == 0u)
+        return std::bit_cast<float>(sign);
+    std::uint32_t shift = 0u;
+    while ((mant & 0x0400u) == 0u) {
+        mant <<= 1;
+        ++shift;
+    }
+    return std::bit_cast<float>(
+        sign | ((113u - shift) << 23) | ((mant & 0x03ffu) << 13)
+    );
+}
+
+inline bool fp16_is_finite(std::uint16_t bits) {
+    return (bits & 0x7c00u) != 0x7c00u;
+}
+
 struct AttentionState {
     std::vector<float> keys, values;
 };
 
+struct InklingAttentionState {
+    std::vector<std::uint16_t> keys, values;
+};
+
 struct InklingLayerState {
-    AttentionState attention;
+    InklingAttentionState attention;
     // Causal short-convolution history for K, V, attn_post_conv, and ffn_post_conv:
     // (l_cache - 1) * (2 * n_embd_k_gqa + 2 * n_embd) floats.
     std::vector<float> conv;
@@ -40,8 +116,9 @@ leading_floats(std::size_t full_size, std::size_t positions, std::size_t context
 inline std::size_t state_memory_bytes(const ModelState& state) {
     std::size_t bytes =
         state.layers.capacity() * sizeof(decltype(state.layers)::value_type);
-    const auto attention_bytes = [](const AttentionState& s) {
-        return (s.keys.capacity() + s.values.capacity()) * sizeof(float);
+    const auto attention_bytes = [](const auto& s) {
+        using Elem = std::decay_t<decltype(s.keys)>::value_type;
+        return (s.keys.capacity() + s.values.capacity()) * sizeof(Elem);
     };
     for (const auto& layer : state.layers) {
         std::visit(
@@ -68,9 +145,10 @@ compact_state(const ModelState& full, std::size_t positions, std::size_t context
         throw std::runtime_error("gguf_text_checkpoint_shape");
     ModelState out;
     out.layers.reserve(full.layers.size());
-    const auto slice = [&](const std::vector<float>& src) {
+    const auto slice = [&](const auto& src) {
+        using VecT = std::decay_t<decltype(src)>;
         const auto count = leading_floats(src.size(), positions, context);
-        return std::vector<float>(src.begin(), src.begin() + count);
+        return VecT(src.begin(), src.begin() + std::ptrdiff_t(count));
     };
     for (const auto& layer : full.layers) {
         std::visit(
@@ -110,8 +188,7 @@ inline void restore_compact_state(
     if (!context || positions > context
         || compact.layers.size() != target.layers.size())
         throw std::runtime_error("gguf_text_checkpoint_layers");
-    const auto restore_leading = [&](const std::vector<float>& src,
-                                     std::vector<float>& dst) {
+    const auto restore_leading = [&](const auto& src, auto& dst) {
         const auto expected = leading_floats(dst.size(), positions, context);
         if (src.size() != expected || expected > dst.size())
             throw std::runtime_error("gguf_text_checkpoint_shape");

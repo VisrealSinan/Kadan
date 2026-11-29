@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <exception>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -126,6 +127,33 @@ public:
         ram_budget_ = bytes;
     }
 
+    Bytes ram_budget() const {
+        return ram_budget_;
+    }
+
+    // Loads packed bytes for `(name, expert)` from the hybrid host RAM LRU cache
+    // (bounded by `ram_budget_`) or from the active checkpoint on miss. Returned
+    // shared_ptr keeps the slice alive even if later reads evict it from the cache.
+    std::shared_ptr<const std::vector<std::byte>> read_or_cache_host_slice(
+        const std::string& name, std::size_t expert, const std::atomic_bool& cancel
+    ) const;
+
+    // Copies packed bytes for `(name, expert)` into `dst`, warming the hybrid
+    // host RAM LRU cache when within `ram_budget_`.
+    void read_host_slice_into(
+        const std::string& name,
+        std::size_t expert,
+        std::span<std::byte> dst,
+        const std::atomic_bool& cancel
+    ) const;
+
+    // Frees all entries in the hybrid host RAM cache (e.g. before falling back
+    // to Strata's Placement cache).
+    void clear_hybrid_host_cache() const;
+
+    // Returns current cached bytes and slice count in the hybrid host RAM cache.
+    std::pair<Bytes, std::size_t> hybrid_host_cache_stats() const;
+
     // Ages slice usage scores by processed tokens.
     void advance(std::size_t tokens) const {
         placement_.advance(tokens);
@@ -221,6 +249,18 @@ private:
     mutable bool budgeted_ = false;
     mutable Placement placement_;
     mutable std::map<SliceKey, std::vector<std::byte>> ram_;
+
+    // Thread-safe LRU host RAM cache for offloaded Inkling experts in hybrid
+    // single-GPU mode, strictly bounded by `ram_budget_`.
+    struct HybridCacheEntry {
+        std::shared_ptr<const std::vector<std::byte>> data;
+        std::list<SliceKey>::iterator lru_it;
+    };
+
+    mutable std::mutex hybrid_cache_mutex_;
+    mutable Bytes hybrid_cache_used_ = 0;
+    mutable std::list<SliceKey> hybrid_cache_lru_;
+    mutable std::map<SliceKey, HybridCacheEntry> hybrid_cache_;
     // Identities derive from each file's opening stat; every projection batch
     // still checks the files before and after it runs.
     mutable std::map<SliceKey, WeightIdentity> identities_;

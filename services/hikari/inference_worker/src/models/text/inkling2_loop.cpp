@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "cpu_matvec.hpp"
 #include "gguf_model.hpp"
 #include "kadan/inkling_variant.hpp"
 
@@ -629,9 +630,15 @@ public:
             init_state();
         } else {
             for (auto& slot : slots_) {
-                std::fill(slot.attention.keys.begin(), slot.attention.keys.end(), 0.0f);
                 std::fill(
-                    slot.attention.values.begin(), slot.attention.values.end(), 0.0f
+                    slot.attention.keys.begin(),
+                    slot.attention.keys.end(),
+                    std::uint16_t(0)
+                );
+                std::fill(
+                    slot.attention.values.begin(),
+                    slot.attention.values.end(),
+                    std::uint16_t(0)
                 );
                 std::fill(slot.conv.begin(), slot.conv.end(), 0.0f);
             }
@@ -796,9 +803,15 @@ public:
             if (!gpu_->swap_variant(target_variant_id, tensors, cancel))
                 return false;
             for (auto& slot : slots_) {
-                std::fill(slot.attention.keys.begin(), slot.attention.keys.end(), 0.0f);
                 std::fill(
-                    slot.attention.values.begin(), slot.attention.values.end(), 0.0f
+                    slot.attention.keys.begin(),
+                    slot.attention.keys.end(),
+                    std::uint16_t(0)
+                );
+                std::fill(
+                    slot.attention.values.begin(),
+                    slot.attention.values.end(),
+                    std::uint16_t(0)
                 );
                 std::fill(slot.conv.begin(), slot.conv.end(), 0.0f);
             }
@@ -860,6 +873,7 @@ public:
             host_state_stale_ = false;
         }
         gpu_.reset();
+        weights_.clear_hybrid_host_cache();
         return std::nullopt;
     }
 
@@ -910,6 +924,7 @@ public:
                 host_state_stale_ = false;
             }
             gpu_.reset();
+            weights_.clear_hybrid_host_cache();
         }
 
         // Precompute full-attention log-scale tau(pos) for this chunk.
@@ -1093,8 +1108,8 @@ private:
             InklingLayerState st;
             st.sliding_window = is_swa_phys(slot_phys(s));
             const auto cap = slot_kv_capacity(s, context_);
-            st.attention.keys.assign(cap * n_embd_k_gqa, 0.0f);
-            st.attention.values.assign(cap * n_embd_k_gqa, 0.0f);
+            st.attention.keys.assign(cap * n_embd_k_gqa, std::uint16_t(0));
+            st.attention.values.assign(cap * n_embd_k_gqa, std::uint16_t(0));
             st.conv.assign(n_conv_hist * n_conv_channels, 0.0f);
             slots_.push_back(std::move(st));
         }
@@ -1373,17 +1388,20 @@ private:
                     for (std::size_t j = 0; j < count; ++j) {
                         const std::size_t pos_k = pos_k_min + j;
                         const std::size_t dist = pos_q - pos_k;
-                        const float* kv =
-                            pos_k < position
-                                ? st.attention.keys.data()
-                                      + ((pos_k % swa_win) * n_kv_heads + kv_h)
-                                            * head_dim
-                                : k.data()
-                                      + ((pos_k - position) * n_kv_heads + kv_h)
-                                            * head_dim;
                         float dot = 0.0f;
-                        for (std::size_t d = 0; d < head_dim; ++d)
-                            dot += qv[d] * kv[d];
+                        if (pos_k < position) {
+                            const std::uint16_t* kv =
+                                st.attention.keys.data()
+                                + ((pos_k % swa_win) * n_kv_heads + kv_h) * head_dim;
+                            for (std::size_t d = 0; d < head_dim; ++d)
+                                dot += qv[d] * fp16_to_fp32(kv[d]);
+                        } else {
+                            const float* kv =
+                                k.data()
+                                + ((pos_k - position) * n_kv_heads + kv_h) * head_dim;
+                            for (std::size_t d = 0; d < head_dim; ++d)
+                                dot += qv[d] * kv[d];
+                        }
                         const float* rb = l.attn_rel_bias.data() + dist * n_rel;
                         float rel_dot = 0.0f;
                         for (std::size_t d = 0; d < n_rel; ++d)
@@ -1403,47 +1421,47 @@ private:
                     for (std::size_t j = 0; j < count; ++j) {
                         const float p = scores[j] * inv_denom;
                         const std::size_t pos_k = pos_k_min + j;
-                        const float* vv =
-                            pos_k < position
-                                ? st.attention.values.data()
-                                      + ((pos_k % swa_win) * n_kv_heads + kv_h)
-                                            * head_dim
-                                : v.data()
-                                      + ((pos_k - position) * n_kv_heads + kv_h)
-                                            * head_dim;
-                        for (std::size_t d = 0; d < head_dim; ++d)
-                            out[d] += p * vv[d];
+                        if (pos_k < position) {
+                            const std::uint16_t* vv =
+                                st.attention.values.data()
+                                + ((pos_k % swa_win) * n_kv_heads + kv_h) * head_dim;
+                            for (std::size_t d = 0; d < head_dim; ++d)
+                                out[d] += p * fp16_to_fp32(vv[d]);
+                        } else {
+                            const float* vv =
+                                v.data()
+                                + ((pos_k - position) * n_kv_heads + kv_h) * head_dim;
+                            for (std::size_t d = 0; d < head_dim; ++d)
+                                out[d] += p * vv[d];
+                        }
                     }
                 });
             }
 
-            // Commit the last min(rows, swa_win) entries into host ring state.
+            // Commit the last min(rows, swa_win) entries into host FP16 ring state.
             const std::size_t commit_begin = rows > swa_win ? rows - swa_win : 0;
             for (std::size_t r = commit_begin; r < rows; ++r) {
                 const std::size_t ring_idx = (position + r) % swa_win;
-                std::memcpy(
-                    st.attention.keys.data() + ring_idx * n_embd_k_gqa,
-                    k.data() + r * n_embd_k_gqa,
-                    n_embd_k_gqa * sizeof(float)
-                );
-                std::memcpy(
-                    st.attention.values.data() + ring_idx * n_embd_k_gqa,
-                    v.data() + r * n_embd_k_gqa,
-                    n_embd_k_gqa * sizeof(float)
-                );
+                std::uint16_t* dst_k =
+                    st.attention.keys.data() + ring_idx * n_embd_k_gqa;
+                std::uint16_t* dst_v =
+                    st.attention.values.data() + ring_idx * n_embd_k_gqa;
+                const float* src_k = k.data() + r * n_embd_k_gqa;
+                const float* src_v = v.data() + r * n_embd_k_gqa;
+                for (std::size_t d = 0; d < n_embd_k_gqa; ++d) {
+                    dst_k[d] = fp32_to_fp16(src_k[d]);
+                    dst_v[d] = fp32_to_fp16(src_v[d]);
+                }
             }
         } else {
-            // Full attention: write directly into full-context KV cache.
-            std::memcpy(
-                st.attention.keys.data() + position * n_embd_k_gqa,
-                k.data(),
-                rows * n_embd_k_gqa * sizeof(float)
-            );
-            std::memcpy(
-                st.attention.values.data() + position * n_embd_k_gqa,
-                v.data(),
-                rows * n_embd_k_gqa * sizeof(float)
-            );
+            // Full attention: write directly into full-context FP16 KV cache.
+            const std::size_t kv_elems = rows * n_embd_k_gqa;
+            std::uint16_t* dst_k = st.attention.keys.data() + position * n_embd_k_gqa;
+            std::uint16_t* dst_v = st.attention.values.data() + position * n_embd_k_gqa;
+            for (std::size_t i = 0; i < kv_elems; ++i) {
+                dst_k[i] = fp32_to_fp16(k[i]);
+                dst_v[i] = fp32_to_fp16(v[i]);
+            }
 
             DenseCompute::InklingAttention req{
                 slot,
@@ -1483,11 +1501,11 @@ private:
                     scores.resize(visible);
                     float max_score = sink_logit;
                     for (std::size_t t = 0; t < visible; ++t) {
-                        const float* kv = st.attention.keys.data()
-                                          + (t * n_kv_heads + kv_h) * head_dim;
+                        const std::uint16_t* kv = st.attention.keys.data()
+                                                  + (t * n_kv_heads + kv_h) * head_dim;
                         float dot = 0.0f;
                         for (std::size_t d = 0; d < head_dim; ++d)
-                            dot += qv[d] * kv[d];
+                            dot += qv[d] * fp16_to_fp32(kv[d]);
                         float sc = dot * qk_scale;
                         const std::size_t dist = pos_q - t;
                         if (dist < n_rel_extent) {
@@ -1510,10 +1528,10 @@ private:
                     float* out = attn_out.data() + (r * n_heads + h) * head_dim;
                     for (std::size_t t = 0; t < visible; ++t) {
                         const float p = scores[t] * inv_denom;
-                        const float* vv = st.attention.values.data()
-                                          + (t * n_kv_heads + kv_h) * head_dim;
+                        const std::uint16_t* vv = st.attention.values.data()
+                                                  + (t * n_kv_heads + kv_h) * head_dim;
                         for (std::size_t d = 0; d < head_dim; ++d)
-                            out[d] += p * vv[d];
+                            out[d] += p * fp16_to_fp32(vv[d]);
                     }
                 });
             }
@@ -1799,6 +1817,128 @@ private:
         return out;
     }
 
+    bool run_host_moe_decode(
+        std::size_t phys_layer,
+        std::span<const unsigned> experts,
+        std::span<const float> exp_weights,
+        std::span<const float> ffn_h,
+        std::span<float> out,
+        const std::atomic_bool& cancel
+    ) const {
+        need(!cancel.load(), "gguf_text_cancelled");
+        need(
+            phys_layer < n_phys && experts.size() == exp_weights.size()
+                && !experts.empty() && ffn_h.size() == n_embd && out.size() == n_embd,
+            "inkling_host_moe_shape"
+        );
+        const auto& l = layers_[phys_layer];
+        const auto& gu_gguf = weights_.tensor_checkpoint(l.wffn_gate_up);
+        const auto& dn_gguf = weights_.tensor_checkpoint(l.wffn_down);
+        const auto& gu_tensor = gu_gguf.tensor(l.wffn_gate_up);
+        const auto& dn_tensor = dn_gguf.tensor(l.wffn_down);
+        if (!CpuMatvec::supported(gu_tensor.type, n_embd)
+            || !CpuMatvec::supported(dn_tensor.type, n_ff_exp))
+            return false;
+
+        const std::size_t count = experts.size();
+        const std::size_t gu_row_bytes = (gu_tensor.bytes / n_experts) / (2 * n_ff_exp);
+        const std::size_t dn_row_bytes = (dn_tensor.bytes / n_experts) / n_embd;
+
+        std::vector<std::shared_ptr<const std::vector<std::byte>>> gu_slices(count);
+        std::vector<std::shared_ptr<const std::vector<std::byte>>> dn_slices(count);
+        for (std::size_t j = 0; j < count; ++j) {
+            need(experts[j] < n_experts, "inkling_host_moe_expert_range");
+            gu_slices[j] =
+                weights_.read_or_cache_host_slice(l.wffn_gate_up, experts[j], cancel);
+            dn_slices[j] =
+                weights_.read_or_cache_host_slice(l.wffn_down, experts[j], cancel);
+        }
+
+        const CpuMatvec gu_mv(gu_tensor.type, ffn_h, n_embd);
+        constexpr std::size_t unit_cols = 64;
+        const std::size_t gu_units = (2 * n_ff_exp + unit_cols - 1) / unit_cols;
+        Vec gu_out(count * 2 * n_ff_exp);
+        weights_.parallel(count * gu_units, [&](std::size_t u) {
+            const std::size_t j = u / gu_units;
+            const std::size_t first = (u % gu_units) * unit_cols;
+            const std::size_t end = std::min(first + unit_cols, 2 * n_ff_exp);
+            gu_mv.run(
+                gu_slices[j]->data(),
+                gu_row_bytes,
+                first,
+                end,
+                std::span(gu_out).subspan(j * 2 * n_ff_exp, 2 * n_ff_exp),
+                2 * n_ff_exp
+            );
+        });
+
+        need(!cancel.load(), "gguf_text_cancelled");
+        std::vector<std::optional<CpuMatvec>> dn_mvs(count);
+        const float inv_beta = 1.0f / situ_beta;
+        const float inv_lb = 1.0f / situ_linear_beta;
+        weights_.parallel(count, [&](std::size_t j) {
+            const float* gate_p = gu_out.data() + j * 2 * n_ff_exp;
+            const float* up_p = gate_p + n_ff_exp;
+            std::array<float, n_ff_exp> act;
+            for (std::size_t d = 0; d < n_ff_exp; ++d) {
+                const float g = gate_p[d];
+                const float u = up_p[d];
+                const float g_act = situ_beta * std::tanh(g * inv_beta) * sigmoid(g);
+                const float u_act = situ_linear_beta * std::tanh(u * inv_lb);
+                act[d] = g_act * u_act;
+            }
+            dn_mvs[j].emplace(dn_tensor.type, act, n_ff_exp);
+        });
+
+        const std::size_t dn_units = (n_embd + unit_cols - 1) / unit_cols;
+        Vec dn_out(count * n_embd);
+        weights_.parallel(count * dn_units, [&](std::size_t u) {
+            const std::size_t j = u / dn_units;
+            const std::size_t first = (u % dn_units) * unit_cols;
+            const std::size_t end = std::min(first + unit_cols, n_embd);
+            dn_mvs[j]->run(
+                dn_slices[j]->data(),
+                dn_row_bytes,
+                first,
+                end,
+                std::span(dn_out).subspan(j * n_embd, n_embd),
+                n_embd
+            );
+        });
+
+        const float w0 = exp_weights[0];
+        const float* src0 = dn_out.data();
+        for (std::size_t d = 0; d < n_embd; ++d)
+            out[d] = w0 * src0[d];
+        for (std::size_t j = 1; j < count; ++j) {
+            const float w = exp_weights[j];
+            const float* src = dn_out.data() + j * n_embd;
+            for (std::size_t d = 0; d < n_embd; ++d)
+                out[d] += w * src[d];
+        }
+        need(
+            std::all_of(
+                out.begin(), out.end(), [](float v) { return std::isfinite(v); }
+            ),
+            "gguf_text_nonfinite"
+        );
+        return true;
+    }
+
+    void read_host_expert(
+        std::size_t phys_layer,
+        std::size_t expert,
+        bool is_down,
+        std::span<std::byte> dst,
+        const std::atomic_bool& cancel
+    ) const {
+        need(phys_layer < n_phys && expert < n_experts, "inkling_host_moe_shape");
+        const auto& l = layers_[phys_layer];
+        weights_.read_host_slice_into(
+            is_down ? l.wffn_down : l.wffn_gate_up, expert, dst, cancel
+        );
+    }
+
     std::unique_ptr<InklingGpuExecutor> try_create_gpu_executor() {
         InklingGpuModelDesc desc;
         desc.context = context_;
@@ -1806,10 +1946,16 @@ private:
         desc.out_res_query = out_res_query_;
         desc.output_weight = weights_.describe_matrix("output.weight");
         std::size_t total_bytes = n_vocab_unpadded * desc.output_weight.row_bytes;
+        std::size_t non_expert_bytes = total_bytes;
 
-        auto bind_mat = [&](const std::string& name, std::size_t expert = 0) {
+        auto bind_mat = [&](const std::string& name,
+                            std::size_t expert = 0,
+                            bool is_expert = false) {
             auto m = weights_.describe_matrix(name, expert);
-            total_bytes += m.out * m.row_bytes;
+            const std::size_t bytes = m.out * m.row_bytes;
+            total_bytes += bytes;
+            if (!is_expert)
+                non_expert_bytes += bytes;
             return m;
         };
 
@@ -1851,8 +1997,8 @@ private:
             }
             dst.wffn_router = bind_mat(src.wffn_router);
             for (std::size_t e = 0; e < n_experts; ++e) {
-                dst.wffn_gate_up[e] = bind_mat(src.wffn_gate_up, e);
-                dst.wffn_down[e] = bind_mat(src.wffn_down, e);
+                dst.wffn_gate_up[e] = bind_mat(src.wffn_gate_up, e, true);
+                dst.wffn_down[e] = bind_mat(src.wffn_down, e, true);
             }
         }
         desc.loop_layers.resize(loop_core_len);
@@ -1867,7 +2013,29 @@ private:
             }
         }
         desc.total_matrix_bytes = total_bytes;
+        desc.non_expert_bytes = non_expert_bytes;
         desc.initial_variant_id = active_variant_id_;
+        desc.host_moe_decode = [this](
+                                   std::size_t phys_layer,
+                                   std::span<const unsigned> experts,
+                                   std::span<const float> exp_weights,
+                                   std::span<const float> ffn_h,
+                                   std::span<float> out,
+                                   const std::atomic_bool& cancel
+                               ) {
+            return run_host_moe_decode(
+                phys_layer, experts, exp_weights, ffn_h, out, cancel
+            );
+        };
+        desc.host_read_expert = [this](
+                                    std::size_t phys_layer,
+                                    std::size_t expert,
+                                    bool is_down,
+                                    std::span<std::byte> dst,
+                                    const std::atomic_bool& cancel
+                                ) {
+            read_host_expert(phys_layer, expert, is_down, dst, cancel);
+        };
         return compute_.create_inkling_gpu(std::move(desc), weights_.cancel());
     }
 
@@ -1970,12 +2138,16 @@ void bind_inkling2_loop(GgufWeights& w) {
 }
 
 std::size_t inkling2_loop_state_bytes(std::size_t context) {
-    std::size_t floats = 0;
+    // Host KV state stays in FP16 (2 bytes/value) matching GPU KV mirrors;
+    // short-convolution history remains F32.
+    std::size_t kv_values = 0;
+    std::size_t conv_floats = 0;
     for (std::size_t s = 0; s < n_slots; ++s) {
         const auto cap = slot_kv_capacity(s, context);
-        floats += 2 * cap * n_embd_k_gqa + n_conv_hist * n_conv_channels;
+        kv_values += 2 * cap * n_embd_k_gqa;
+        conv_floats += n_conv_hist * n_conv_channels;
     }
-    return floats * sizeof(float);
+    return kv_values * sizeof(std::uint16_t) + conv_floats * sizeof(float);
 }
 
 std::size_t inkling2_loop_device_state_bytes(std::size_t context) {

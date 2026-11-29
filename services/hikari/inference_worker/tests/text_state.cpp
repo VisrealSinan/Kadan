@@ -2,10 +2,12 @@
 // projection tensors exist. No forward pass, generation or device execution.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <ggml.h>
 #include <gguf.h>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <type_traits>
 #include <unistd.h>
@@ -134,6 +136,34 @@ template <class F> void buffers(ModelState& state, F fn) {
         );
 }
 
+void fp16_conversion_round_trip() {
+    check(fp32_to_fp16(0.0f) == 0x0000u && fp16_to_fp32(0x0000u) == 0.0f, "fp16_zero");
+    check(fp32_to_fp16(-0.0f) == 0x8000u, "fp16_neg_zero");
+    check(fp32_to_fp16(1.0f) == 0x3c00u && fp16_to_fp32(0x3c00u) == 1.0f, "fp16_one");
+    check(
+        fp32_to_fp16(-2.5f) == 0xc100u && fp16_to_fp32(0xc100u) == -2.5f,
+        "fp16_neg_normal"
+    );
+    check(
+        fp32_to_fp16(65504.0f) == 0x7bffu && fp16_to_fp32(0x7bffu) == 65504.0f,
+        "fp16_max"
+    );
+    check(
+        fp32_to_fp16(1e5f) == 0x7c00u && !fp16_is_finite(0x7c00u), "fp16_overflow_inf"
+    );
+    check(
+        !fp16_is_finite(fp32_to_fp16(std::numeric_limits<float>::quiet_NaN())),
+        "fp16_nan"
+    );
+    // Subnormal round-trip: smallest positive binary16 is 2^-24.
+    const std::uint16_t min_sub = fp32_to_fp16(std::ldexp(1.0f, -24));
+    check(
+        min_sub == 0x0001u && fp16_to_fp32(min_sub) == std::ldexp(1.0f, -24),
+        "fp16_subnormal"
+    );
+    check(fp16_is_finite(min_sub) && fp16_is_finite(0x7bffu), "fp16_finite");
+}
+
 void round_trip() {
     Parameters parameters;
     GgufWeights weights(parameters.root.c_str(), nullptr);
@@ -173,10 +203,12 @@ void round_trip() {
     check(swa_slots == 40 && full_slots == 8, "swa_full_partition");
 
     std::vector<std::size_t> sizes;
-    float value = 0;
-    buffers(state, [&](Vec& buffer) {
+    std::size_t value = 0;
+    buffers(state, [&](auto& buffer) {
+        using Elem = std::decay_t<decltype(buffer)>::value_type;
         sizes.push_back(buffer.size());
-        std::fill(buffer.begin(), buffer.end(), ++value);
+        const auto fill_val = static_cast<Elem>(++value);
+        std::fill(buffer.begin(), buffer.end(), fill_val);
     });
     // Repeat on the same emptied instance, as checkpoint save/restore do.
     for (int round = 0; round < 2; ++round) {
@@ -184,13 +216,13 @@ void round_trip() {
         state = model->take_state();
         check(state.layers.size() == 48, "state_layer_count");
         std::size_t index = 0;
-        buffers(state, [&](Vec& buffer) {
+        buffers(state, [&](auto& buffer) {
+            using Elem = std::decay_t<decltype(buffer)>::value_type;
             check(buffer.size() == sizes.at(index++), "state_buffer_size");
+            const auto expected = static_cast<Elem>(index);
             check(
                 std::all_of(
-                    buffer.begin(),
-                    buffer.end(),
-                    [&](float v) { return v == float(index); }
+                    buffer.begin(), buffer.end(), [&](Elem v) { return v == expected; }
                 ),
                 "state_buffer_values"
             );
@@ -200,15 +232,19 @@ void round_trip() {
 }
 
 void checkpoint_copy() {
+    using HalfVec = std::vector<std::uint16_t>;
+    const std::uint16_t h1 = fp32_to_fp16(1.f), h2 = fp32_to_fp16(2.f),
+                        h3 = fp32_to_fp16(3.f), h4 = fp32_to_fp16(4.f),
+                        hm1 = fp32_to_fp16(-1.f);
     ModelState state;
-    // Full-attention slot: 9 positions, 2 floats/position -> prefix 8 compacts to 16
-    // floats.
+    // Full-attention slot: 9 positions, 2 values/position -> prefix 8 compacts to 16
+    // FP16 values.
     state.layers.emplace_back(
-        InklingLayerState{{Vec(18, 1.f), Vec(18, 2.f)}, Vec{10.f, 11.f}, false}
+        InklingLayerState{{HalfVec(18, h1), HalfVec(18, h2)}, Vec{10.f, 11.f}, false}
     );
-    // Sliding-window slot: ring-buffered, copies whole KV + conv.
+    // Sliding-window slot: ring-buffered, copies whole FP16 KV + F32 conv.
     state.layers.emplace_back(
-        InklingLayerState{{Vec(8, 3.f), Vec(8, 4.f)}, Vec{12.f, 13.f}, true}
+        InklingLayerState{{HalfVec(8, h3), HalfVec(8, h4)}, Vec{12.f, 13.f}, true}
     );
     const auto full_bytes = state_memory_bytes(state);
     auto compact = compact_state(state, 8, 9);
@@ -219,35 +255,35 @@ void checkpoint_copy() {
         c_full.attention.keys.size() == 16 && c_full.attention.values.size() == 16,
         "checkpoint_full_compact_size"
     );
-    check(c_full.attention.keys[15] == 1.f, "checkpoint_full_key_prefix");
-    check(c_full.attention.values[15] == 2.f, "checkpoint_full_value_prefix");
+    check(c_full.attention.keys[15] == h1, "checkpoint_full_key_prefix");
+    check(c_full.attention.values[15] == h2, "checkpoint_full_value_prefix");
     check(c_full.conv == Vec({10.f, 11.f}), "checkpoint_full_conv");
     const auto& c_swa = std::get<InklingLayerState>(compact.layers[1]);
     check(c_swa.sliding_window, "checkpoint_swa_flag");
-    check(c_swa.attention.keys == Vec(8, 3.f), "checkpoint_swa_keys");
-    check(c_swa.attention.values == Vec(8, 4.f), "checkpoint_swa_values");
+    check(c_swa.attention.keys == HalfVec(8, h3), "checkpoint_swa_keys");
+    check(c_swa.attention.values == HalfVec(8, h4), "checkpoint_swa_values");
     check(c_swa.conv == Vec({12.f, 13.f}), "checkpoint_swa_conv");
 
     ModelState target;
     target.layers.emplace_back(
-        InklingLayerState{{Vec(18, -1.f), Vec(18, -1.f)}, Vec{0.f, 0.f}, false}
+        InklingLayerState{{HalfVec(18, hm1), HalfVec(18, hm1)}, Vec{0.f, 0.f}, false}
     );
     target.layers.emplace_back(
-        InklingLayerState{{Vec(8, -1.f), Vec(8, -1.f)}, Vec{0.f, 0.f}, true}
+        InklingLayerState{{HalfVec(8, hm1), HalfVec(8, hm1)}, Vec{0.f, 0.f}, true}
     );
     restore_compact_state(compact, target, 8, 9);
     const auto& restored_full = std::get<InklingLayerState>(target.layers[0]);
-    check(restored_full.attention.keys[15] == 1.f, "restored_full_key_prefix");
-    check(restored_full.attention.values[15] == 2.f, "restored_full_value_prefix");
+    check(restored_full.attention.keys[15] == h1, "restored_full_key_prefix");
+    check(restored_full.attention.values[15] == h2, "restored_full_value_prefix");
     check(
-        restored_full.attention.keys.back() == -1.f
-            && restored_full.attention.values.back() == -1.f,
+        restored_full.attention.keys.back() == hm1
+            && restored_full.attention.values.back() == hm1,
         "checkpoint_suffix_not_copied"
     );
     check(restored_full.conv == Vec({10.f, 11.f}), "restored_full_conv");
     const auto& restored_swa = std::get<InklingLayerState>(target.layers[1]);
-    check(restored_swa.attention.keys == Vec(8, 3.f), "restored_swa_keys");
-    check(restored_swa.attention.values == Vec(8, 4.f), "restored_swa_values");
+    check(restored_swa.attention.keys == HalfVec(8, h3), "restored_swa_keys");
+    check(restored_swa.attention.values == HalfVec(8, h4), "restored_swa_values");
     check(restored_swa.conv == Vec({12.f, 13.f}), "restored_swa_conv");
 }
 
@@ -265,35 +301,210 @@ void inkling_gpu_geometry_and_scratch() {
             ++full;
     }
     check(swa == 40 && full == 8, "inkling_geometry_slot_split");
-    // Both decode (1 row) and max prefill chunk (512 rows) must fit well inside
-    // the 1 GiB LLM scratch envelope.
+    // Both decode (1 row) and max prefill chunk (512 rows) — full-resident and
+    // hybrid — must fit well inside the 1 GiB LLM scratch envelope.
     const std::size_t decode_scratch = kadan::inkling_gpu_scratch_bytes(1);
     const std::size_t prefill_scratch = kadan::inkling_gpu_scratch_bytes(512);
+    const std::size_t hybrid_scratch = kadan::inkling_gpu_scratch_bytes(512, true);
     check(
         decode_scratch > 0 && decode_scratch < prefill_scratch,
         "inkling_scratch_monotonic"
     );
     check(prefill_scratch < (512ULL << 20), "inkling_prefill_scratch_bounded");
-    // At 65,536 context, FP16 KV mirrors + F32 conv + 2 GPU boundary snapshots
-    // + params must stay well below 3 GiB so IQ4_NL (16.4 GiB) fits on 24 GiB.
+    check(
+        hybrid_scratch > prefill_scratch && hybrid_scratch < (512ULL << 20),
+        "inkling_hybrid_scratch_bounded"
+    );
+    // At 65,536 context, FP16 host KV + F32 conv stays ~2.16 GiB (half of FP32),
+    // and FP16 GPU mirrors + boundaries stay well below 3 GiB.
     const std::size_t bnd_2k = kadan::inkling_gpu_boundary_bytes(2048);
     const std::size_t bnd_65k = kadan::inkling_gpu_boundary_bytes(65536);
     check(
         bnd_2k == bnd_65k && bnd_2k % sizeof(float) == 0, "inkling_gpu_boundary_bytes"
     );
     const std::size_t dev_65k = inkling2_loop_device_state_bytes(65536);
+    const std::size_t host_65k = inkling2_loop_state_bytes(65536);
     check(dev_65k < (3ULL << 30), "inkling_65k_device_state_fits_single_24g");
+    check(host_65k < (2300ULL << 20), "inkling_65k_host_state_fp16");
+
+    // Hybrid expert placement planner tests (IQ4_NL and Q8_0 footprints).
+    constexpr std::size_t gib = 1024ULL << 20;
+    constexpr std::size_t iq4_pair = 2985984ULL + 1492992ULL;  // 4.27 MiB
+    constexpr std::size_t q8_pair = 5640192ULL + 2820096ULL;   // 8.07 MiB
+    std::array<std::size_t, G::n_phys> iq4_layers{};
+    iq4_layers.fill(iq4_pair);
+    std::array<std::size_t, G::n_phys> q8_layers{};
+    q8_layers.fill(q8_pair);
+
+    // 1. High-VRAM 24 GiB GPU running IQ4_NL: 100% full-resident fast path.
+    const auto full_24g =
+        kadan::plan_inkling_hybrid_experts(18ULL * gib, 1500ULL << 20, iq4_layers);
     check(
-        dev_65k < inkling2_loop_state_bytes(65536), "inkling_fp16_smaller_than_host_f32"
+        full_24g.feasible && full_24g.full_resident
+            && full_24g.full_resident_layers == G::n_phys
+            && full_24g.total_resident_experts == G::n_phys * G::n_experts,
+        "inkling_hybrid_24g_stays_full_resident"
+    );
+
+    // 2. 16 GiB GPU running IQ4_NL (~10 GiB weight bank): hybrid mode keeps ALL
+    //    12 looped core layers (6..17, 36 of 48 slots) 100% VRAM-resident plus
+    //    additional prelude layers.
+    const auto hybrid_16g =
+        kadan::plan_inkling_hybrid_experts(10ULL * gib, 1500ULL << 20, iq4_layers);
+    check(hybrid_16g.feasible && !hybrid_16g.full_resident, "inkling_hybrid_16g_mode");
+    for (std::size_t ip = G::loop_start; ip < G::loop_end; ++ip)
+        check(
+            hybrid_16g.layer_resident_experts[ip] == G::n_experts,
+            "inkling_hybrid_16g_all_loop_layers_resident"
+        );
+    check(
+        hybrid_16g.full_resident_layers >= 15
+            && hybrid_16g.resident_expert_bytes
+                   <= 10ULL * gib - (1500ULL << 20) - (32ULL << 20),
+        "inkling_hybrid_16g_budget_and_layers"
+    );
+
+    // 3. 24 GiB GPU running Q8_0 (~18 GiB weight bank): all 12 looped layers
+    //    stay 100% VRAM-resident in hybrid mode.
+    const auto hybrid_q8 =
+        kadan::plan_inkling_hybrid_experts(18ULL * gib, 2ULL * gib, q8_layers);
+    check(hybrid_q8.feasible && !hybrid_q8.full_resident, "inkling_hybrid_24g_q8_mode");
+    for (std::size_t ip = G::loop_start; ip < G::loop_end; ++ip)
+        check(
+            hybrid_q8.layer_resident_experts[ip] == G::n_experts,
+            "inkling_hybrid_24g_q8_all_loop_layers_resident"
+        );
+
+    // 4. Tiny VRAM (< non-experts + 32 MiB): infeasible -> clean Strata fallback.
+    const auto tiny =
+        kadan::plan_inkling_hybrid_experts(1ULL * gib, 1500ULL << 20, iq4_layers);
+    check(!tiny.feasible && !tiny.full_resident, "inkling_hybrid_tiny_infeasible");
+}
+
+void hybrid_host_cache_lru_and_variant_eviction() {
+    auto write_expert_gguf = [](const std::filesystem::path& dir, float down_scale) {
+        std::filesystem::create_directories(dir);
+        const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+            ggml_init({4 << 20, nullptr, false}), ggml_free
+        );
+        const std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
+            gguf_init_empty(), gguf_free
+        );
+        // 3 experts of 4x4 F32 (64 bytes each): one shared gate_up, one variant down.
+        auto* gu = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 4, 4, 3);
+        ggml_set_name(gu, "blk.6.ffn_gate_up_exps.weight");
+        auto* gu_data = static_cast<float*>(gu->data);
+        for (std::size_t i = 0; i < 4 * 4 * 3; ++i)
+            gu_data[i] = float(i + 1);
+        gguf_add_tensor(meta.get(), gu);
+
+        auto* dn = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 4, 4, 3);
+        ggml_set_name(dn, "blk.6.ffn_down_exps.weight");
+        auto* dn_data = static_cast<float*>(dn->data);
+        for (std::size_t i = 0; i < 4 * 4 * 3; ++i)
+            dn_data[i] = down_scale * float(i + 1);
+        gguf_add_tensor(meta.get(), dn);
+
+        check(
+            gguf_write_to_file(meta.get(), (dir / "experts.gguf").c_str(), false),
+            "hybrid_cache_write_gguf"
+        );
+    };
+
+    char pattern[] = "/tmp/kadan-hybrid-cache-XXXXXX";
+    const auto* directory = mkdtemp(pattern);
+    check(directory, "hybrid_cache_dir");
+    const std::filesystem::path root = directory;
+
+    struct Cleanup {
+        std::filesystem::path path;
+
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+
+    write_expert_gguf(root / "base", 1.0f);
+    write_expert_gguf(root / "abliterated", 2.0f);
+
+    const std::atomic_bool cancel{false};
+    GgufWeights weights((root / "base").c_str(), &cancel);
+    weights.matrix("blk.6.ffn_gate_up_exps.weight", 4, 4, 3);
+    weights.matrix("blk.6.ffn_down_exps.weight", 4, 4, 3);
+    weights.finish();
+
+    // Budget for 2 slices (128 bytes): 3rd slice evicts oldest LRU while keeping
+    // returned shared_ptr alive.
+    weights.set_ram_budget(128);
+    auto gu0 =
+        weights.read_or_cache_host_slice("blk.6.ffn_gate_up_exps.weight", 0, cancel);
+    auto dn0 =
+        weights.read_or_cache_host_slice("blk.6.ffn_down_exps.weight", 0, cancel);
+    check(
+        weights.hybrid_host_cache_stats()
+            == std::pair<kadan::Bytes, std::size_t>{128, 2},
+        "hybrid_cache_fill"
+    );
+    // Touch gu0 so dn0 becomes LRU; reading dn1 evicts dn0 while keeping gu0.
+    auto gu0_hit =
+        weights.read_or_cache_host_slice("blk.6.ffn_gate_up_exps.weight", 0, cancel);
+    check(gu0_hit.get() == gu0.get(), "hybrid_cache_hit_same_buffer");
+    auto dn1 =
+        weights.read_or_cache_host_slice("blk.6.ffn_down_exps.weight", 1, cancel);
+    check(
+        weights.hybrid_host_cache_stats()
+            == std::pair<kadan::Bytes, std::size_t>{128, 2},
+        "hybrid_cache_lru_cap"
+    );
+    // Previously returned dn0 shared_ptr remains valid even after eviction.
+    check(
+        reinterpret_cast<const float*>(dn0->data())[0] == 1.0f,
+        "hybrid_cache_evicted_ptr_alive"
+    );
+
+    // Variant hot-swap evicts ONLY differing ffn_down slices while keeping shared
+    // ffn_gate_up slices cached, and subsequent reads pull from the new checkpoint.
+    auto target = std::make_unique<kadan::checkpoint::GgufCheckpoint>(
+        (root / "abliterated").c_str(), cancel
+    );
+    weights.commit_variant_checkpoint(std::move(target), nullptr);
+    check(
+        weights.hybrid_host_cache_stats()
+            == std::pair<kadan::Bytes, std::size_t>{64, 1},
+        "hybrid_cache_variant_evict"
+    );
+    std::vector<std::byte> buf(64);
+    weights.read_host_slice_into("blk.6.ffn_down_exps.weight", 0, buf, cancel);
+    check(
+        reinterpret_cast<const float*>(buf.data())[0] == 2.0f,
+        "hybrid_cache_reads_new_variant"
+    );
+
+    // Zero budget reads directly without caching, and clear frees everything.
+    weights.clear_hybrid_host_cache();
+    check(
+        weights.hybrid_host_cache_stats() == std::pair<kadan::Bytes, std::size_t>{0, 0},
+        "hybrid_cache_cleared"
+    );
+    weights.set_ram_budget(0);
+    auto uncached =
+        weights.read_or_cache_host_slice("blk.6.ffn_gate_up_exps.weight", 2, cancel);
+    check(uncached->size() == 64, "hybrid_cache_zero_budget_read");
+    check(
+        weights.hybrid_host_cache_stats() == std::pair<kadan::Bytes, std::size_t>{0, 0},
+        "hybrid_cache_zero_budget_empty"
     );
 }
 }  // namespace
 
 int main() {
     try {
+        fp16_conversion_round_trip();
         checkpoint_copy();
         round_trip();
         inkling_gpu_geometry_and_scratch();
+        hybrid_host_cache_lru_and_variant_eviction();
         std::cout << "Same-instance text state round trips passed; no inference\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

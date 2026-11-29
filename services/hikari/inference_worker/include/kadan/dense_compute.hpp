@@ -316,8 +316,8 @@ public:
         std::span<const float> rel_q;
         std::span<const float> sinks;
         std::span<const float> rel_bias;
-        std::span<const float> past_keys;
-        std::span<const float> past_values;
+        std::span<const std::uint16_t> past_keys;
+        std::span<const std::uint16_t> past_values;
         std::span<const float> new_keys;
         std::span<const float> new_values;
         std::size_t rows = 0;

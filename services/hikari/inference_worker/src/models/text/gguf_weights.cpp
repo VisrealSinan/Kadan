@@ -721,8 +721,102 @@ void GgufWeights::commit_variant_checkpoint(
             for (std::size_t e = 0; e < m.experts; ++e)
                 identities_.erase(SliceKey{name, e});
         }
+        std::lock_guard lock(hybrid_cache_mutex_);
+        for (auto it = hybrid_cache_.begin(); it != hybrid_cache_.end();) {
+            if (is_inkling_variant_tensor(it->first.tensor)) {
+                hybrid_cache_used_ -= it->second.data->size();
+                hybrid_cache_lru_.erase(it->second.lru_it);
+                it = hybrid_cache_.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     variant_gguf_ = std::move(target);
+}
+
+std::shared_ptr<const std::vector<std::byte>> GgufWeights::read_or_cache_host_slice(
+    const std::string& name, std::size_t expert, const std::atomic_bool& cancel
+) const {
+    need(!cancel.load(), "gguf_text_cancelled");
+    const auto mit = matrices_.find(name);
+    need(mit != matrices_.end(), "gguf_text_missing_matrix");
+    const auto& m = mit->second;
+    need(expert < m.experts, "gguf_text_projection_shape");
+    const SliceKey key{name, expert};
+    {
+        std::lock_guard lock(hybrid_cache_mutex_);
+        const auto it = hybrid_cache_.find(key);
+        if (it != hybrid_cache_.end()) {
+            hybrid_cache_lru_.splice(
+                hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
+            );
+            return it->second.data;
+        }
+    }
+    const auto& source_gguf = tensor_checkpoint(name);
+    const auto& tensor = source_gguf.tensor(name);
+    const Bytes bytes = tensor.bytes / m.experts;
+    auto buffer = std::make_shared<std::vector<std::byte>>(bytes);
+    source_gguf.read_packed_rows(name, expert, 0, *buffer, cancel);
+    if (tensor.type == 0) {
+        const std::span values(
+            reinterpret_cast<const float*>(buffer->data()), m.rows * m.columns
+        );
+        need(
+            std::all_of(
+                values.begin(), values.end(), [](float v) { return std::isfinite(v); }
+            ),
+            "gguf_text_nonfinite_weight"
+        );
+    }
+    if (bytes > ram_budget_)
+        return buffer;
+    std::lock_guard lock(hybrid_cache_mutex_);
+    if (const auto it = hybrid_cache_.find(key); it != hybrid_cache_.end()) {
+        hybrid_cache_lru_.splice(
+            hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
+        );
+        return it->second.data;
+    }
+    while (hybrid_cache_used_ + bytes > ram_budget_ && !hybrid_cache_lru_.empty()) {
+        const SliceKey victim = hybrid_cache_lru_.back();
+        hybrid_cache_lru_.pop_back();
+        const auto vit = hybrid_cache_.find(victim);
+        if (vit != hybrid_cache_.end()) {
+            hybrid_cache_used_ -= vit->second.data->size();
+            hybrid_cache_.erase(vit);
+        }
+    }
+    if (hybrid_cache_used_ + bytes <= ram_budget_) {
+        hybrid_cache_lru_.push_front(key);
+        hybrid_cache_.emplace(key, HybridCacheEntry{buffer, hybrid_cache_lru_.begin()});
+        hybrid_cache_used_ += bytes;
+    }
+    return buffer;
+}
+
+void GgufWeights::read_host_slice_into(
+    const std::string& name,
+    std::size_t expert,
+    std::span<std::byte> dst,
+    const std::atomic_bool& cancel
+) const {
+    const auto slice = read_or_cache_host_slice(name, expert, cancel);
+    need(slice->size() == dst.size(), "gguf_text_projection_shape");
+    std::memcpy(dst.data(), slice->data(), dst.size());
+}
+
+void GgufWeights::clear_hybrid_host_cache() const {
+    std::lock_guard lock(hybrid_cache_mutex_);
+    hybrid_cache_.clear();
+    hybrid_cache_lru_.clear();
+    hybrid_cache_used_ = 0;
+}
+
+std::pair<Bytes, std::size_t> GgufWeights::hybrid_host_cache_stats() const {
+    std::lock_guard lock(hybrid_cache_mutex_);
+    return {hybrid_cache_used_, hybrid_cache_.size()};
 }
 
 InklingMatrixDesc

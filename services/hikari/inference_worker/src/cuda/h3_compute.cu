@@ -4195,6 +4195,19 @@ public:
                             checked(cudaGetLastError());
                         }
                     };
+                auto upload_fp16_raw =
+                    [&](__half* dst, const std::uint16_t* src, std::size_t count) {
+                        if (!count)
+                            return;
+                        checked(
+                            cuda_trace::copy(
+                                dst,
+                                src,
+                                count * sizeof(std::uint16_t),
+                                cudaMemcpyHostToDevice
+                            )
+                        );
+                    };
                 if (a.window) {
                     auto upload_ring = [&](std::span<const float> src_k,
                                            std::span<const float> src_v,
@@ -4218,32 +4231,60 @@ public:
                             );
                         }
                     };
+                    auto upload_ring_raw = [&](std::span<const std::uint16_t> src_k,
+                                               std::span<const std::uint16_t> src_v,
+                                               std::size_t start_pos,
+                                               std::size_t n_rows) {
+                        const std::size_t dst = start_pos % ring_cap;
+                        const std::size_t first_part = std::min(n_rows, ring_cap - dst);
+                        upload_fp16_raw(
+                            m_keys + dst * width, src_k.data(), first_part * width
+                        );
+                        upload_fp16_raw(
+                            m_vals + dst * width, src_v.data(), first_part * width
+                        );
+                        if (first_part < n_rows) {
+                            const std::size_t rem = n_rows - first_part;
+                            upload_fp16_raw(
+                                m_keys, src_k.data() + first_part * width, rem * width
+                            );
+                            upload_fp16_raw(
+                                m_vals, src_v.data() + first_part * width, rem * width
+                            );
+                        }
+                    };
                     if (m->valid != a.position) {
                         m->valid = 0;
                         const std::size_t win_start =
                             a.position > a.window - 1 ? a.position - (a.window - 1) : 0;
                         const std::size_t past_count = a.position - win_start;
                         if (past_count > 0) {
-                            std::vector<float> pk(past_count * width);
-                            std::vector<float> pv(past_count * width);
+                            std::vector<std::uint16_t> pk(past_count * width);
+                            std::vector<std::uint16_t> pv(past_count * width);
                             for (std::size_t i = 0; i < past_count; ++i) {
                                 const std::size_t src_slot = (win_start + i) % a.window;
                                 std::memcpy(
                                     pk.data() + i * width,
                                     a.past_keys.data() + src_slot * width,
-                                    width * sizeof(float)
+                                    width * sizeof(std::uint16_t)
                                 );
                                 std::memcpy(
                                     pv.data() + i * width,
                                     a.past_values.data() + src_slot * width,
-                                    width * sizeof(float)
+                                    width * sizeof(std::uint16_t)
                                 );
                             }
-                            for (float v : pk)
-                                require(std::isfinite(v), "h3_cuda_nonfinite_input");
-                            for (float v : pv)
-                                require(std::isfinite(v), "h3_cuda_nonfinite_input");
-                            upload_ring(pk, pv, win_start, past_count);
+                            for (std::uint16_t bits : pk)
+                                require(
+                                    kadan::text::fp16_is_finite(bits),
+                                    "h3_cuda_nonfinite_input"
+                                );
+                            for (std::uint16_t bits : pv)
+                                require(
+                                    kadan::text::fp16_is_finite(bits),
+                                    "h3_cuda_nonfinite_input"
+                                );
+                            upload_ring_raw(pk, pv, win_start, past_count);
                         }
                     }
                     for (float v : a.new_keys)
@@ -4255,17 +4296,22 @@ public:
                 } else {
                     const auto first = std::min(m->valid, a.position);
                     const auto count = (positions - first) * width;
-                    for (float v : a.past_keys.subspan(first * width, count))
-                        require(std::isfinite(v), "h3_cuda_nonfinite_input");
-                    for (float v : a.past_values.subspan(first * width, count))
-                        require(std::isfinite(v), "h3_cuda_nonfinite_input");
+                    for (std::uint16_t bits : a.past_keys.subspan(first * width, count))
+                        require(
+                            kadan::text::fp16_is_finite(bits), "h3_cuda_nonfinite_input"
+                        );
+                    for (std::uint16_t bits :
+                         a.past_values.subspan(first * width, count))
+                        require(
+                            kadan::text::fp16_is_finite(bits), "h3_cuda_nonfinite_input"
+                        );
                     m->valid = first;
-                    upload_fp16(
+                    upload_fp16_raw(
                         m_keys + first * width,
                         a.past_keys.data() + first * width,
                         count
                     );
-                    upload_fp16(
+                    upload_fp16_raw(
                         m_vals + first * width,
                         a.past_values.data() + first * width,
                         count

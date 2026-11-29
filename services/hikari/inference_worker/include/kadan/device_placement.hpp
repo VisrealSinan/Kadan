@@ -401,8 +401,13 @@ inline DeviceWeightPlan plan_device_weights(
         total_cap = sat_add(total_cap, cap);
 
     const Bytes state_cap = capacities[plan.state_device];
-    const Bytes min_reserve = std::min(state_reserve, state_cap / 8);
     const Bytes spare = total_cap > inventory_bytes ? total_cap - inventory_bytes : 0;
+    // When the weight inventory already overflows total VRAM (`spare == 0`),
+    // reserve up to 25% of the state device so full-context FP16 KV mirrors
+    // (~2.35-2.67 GiB at 65k) stay protected on 12-16 GiB GPUs without ever
+    // forcing a fitting model on a high-VRAM GPU to overflow.
+    const Bytes min_reserve =
+        std::min(state_reserve, spare == 0 ? state_cap / 4 : state_cap / 8);
     const Bytes reserve =
         std::min({state_reserve, state_cap, std::max(min_reserve, spare)});
 

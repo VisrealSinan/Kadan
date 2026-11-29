@@ -117,13 +117,130 @@ struct InklingLoopLayerDesc {
 struct InklingGpuModelDesc {
     std::size_t context = 0;
     std::size_t total_matrix_bytes = 0;
+    std::size_t non_expert_bytes = 0;
     std::uint32_t initial_variant_id = 0;
     std::span<const float> out_norm;
     std::span<const float> out_res_query;
     InklingMatrixDesc output_weight;
     std::vector<InklingPhysLayerDesc> layers;
     std::vector<InklingLoopLayerDesc> loop_layers;
+    // Optional host-side MoE decode callback for offloaded routed experts in
+    // hybrid single-GPU mode. Computes:
+    //   out[d] = sum_j weights[j] *
+    //   down[experts[j]](SiTU(gate_up[experts[j]](ffn_h)))[d]
+    // using host-RAM cached packed weights and ggml-cpu workers. Returns false
+    // if host execution is unsupported for the tensor encoding (caller streams
+    // the experts through GPU staging instead).
+    std::function<bool(
+        std::size_t phys_layer,
+        std::span<const unsigned> experts,
+        std::span<const float> weights,
+        std::span<const float> ffn_h,
+        std::span<float> out,
+        const std::atomic_bool& cancel
+    )>
+        host_moe_decode;
+    // Optional host-RAM-cached whole-expert reader for offloaded experts in
+    // hybrid single-GPU mode (prefill streaming or decode GPU fallback).
+    // `is_down == false` reads `ffn_gate_up_exps[expert]`; `true` reads
+    // `ffn_down_exps[expert]`.
+    std::function<void(
+        std::size_t phys_layer,
+        std::size_t expert,
+        bool is_down,
+        std::span<std::byte> dst,
+        const std::atomic_bool& cancel
+    )>
+        host_read_expert;
 };
+
+// Pure-C++ hybrid VRAM expert placement plan (unit-testable without CUDA).
+// When the full model fits in `bank_capacity_bytes`, `full_resident` is true
+// and every layer keeps all 128 experts in VRAM (identical to the full-GPU
+// fast path). When VRAM is constrained (e.g. 16 GiB GPU running IQ4_NL, or
+// 24 GiB GPU running Q8_0), all non-expert matrices stay pinned in VRAM and
+// routed expert pairs (gate_up + down) fill the remaining budget prioritizing
+// the 12 looped core layers (6..17, executed 3x per token = 36 of 48 slots)
+// whole-layer first so most slots run zero-sync pure GPU.
+struct InklingHybridPlan {
+    bool feasible = false;
+    bool full_resident = false;
+    std::size_t non_expert_bytes = 0;
+    std::size_t resident_expert_bytes = 0;
+    std::size_t total_resident_experts = 0;
+    std::size_t full_resident_layers = 0;
+    std::array<std::size_t, InklingGeometry::n_phys> layer_resident_experts{};
+};
+
+inline InklingHybridPlan plan_inkling_hybrid_experts(
+    std::size_t bank_capacity_bytes,
+    std::size_t non_expert_bytes,
+    const std::array<std::size_t, InklingGeometry::n_phys>& layer_expert_pair_bytes,
+    std::size_t headroom_bytes = 32ULL << 20
+) {
+    using G = InklingGeometry;
+    InklingHybridPlan plan{};
+    plan.non_expert_bytes = non_expert_bytes;
+    if (non_expert_bytes > std::numeric_limits<std::size_t>::max() - headroom_bytes)
+        return plan;
+    const std::size_t min_required = non_expert_bytes + headroom_bytes;
+    if (bank_capacity_bytes < min_required)
+        return plan;
+
+    plan.feasible = true;
+    const std::size_t available_expert_bytes = bank_capacity_bytes - min_required;
+
+    std::size_t total_expert_bytes = 0;
+    bool overflow = false;
+    for (std::size_t i = 0; i < G::n_phys; ++i) {
+        const std::size_t layer_bytes = layer_expert_pair_bytes[i] * G::n_experts;
+        if (layer_expert_pair_bytes[i]
+            > std::numeric_limits<std::size_t>::max() / G::n_experts) {
+            overflow = true;
+            break;
+        }
+        if (total_expert_bytes
+            > std::numeric_limits<std::size_t>::max() - layer_bytes) {
+            overflow = true;
+            break;
+        }
+        total_expert_bytes += layer_bytes;
+    }
+    if (!overflow && available_expert_bytes >= total_expert_bytes) {
+        plan.full_resident = true;
+        plan.resident_expert_bytes = total_expert_bytes;
+        plan.total_resident_experts = G::n_phys * G::n_experts;
+        plan.full_resident_layers = G::n_phys;
+        plan.layer_resident_experts.fill(G::n_experts);
+        return plan;
+    }
+
+    // Priority order: looped core (6..17, 3x/token), then prelude (0..5) and coda
+    // (18..23). Packing whole layers first minimizes layers needing host syncs.
+    std::array<std::size_t, G::n_phys> order{};
+    std::size_t pos = 0;
+    for (std::size_t ip = G::loop_start; ip < G::loop_end; ++ip)
+        order[pos++] = ip;
+    for (std::size_t ip = 0; ip < G::loop_start; ++ip)
+        order[pos++] = ip;
+    for (std::size_t ip = G::loop_end; ip < G::n_phys; ++ip)
+        order[pos++] = ip;
+
+    std::size_t remaining = available_expert_bytes;
+    for (const std::size_t ip : order) {
+        const std::size_t pair = layer_expert_pair_bytes[ip];
+        const std::size_t count =
+            pair == 0 ? G::n_experts
+                      : std::min<std::size_t>(G::n_experts, remaining / pair);
+        plan.layer_resident_experts[ip] = count;
+        remaining -= count * pair;
+        plan.resident_expert_bytes += count * pair;
+        plan.total_resident_experts += count;
+        if (count == G::n_experts)
+            ++plan.full_resident_layers;
+    }
+    return plan;
+}
 
 // Descriptor for one differing matrix (or routed expert slice) hot-swapped in
 // place into the existing GPU weight buffer without changing device addresses.
@@ -173,8 +290,9 @@ inline InklingSwapTier select_inkling_swap_tier(
 
 // Pure-C++ scratch sizing helper (unit-testable without CUDA).
 // Computes the required scratch arena bytes on the single state device for
-// `max_rows` (up to 512) of GPU-resident Inkling 2 Mini execution.
-inline std::size_t inkling_gpu_scratch_bytes(std::size_t max_rows) {
+// `max_rows` (up to 512) of GPU-resident (or hybrid) Inkling 2 Mini execution.
+inline std::size_t
+inkling_gpu_scratch_bytes(std::size_t max_rows, bool hybrid_mode = false) {
     constexpr std::size_t align = 256;
     auto up = [](std::size_t n) {
         return (n + align - 1) / align * align;
@@ -219,6 +337,15 @@ inline std::size_t inkling_gpu_scratch_bytes(std::size_t max_rows) {
     total += up(32ULL * 1024 * 1024);                  // attention partials
     total += up(8ULL * 1024 * 1024);                   // cuBLAS workspace
     total += up(2ULL * 1024 * 1024);                   // routing/indices/staging
+    if (hybrid_mode) {
+        constexpr std::size_t hybrid_half = 8ULL * 1024 * 1024;
+        constexpr std::size_t max_batch = 8;
+        total += 4 * up(hybrid_half);  // 2x raw + 2x SoA staging halves
+        total += up(sizeof(unsigned));
+        total += 2 * up(max_batch * sizeof(unsigned));
+        total += 2 * up(max_batch * sizeof(void*));
+        total += up(G::n_embd * sizeof(float));  // host MoE decode sum buffer
+    }
     return total;
 }
 

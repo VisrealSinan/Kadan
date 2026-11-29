@@ -136,10 +136,13 @@ Json worker_requirement(
     const auto layout = text::plan(root.string().c_str(), context, &cancel);
     const checkpoint::GgufCheckpoint gguf(root.string(), cancel);
     Bytes experts = 0;
+    Bytes cpu_only_tables = 0;
     for (std::size_t i = 0; i < gguf.tensor_count(); ++i) {
         const auto& tensor = gguf.tensor_at(i);
         if (tensor.rank == 3 && tensor.shape[2] > 1)
             experts += tensor.bytes;
+        else if (tensor.name == "token_embd.weight")
+            cpu_only_tables += tensor.bytes;
     }
     Bytes vision_bytes = 0;
     for (const auto& item : fs::directory_iterator(root)) {
@@ -148,8 +151,9 @@ Json worker_requirement(
             && name.ends_with(".gguf"))
             vision_bytes += item.file_size();
     }
+    const Bytes off_gpu = experts + cpu_only_tables;
     const Bytes pinned =
-        (layout.packed > experts ? layout.packed - experts : 0) + vision_bytes;
+        (layout.packed > off_gpu ? layout.packed - off_gpu : 0) + vision_bytes;
     const Bytes device_state = layout.device_state ? layout.device_state : layout.host;
     return footprint(
         model,
