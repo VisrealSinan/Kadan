@@ -1,5 +1,5 @@
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -8,7 +8,6 @@ from api.pydantic_models.inference_task import ImageModel
 from api.pydantic_models.media import ImageSet
 from api.services.inference import inference
 from api.services.inference_http import infer
-from api.services.subscription_images import image_subscriptions
 
 router = APIRouter(prefix="/v1/images/generations", tags=["Images"])
 
@@ -18,7 +17,7 @@ class ImageRequest(BaseModel):
     provider: Literal["local"] | None = Field(
         default=None,
         exclude=True,
-        description="Omit to use the image provider in Settings. Local explicitly preserves native generation, including pet stages.",
+        description="Deprecated no-op; image generation always runs locally.",
     )
     prompt: str = Field(min_length=1, max_length=8000, pattern=r"\S")
     aspect: Literal["1:1", "4:3", "3:4", "16:9"] = "1:1"
@@ -62,15 +61,13 @@ async def create_image(
     request: Request,
     x_kadan_request_id: Annotated[UUID | None, Header()] = None,
 ) -> ImageResponse:
-    """Generate through the selected provider, or explicitly use Local."""
-    job_id = x_kadan_request_id.hex if x_kadan_request_id else uuid4().hex
-
-    async def local():
-        return await inference.submit(
+    """Submit local image generation to the shared worker."""
+    return await infer(
+        request,
+        inference.submit(
             body,
             feature="image",
             operation="generate",
-            job_id=job_id,
-        )
-
-    return await infer(request, image_subscriptions.generate(body, job_id, local))
+            job_id=x_kadan_request_id.hex if x_kadan_request_id is not None else None,
+        ),
+    )

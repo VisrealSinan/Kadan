@@ -195,13 +195,6 @@ class CompletionRequestTests(unittest.TestCase):
 
 
 class CompletionResponseTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        local = patch(
-            "api.routes.v1.chat.completions.subscriptions.active", return_value=None
-        )
-        local.start()
-        self.addCleanup(local.stop)
-
     async def receive(self):
         await asyncio.Future()
 
@@ -240,11 +233,8 @@ class CompletionResponseTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response["object"], "chat.completion")
                     self.assertTrue(response["id"].startswith("chatcmpl-"))
 
-    async def test_native_and_subscription_tool_results_keep_the_same_shape(self):
-        from api.routes.v1.chat.completions import (
-            completion_response,
-            subscription_result,
-        )
+    async def test_native_tool_results_keep_json_and_stream_shape(self):
+        from api.routes.v1.chat.completions import completion_response
 
         call = {
             "id": "call_1",
@@ -259,7 +249,8 @@ class CompletionResponseTests(unittest.IsolatedAsyncioTestCase):
 
         identity = {"id": "unit", "created": 1, "model": "unit"}
         response = completion_response(
-            identity, await subscription_result(stream())
+            identity,
+            {"text": " keep ", "tool_calls": [call], "finish_reason": "tool_calls"},
         ).model_dump()
         self.assertEqual(response["choices"][0]["message"]["content"], " keep ")
         self.assertEqual(response["message"]["tool_calls"], [call])
@@ -437,57 +428,6 @@ class CompletionResponseTests(unittest.IsolatedAsyncioTestCase):
             response["choices"][0]["message"]["reasoning_content"],
             "Thought through it.",
         )
-
-
-class SubscriptionCompletionTests(unittest.IsolatedAsyncioTestCase):
-    async def receive(self):
-        await asyncio.Future()
-
-    async def test_selected_subscription_replaces_the_local_model(self):
-        from api.pydantic_models.subscriptions import ActiveSubscription
-
-        class Stream:
-            model = "claude-haiku-5-5"
-
-            def __init__(self, subscription, body):
-                self.subscription = subscription
-
-            async def __aiter__(self):
-                yield {"content": "  <function=finish>  "}
-                yield {"finish_reason": "stop"}
-
-        request = Request({"type": "http"}, receive=self.receive)
-        body = CompletionRequest(messages=[{"role": "user", "content": "Hello"}])
-        with (
-            patch(
-                "api.routes.v1.chat.completions.subscriptions.active",
-                return_value=ActiveSubscription(provider="claude", credential="t"),
-            ),
-            patch("api.routes.v1.chat.completions.subscription_stream", Stream),
-            patch("api.routes.v1.chat.completions.inference.submit") as submit,
-        ):
-            response = (await create_completion(body, request)).model_dump()
-        submit.assert_not_called()
-        self.assertEqual(response["model"], "claude-haiku-5-5")
-        self.assertEqual(
-            response["choices"][0]["message"]["content"], "  <function=finish>  "
-        )
-        self.assertEqual(response["choices"][0]["finish_reason"], "stop")
-
-    async def test_unconnected_selection_is_a_conflict(self):
-        from api.repositories.subscriptions import SubscriptionError
-
-        request = Request({"type": "http"}, receive=self.receive)
-        body = CompletionRequest(messages=[{"role": "user", "content": "Hello"}])
-        with (
-            patch(
-                "api.routes.v1.chat.completions.subscriptions.active",
-                side_effect=SubscriptionError("not connected"),
-            ),
-            self.assertRaises(HTTPException) as error,
-        ):
-            await create_completion(body, request)
-        self.assertEqual(error.exception.status_code, 409)
 
     async def test_priority_and_decomposed_timing_telemetry(self):
         from api.pydantic_models.inference_task import ChatTask

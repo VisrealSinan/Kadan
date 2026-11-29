@@ -13,6 +13,13 @@ from api.server import app, lifespan
 
 
 class LifespanTests(unittest.IsolatedAsyncioTestCase):
+    def test_subscription_routes_are_not_registered(self):
+        paths = set(app.openapi()["paths"])
+        self.assertFalse(
+            any(path.startswith("/v1/subscriptions") for path in paths),
+            f"Unexpected subscription routes registered: {sorted(paths)}",
+        )
+
     async def test_startup_starts_fifo_and_shutdown_closes_owners(self):
         manager = Mock(start=AsyncMock(), close=AsyncMock())
         with patch("api.server.inference", manager):
