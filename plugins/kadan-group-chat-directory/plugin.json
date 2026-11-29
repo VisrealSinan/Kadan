@@ -35,9 +35,13 @@
         "logo": "./assets/logo.png",
         "composerIcon": "./assets/composer-icon.png",
         "websiteURL": "https://github.com/ghalrym/Kadan",
-        "supportURL": "https://github.com/ghalrym/Kadan/issues"
+        "supportURL": "https://github.com/ghalrym/Kadan/issues",
+        "privacyPolicyURL": "https://github.com/ghalrym/Kadan/blob/master/PRIVACY.md",
+        "termsOfServiceURL": "https://github.com/ghalrym/Kadan/blob/master/TERMS.md"
       },
       "review": {
+        "commerce": false,
+        "commerce_description": "This plugin does not sell products, require subscriptions, or process payments.",
         "prompts": [
           "Who is in my Kadan Group Chat room right now?",
           "Catch me up on the latest messages in Kadan Group Chat.",
