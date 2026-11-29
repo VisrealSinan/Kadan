@@ -7,11 +7,3 @@ export const capabilities = [
 ] as const
 
 export type Capability = (typeof capabilities)[number]
-
-/** Capabilities a subscription can serve instead of the model on this computer. */
-export const subscriptionCapabilities = [
-  {
-    id: 'language', label: 'Language', tone: 'llm', local: 'Inkling 2 Mini on this computer',
-    providers: { local: 'Local', claude: 'Claude', codex: 'Codex' },
-  },
-] as const

@@ -89,7 +89,6 @@ test("message receipt transitions cleanly without cold-start flicker, offline fa
   const outgoing = { id: "u1", role: "user" };
   const saved = { id: "u1", role: "user" };
   const readyLocal = { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "ready" };
-  const readySubscription = { state: "ready", model_id: null, model_state: null };
   const readAt = "2026-10-23T10:00:01Z";
 
   assert.equal(messageReceipt("chat", [], -1, null, [], readyLocal), null);
@@ -108,6 +107,8 @@ test("message receipt transitions cleanly without cold-start flicker, offline fa
   // Cold-start unloaded/loading/downloading/error/unavailable/unknown states never mark Read.
   for (const hikari of [
     undefined,
+    { state: "ready", model_id: null, model_state: null },
+    { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: null },
     { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "unloaded" },
     { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "loading" },
     { state: "ready", model_id: "inkling-2-mini-iq4-nl", model_state: "offloaded" },
@@ -121,13 +122,9 @@ test("message receipt transitions cleanly without cold-start flicker, offline fa
       "Delivered",
     );
   }
-  // Ready local model and ready subscription mark Read once the stream opens (read_at set).
+  // Ready local model marks Read once the stream opens (read_at set).
   assert.equal(
     messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running", read_at: readAt }], readyLocal),
-    "Read",
-  );
-  assert.equal(
-    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running", read_at: readAt }], readySubscription),
     "Read",
   );
   // Clean completions (including historical runs without read_at) are Read.

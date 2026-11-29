@@ -6,9 +6,7 @@ export const activeRun = (run: AgentRun) => run.status === "queued" || run.statu
 export const cancellableImage = (job: ImageJob) => job.status === "queued" || job.status === "running";
 
 export function isModelReadyForRead(hikari: Status["hikari"] | undefined): boolean {
-  if (hikari?.state !== "ready") return false;
-  // Subscriptions route through Hikari with model_id === null and no local residency state.
-  return hikari.model_id === null || hikari.model_state === "ready";
+  return hikari?.state === "ready" && hikari.model_state === "ready";
 }
 
 export function currentResponseOutcome(conversation: Resource, runs: AgentRun[]): AgentRun | undefined {

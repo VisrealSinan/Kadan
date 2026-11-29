@@ -15,7 +15,6 @@ import {
 import { modelName, modelSize, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
 import { formatBytes } from "./api";
 import { PageHeader, StatusPill } from "./common";
-import Subscriptions from "./Subscriptions";
 import { useModels } from "./useModels";
 
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -161,8 +160,6 @@ export default function ModelsPage() {
           </ul>
         </section>
       )}
-
-      <Subscriptions />
 
       {variant && (
         <details className="srv-card srv-advanced">
