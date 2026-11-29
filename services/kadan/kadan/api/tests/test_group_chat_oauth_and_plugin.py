@@ -1040,6 +1040,45 @@ def test_oauth_public_https_hardening_pkce_redirects_csrf_dcr_rate_limits_and_mc
         assert bad_funnel_next.status_code == 400
         assert "set-cookie" not in bad_funnel_next.headers
 
+        # Origin: null without Sec-Fetch-Site: same-origin is rejected, while
+        # Origin: null WITH Sec-Fetch-Site: same-origin (privacy/form POST quirk) is allowed.
+        null_origin_blocked = client.post(
+            "/api/auth/login-form",
+            headers={**funnel, "Origin": "null"},
+            data={
+                "password": "owner-secret-password",
+                "next": "/kadan/api/group-chat/oauth/authorize",
+            },
+        )
+        assert null_origin_blocked.status_code == 403
+
+        null_origin_same_site = client.post(
+            "/api/auth/login-form",
+            headers={**funnel, "Origin": "null", "Sec-Fetch-Site": "same-origin"},
+            follow_redirects=False,
+            data={
+                "password": "owner-secret-password",
+                "next": f"/kadan/api/group-chat/oauth/authorize?client_id={client_id}",
+            },
+        )
+        assert null_origin_same_site.status_code == 303
+
+        # Explicit default port (:443) on Host matches Origin without :443.
+        default_port_login = client.post(
+            "/api/auth/login-form",
+            headers={
+                **funnel,
+                "Host": "kadan.tail.ts.net:443",
+                "Origin": "https://kadan.tail.ts.net",
+            },
+            follow_redirects=False,
+            data={
+                "password": "owner-secret-password",
+                "next": f"/kadan/api/group-chat/oauth/authorize?client_id={client_id}",
+            },
+        )
+        assert default_port_login.status_code == 303
+
         good_funnel_login = client.post(
             "/api/auth/login-form",
             headers={**funnel, "Origin": "https://kadan.tail.ts.net"},
@@ -1074,15 +1113,19 @@ def test_oauth_public_https_hardening_pkce_redirects_csrf_dcr_rate_limits_and_mc
             "resource": "https://kadan.example.com/kadan/mcp/group-chat",
         }
 
-        # 4. Consent GET sets strict security headers and shows redirect host.
+        # 4. Consent GET sets strict security headers, allows validated redirect in form-action, and shows redirect host.
         consent = client.get(
             "/api/group-chat/oauth/authorize", headers=authed_fwd, params=base_params
         )
         assert consent.status_code == 200
         assert consent.headers["x-frame-options"] == "DENY"
         assert "frame-ancestors 'none'" in consent.headers["content-security-policy"]
+        assert (
+            "form-action 'self' https://chatgpt.com"
+            in consent.headers["content-security-policy"]
+        )
         assert consent.headers["cache-control"] == "no-store"
-        assert consent.headers["referrer-policy"] == "no-referrer"
+        assert consent.headers["referrer-policy"] == "same-origin"
         assert "chatgpt.com" in consent.text
 
         # 5. PKCE, scope, resource, redirect_uri, and CIMD validation on GET /authorize.

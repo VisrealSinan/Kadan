@@ -32,6 +32,7 @@ from ..owner_auth import (
     HTML_SECURITY_HEADERS,
     PublicEndpointRateLimiter,
     client_ip_from_request,
+    html_security_headers,
     read_bounded_body,
     render_owner_not_configured_html,
     render_owner_signin_html,
@@ -372,7 +373,7 @@ async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
             },
             redirect_host=redirect_host,
         ),
-        headers=HTML_SECURITY_HEADERS,
+        headers=html_security_headers(form_action_origins=[validated_redirect]),
     )
 
 
@@ -576,7 +577,7 @@ async def post_group_chat_oauth_authorize(request: Request):
                 redirect_host=redirect_host,
             ),
             status_code=400,
-            headers=HTML_SECURITY_HEADERS,
+            headers=html_security_headers(form_action_origins=[validated_redirect]),
         )
 
     try:

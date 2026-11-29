@@ -11,7 +11,7 @@ import secrets
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from typing import Any
@@ -52,12 +52,31 @@ HTML_SECURITY_HEADERS: dict[str, str] = {
     "Pragma": "no-cache",
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "Content-Security-Policy": (
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     ),
 }
+
+
+def html_security_headers(*, form_action_origins: Sequence[str] = ()) -> dict[str, str]:
+    """Build security headers for HTML auth/consent screens, optionally allowing a validated redirect origin."""
+    allowed_origins: list[str] = []
+    for raw in form_action_origins:
+        normalized = _origin_of(raw)
+        if normalized and normalized not in allowed_origins:
+            allowed_origins.append(normalized)
+    if not allowed_origins:
+        return dict(HTML_SECURITY_HEADERS)
+    form_action = " ".join(["'self'", *allowed_origins])
+    return {
+        **HTML_SECURITY_HEADERS,
+        "Content-Security-Policy": (
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            f"form-action {form_action}; frame-ancestors 'none'; base-uri 'none'"
+        ),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,9 +357,20 @@ async def read_bounded_body(request: Request, *, max_bytes: int) -> bytes:
 
 def _origin_of(url: str) -> str:
     parsed = urlsplit(url.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
         return ""
-    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
 
 
 def expected_request_origin(request: Request) -> str:
@@ -365,7 +395,7 @@ def expected_request_origin(request: Request) -> str:
         host = (request.headers.get("host") or "").split(",", 1)[0].strip()
     if not host:
         return ""
-    return f"{proto}://{host.lower()}"
+    return _origin_of(f"{proto}://{host}")
 
 
 def validate_csrf_for_cookie_request(
@@ -386,6 +416,8 @@ def validate_csrf_for_cookie_request(
         return
     origin = (request.headers.get("origin") or "").strip()
     if origin:
+        if origin.lower() == "null" and sec_fetch_site == "same-origin":
+            return
         if _origin_of(origin) != expected_origin:
             raise ServiceError(
                 "This request was blocked for security reasons. Reload Kadan and try again.",

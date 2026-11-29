@@ -237,9 +237,20 @@ def _hash_token(raw_token: str) -> str:
 
 def _origin_of(url: str) -> str:
     parsed = urlsplit(url.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
         return ""
-    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
 
 
 def _expected_origin_from_scope(
@@ -265,7 +276,7 @@ def _expected_origin_from_scope(
         host = (headers.get("host") or "").split(",", 1)[0].strip()
     if not host:
         return ""
-    return f"{proto}://{host.lower()}"
+    return _origin_of(f"{proto}://{host}")
 
 
 def _check_csrf(
@@ -289,6 +300,8 @@ def _check_csrf(
 
     origin = (headers.get("origin") or "").strip()
     if origin:
+        if origin.lower() == "null" and sec_fetch_site == "same-origin":
+            return True, None
         if _origin_of(origin) != expected:
             return False, "csrf_origin_mismatch"
         return True, None
