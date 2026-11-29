@@ -45,6 +45,13 @@ router = APIRouter()
 MAX_OAUTH_BODY_BYTES = 16 * 1024
 
 
+def _oauth_service(request: Request) -> GroupChatOAuthService:
+    return GroupChatOAuthService(
+        request.app.state.services,
+        cimd_fetcher=getattr(request.app.state, "group_chat_cimd_fetcher", None),
+    )
+
+
 def _rate_limit_key(request: Request) -> str:
     return client_ip_from_request(request) or "unknown"
 
@@ -184,7 +191,7 @@ async def register_group_chat_oauth_client(request: Request) -> JSONResponse:
         return _oauth_json_error(
             "invalid_client_metadata", "Registration body must be a JSON object."
         )
-    oauth = GroupChatOAuthService(request.app.state.services)
+    oauth = _oauth_service(request)
     try:
         registered = await oauth.register_client(payload)
     except ServiceError as error:
@@ -290,7 +297,7 @@ async def get_group_chat_oauth_authorize(request: Request) -> HTMLResponse:
     raw_scope = params.get("scope", "") or OAUTH_SCOPE
     raw_resource = params.get("resource", "")
 
-    oauth = GroupChatOAuthService(request.app.state.services)
+    oauth = _oauth_service(request)
     try:
         client_name, validated_redirect = await oauth.resolve_client(
             client_id, redirect_uri
@@ -433,7 +440,7 @@ async def post_group_chat_oauth_authorize(request: Request):
     raw_resource = form.get("resource", "") or None
     decision = form.get("decision", "deny")
 
-    oauth = GroupChatOAuthService(request.app.state.services)
+    oauth = _oauth_service(request)
     try:
         client_name, validated_redirect = await oauth.resolve_client(
             client_id, redirect_uri
@@ -632,7 +639,7 @@ async def post_group_chat_oauth_token(request: Request) -> JSONResponse:
     client_id = form.get("client_id", "").strip() or (
         _extract_basic_client_id(request) or ""
     )
-    oauth = GroupChatOAuthService(request.app.state.services)
+    oauth = _oauth_service(request)
 
     try:
         if grant_type == "authorization_code":

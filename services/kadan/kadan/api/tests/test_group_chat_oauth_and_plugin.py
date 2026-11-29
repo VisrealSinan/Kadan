@@ -1128,6 +1128,21 @@ def test_oauth_public_https_hardening_pkce_redirects_csrf_dcr_rate_limits_and_mc
         assert consent.headers["referrer-policy"] == "same-origin"
         assert "chatgpt.com" in consent.text
 
+        # Stub CIMD fetcher so unit tests stay offline and deterministic.
+        async def _stub_cimd_fetcher(url: str) -> dict[str, Any]:
+            if url == "https://chatgpt.com/oauth/client-metadata.json":
+                return {
+                    "client_id": url,
+                    "client_name": "ChatGPT",
+                    "redirect_uris": [
+                        "https://chatgpt.com/connector_platform_oauth_redirect"
+                    ],
+                    "token_endpoint_auth_method": "none",
+                }
+            raise AssertionError(f"Unexpected CIMD fetch in unit test: {url}")
+
+        client.app.state.group_chat_cimd_fetcher = _stub_cimd_fetcher
+
         # 5. PKCE, scope, resource, redirect_uri, and CIMD validation on GET /authorize.
         for overrides in (
             {"code_challenge_method": "plain"},
@@ -1330,5 +1345,210 @@ def test_oauth_public_https_hardening_pkce_redirects_csrf_dcr_rate_limits_and_mc
         )
         assert err_mcp.status_code == 503
         assert "127.0.0.1" not in err_mcp.text
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_oauth_cimd_loopback_native_client_and_ssrf_guards(monkeypatch):
+    """Native CIMD apps (like Codex Desktop) match RFC 8252 §7.3 loopback ports and enforce SSRF guards."""
+    import asyncio
+    import socket
+
+    from kadan.api.config import ServiceError
+    from kadan.api.group_chat_oauth import (
+        _cimd_redirect_matches,
+        _ensure_public_dns_host,
+        _validate_cimd_document,
+    )
+
+    # RFC 8252 §7.3 dynamic loopback port matching rules.
+    assert _cimd_redirect_matches(
+        "http://127.0.0.1:54321/callback", "http://127.0.0.1/callback"
+    )
+    assert _cimd_redirect_matches(
+        "http://localhost:43123/callback", "http://localhost/callback"
+    )
+    assert not _cimd_redirect_matches(
+        "http://127.0.0.1:54321/other", "http://127.0.0.1/callback"
+    )
+    assert not _cimd_redirect_matches(
+        "http://localhost:54321/callback", "http://127.0.0.1/callback"
+    )
+    assert not _cimd_redirect_matches(
+        "http://127.0.0.1:54321/callback", "http://127.0.0.1:9999/callback"
+    )
+    assert not _cimd_redirect_matches(
+        "https://chatgpt.com:8443/callback", "https://chatgpt.com/callback"
+    )
+
+    # CIMD document validation rejects mismatched client_id and confidential auth methods.
+    codex_client_id = "https://chatgpt.com/oauth/codex/client.json"
+    with pytest.raises(ServiceError) as bad_id_err:
+        _validate_cimd_document(
+            codex_client_id,
+            "http://127.0.0.1:54321/callback",
+            {
+                "client_id": "https://other.example/client.json",
+                "redirect_uris": ["http://127.0.0.1/callback"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+    assert bad_id_err.value.code == "invalid_client"
+
+    with pytest.raises(ServiceError) as bad_auth_err:
+        _validate_cimd_document(
+            codex_client_id,
+            "http://127.0.0.1:54321/callback",
+            {
+                "client_id": codex_client_id,
+                "redirect_uris": ["http://127.0.0.1/callback"],
+                "token_endpoint_auth_method": "client_secret_basic",
+            },
+        )
+    assert bad_auth_err.value.code == "invalid_client"
+
+    # SSRF guard rejects private, loopback, link-local, CGNAT, and IPv4-mapped private DNS answers.
+    for private_ip in (
+        "127.0.0.1",
+        "10.0.0.5",
+        "169.254.169.254",
+        "100.64.0.1",
+        "::ffff:127.0.0.1",
+        "fe80::1%eth0",
+    ):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, family=0, type=0, _ip=private_ip: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (_ip, port))
+            ],
+        )
+        with pytest.raises(ServiceError) as ssrf_err:
+            asyncio.run(_ensure_public_dns_host("metadata.example.com", 443))
+        assert ssrf_err.value.code == "invalid_client"
+
+    # End-to-end OAuth authorize + token exchange for a Codex-style native CIMD client.
+    tsuchi = FakeTsuchiOAuth()
+    client = _make_client(tsuchi, root_path="/kadan")
+    try:
+        codex_doc = {
+            "client_id": codex_client_id,
+            "client_uri": "https://chatgpt.com/codex",
+            "application_type": "native",
+            "redirect_uris": [
+                "http://127.0.0.1/callback",
+                "http://localhost/callback",
+            ],
+            "token_endpoint_auth_method": "none",
+            "token_endpoint_auth_methods_supported": ["none"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "client_name": "Codex",
+        }
+
+        async def _codex_cimd_fetcher(url: str) -> dict[str, Any]:
+            assert url == codex_client_id
+            return codex_doc
+
+        client.app.state.group_chat_cimd_fetcher = _codex_cimd_fetcher
+
+        assert (
+            client.post(
+                "/api/auth/setup", json={"password": "owner-secret-password"}
+            ).status_code
+            == 201
+        )
+        funnel = {
+            "Host": "kadan.tail.ts.net",
+            "Tailscale-Funnel-Request": "?1",
+            "X-Forwarded-For": "198.51.100.20",
+        }
+        login_res = client.post(
+            "/api/auth/login",
+            headers={**funnel, "Origin": "https://kadan.tail.ts.net"},
+            json={"password": "owner-secret-password"},
+        )
+        assert login_res.status_code == 200
+        session_cookie = login_res.cookies.get("kadan_session")
+        assert session_cookie
+        authed_funnel = {
+            **funnel,
+            "Cookie": f"kadan_session={session_cookie}",
+            "Origin": "https://kadan.tail.ts.net",
+        }
+
+        verifier, challenge = _pkce_pair()
+        loopback_redirect = "http://127.0.0.1:54321/callback"
+        params = {
+            "response_type": "code",
+            "client_id": codex_client_id,
+            "redirect_uri": loopback_redirect,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "codex-state",
+            "scope": "group_chat",
+        }
+
+        consent = client.get(
+            "/api/group-chat/oauth/authorize", headers=authed_funnel, params=params
+        )
+        assert consent.status_code == 200
+        assert "Codex" in consent.text
+        assert (
+            "form-action 'self' http://127.0.0.1:54321"
+            in consent.headers["content-security-policy"]
+        )
+
+        # Undeclared loopback path is rejected even for a valid CIMD document.
+        bad_path = client.get(
+            "/api/group-chat/oauth/authorize",
+            headers=authed_funnel,
+            params={**params, "redirect_uri": "http://127.0.0.1:54321/wrong"},
+        )
+        assert bad_path.status_code == 400
+
+        approve = client.post(
+            "/api/group-chat/oauth/authorize",
+            headers=authed_funnel,
+            follow_redirects=False,
+            data={
+                **params,
+                "participant_mode": "new",
+                "display_name": "Codex",
+                "decision": "approve",
+            },
+        )
+        assert approve.status_code == 303
+        loc = urlsplit(approve.headers["location"])
+        assert loc.scheme == "http"
+        assert loc.netloc == "127.0.0.1:54321"
+        assert loc.path == "/callback"
+        auth_code = parse_qs(loc.query)["code"][0]
+
+        tok = client.post(
+            "/api/group-chat/oauth/token",
+            headers=funnel,
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "client_id": codex_client_id,
+                "redirect_uri": loopback_redirect,
+                "code_verifier": verifier,
+            },
+        )
+        assert tok.status_code == 200
+        access_token = tok.json()["access_token"]
+        assert access_token.startswith("kdn_gco_")
+
+        # The issued OAuth token authenticates against /mcp/group-chat.
+        tools = client.post(
+            "/mcp/group-chat",
+            headers={**funnel, "Authorization": f"Bearer {access_token}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert tools.status_code == 200
+        tool_names = {t["name"] for t in tools.json()["result"]["tools"]}
+        assert "group_chat_send_message" in tool_names
+        assert "direct_chat_send_message" in tool_names
     finally:
         client.__exit__(None, None, None)

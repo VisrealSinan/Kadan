@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import html
 import ipaddress
+import json
 import re
 import secrets
+import socket
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
+import httpx
 from fastapi import Request
 
 from .config import ServiceError
@@ -39,9 +45,15 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 MAX_REDIRECT_URI_LENGTH = 2000
 MAX_CLIENT_ID_LENGTH = 512
 MAX_STATE_LENGTH = 512
+CIMD_FETCH_TIMEOUT_SECONDS = 5.0
+CIMD_MAX_BODY_BYTES = 32 * 1024
+CIMD_CACHE_TTL_SECONDS = 300.0
+CIMD_CACHE_MAX_ENTRIES = 64
 PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 _SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
+
+_CIMD_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def _first_header_value(value: str | None) -> str | None:
@@ -221,14 +233,19 @@ def validate_redirect_uri(uri: str) -> str:
 
 def _is_non_public_host(hostname: str) -> bool:
     lowered = hostname.strip().lower().rstrip(".")
+    if "%" in lowered:
+        lowered = lowered.split("%", 1)[0]
     if not lowered or lowered == "localhost" or lowered.endswith(".localhost"):
         return True
     try:
         addr = ipaddress.ip_address(lowered)
     except ValueError:
         return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return (
-        addr.is_loopback
+        not addr.is_global
+        or addr.is_loopback
         or addr.is_private
         or addr.is_link_local
         or addr.is_unspecified
@@ -354,11 +371,210 @@ def _sanitize_client_name(raw: Any) -> str:
     return cleaned[:256] if cleaned else "ChatGPT"
 
 
+def _cimd_redirect_matches(requested_uri: str, registered_uri: str) -> bool:
+    """Match a requested redirect URI against a CIMD-declared redirect URI.
+
+    Supports exact matching for all URIs plus RFC 8252 §7.3 dynamic loopback
+    ports (e.g. ``http://127.0.0.1:54321/callback`` matching declared
+    ``http://127.0.0.1/callback`` or ``http://localhost/callback``).
+    """
+    if requested_uri == registered_uri:
+        return True
+    req = urlsplit(requested_uri)
+    reg = urlsplit(registered_uri)
+    if req.scheme.lower() != "http" or reg.scheme.lower() != "http":
+        return False
+    req_host = (req.hostname or "").lower()
+    reg_host = (reg.hostname or "").lower()
+    if req_host not in LOOPBACK_HOSTS or req_host != reg_host:
+        return False
+    try:
+        reg_port = reg.port
+        _ = req.port
+    except ValueError:
+        return False
+    if reg_port is not None:
+        return False
+    return req.path == reg.path and req.query == reg.query
+
+
+async def _ensure_public_dns_host(hostname: str, port: int) -> None:
+    """Reject hostnames that resolve to loopback, private, link-local, or reserved IPs."""
+    if _is_non_public_host(hostname):
+        raise ServiceError(
+            "This app's metadata address is not a public HTTPS host.",
+            400,
+            "invalid_client",
+        )
+    try:
+        infos = await asyncio.to_thread(
+            socket.getaddrinfo, hostname, port, 0, socket.SOCK_STREAM
+        )
+    except OSError as error:
+        raise ServiceError(
+            "Could not reach this app's metadata document.",
+            400,
+            "invalid_client",
+        ) from error
+    if not infos:
+        raise ServiceError(
+            "Could not resolve this app's metadata address.",
+            400,
+            "invalid_client",
+        )
+    for info in infos:
+        ip_str = str(info[4][0])
+        if _is_non_public_host(ip_str):
+            raise ServiceError(
+                "This app's metadata address resolves to a private network.",
+                400,
+                "invalid_client",
+            )
+
+
+async def fetch_cimd_metadata(client_id: str) -> dict[str, Any]:
+    """Fetch and validate an OAuth Client ID Metadata Document with SSRF and size guards."""
+    now = time.monotonic()
+    cached = _CIMD_CACHE.get(client_id)
+    if cached is not None and (now - cached[0]) < CIMD_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    parsed = urlsplit(client_id)
+    hostname = (parsed.hostname or "").lower()
+    port = _effective_port("https", parsed.port)
+    await _ensure_public_dns_host(hostname, port)
+
+    try:
+        async with (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(CIMD_FETCH_TIMEOUT_SECONDS, connect=3.0),
+                follow_redirects=False,
+                trust_env=False,
+            ) as http_client,
+            http_client.stream(
+                "GET",
+                client_id,
+                headers={"Accept": "application/json"},
+            ) as response,
+        ):
+            if response.status_code != 200:
+                raise ServiceError(
+                    "Could not load this app's sign-in metadata.",
+                    400,
+                    "invalid_client",
+                )
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > CIMD_MAX_BODY_BYTES:
+                    raise ServiceError(
+                        "This app's sign-in metadata document is too large.",
+                        400,
+                        "invalid_client",
+                    )
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+    except ServiceError:
+        raise
+    except httpx.HTTPError as error:
+        raise ServiceError(
+            "Could not reach this app's sign-in metadata.",
+            400,
+            "invalid_client",
+        ) from error
+
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as error:
+        raise ServiceError(
+            "This app's sign-in metadata is not valid JSON.",
+            400,
+            "invalid_client",
+        ) from error
+    if not isinstance(doc, dict):
+        raise ServiceError(
+            "This app's sign-in metadata must be a JSON object.",
+            400,
+            "invalid_client",
+        )
+
+    if len(_CIMD_CACHE) >= CIMD_CACHE_MAX_ENTRIES:
+        oldest_key = min(_CIMD_CACHE, key=lambda k: _CIMD_CACHE[k][0])
+        _CIMD_CACHE.pop(oldest_key, None)
+    _CIMD_CACHE[client_id] = (now, doc)
+    return doc
+
+
+def _validate_cimd_document(
+    client_id: str, validated_redirect: str, doc: dict[str, Any]
+) -> str:
+    """Validate a CIMD JSON payload and return the sanitized client display name."""
+    if str(doc.get("client_id") or "").strip() != client_id:
+        raise ServiceError(
+            "This app's metadata does not match its client identifier.",
+            400,
+            "invalid_client",
+        )
+    auth_method = doc.get("token_endpoint_auth_method")
+    auth_methods = doc.get("token_endpoint_auth_methods_supported")
+    if (
+        auth_method is not None
+        and auth_method != "none"
+        and not (isinstance(auth_methods, list) and "none" in auth_methods)
+    ):
+        raise ServiceError(
+            "Only public PKCE apps are supported for Group Chat sign-in.",
+            400,
+            "invalid_client",
+        )
+    raw_redirects = doc.get("redirect_uris")
+    if not isinstance(raw_redirects, list) or not raw_redirects:
+        raise ServiceError(
+            "This app's metadata does not declare any redirect addresses.",
+            400,
+            "invalid_redirect_uri",
+        )
+    matched = False
+    for item in raw_redirects:
+        if not isinstance(item, str):
+            continue
+        try:
+            declared = validate_redirect_uri(item)
+        except ServiceError:
+            continue
+        if _cimd_redirect_matches(validated_redirect, declared):
+            matched = True
+            break
+    if not matched:
+        raise ServiceError(
+            "The redirect address is not listed in this app's metadata.",
+            400,
+            "invalid_redirect_uri",
+        )
+    client_host = (urlsplit(client_id).hostname or "").lower()
+    fallback = (
+        "ChatGPT"
+        if client_host in {"chatgpt.com", "openai.com"}
+        or client_host.endswith((".chatgpt.com", ".openai.com"))
+        else client_host
+    )
+    return _sanitize_client_name(doc.get("client_name") or fallback)
+
+
 class GroupChatOAuthService:
     """Kadan OAuth 2.1 authorization server backed by Tsuchi durable storage."""
 
-    def __init__(self, services: LocalServices):
+    def __init__(
+        self,
+        services: LocalServices,
+        *,
+        cimd_fetcher: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+    ):
         self.services = services
+        self._cimd_fetcher = cimd_fetcher or fetch_cimd_metadata
 
     async def register_client(self, payload: dict[str, Any]) -> dict[str, Any]:
         raw_redirects = payload.get("redirect_uris")
@@ -505,24 +721,23 @@ class GroupChatOAuthService:
             redirect_parts = urlsplit(validated_redirect)
             client_host = (client_parts.hostname or "").lower()
             redirect_host = (redirect_parts.hostname or "").lower()
-            if (
-                redirect_parts.scheme != "https"
-                or redirect_host != client_host
-                or _effective_port("https", redirect_parts.port)
-                != _effective_port("https", client_parts.port)
-            ):
-                raise ServiceError(
-                    "The redirect address must match the app's HTTPS origin.",
-                    400,
-                    "invalid_redirect_uri",
-                )
-            label = (
-                "ChatGPT"
-                if client_host in {"chatgpt.com", "openai.com"}
-                or client_host.endswith((".chatgpt.com", ".openai.com"))
-                else client_host
+            same_https_origin = (
+                redirect_parts.scheme == "https"
+                and redirect_host == client_host
+                and _effective_port("https", redirect_parts.port)
+                == _effective_port("https", client_parts.port)
             )
-            return label, validated_redirect
+            if same_https_origin:
+                label = (
+                    "ChatGPT"
+                    if client_host in {"chatgpt.com", "openai.com"}
+                    or client_host.endswith((".chatgpt.com", ".openai.com"))
+                    else client_host
+                )
+                return label, validated_redirect
+            doc = await self._cimd_fetcher(cleaned_id)
+            client_name = _validate_cimd_document(cleaned_id, validated_redirect, doc)
+            return client_name, validated_redirect
 
         raise ServiceError(
             "This app is not registered with Kadan Group Chat.",
