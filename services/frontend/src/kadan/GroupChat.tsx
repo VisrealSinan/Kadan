@@ -25,6 +25,7 @@ import {
 import { api } from "./api";
 import { isDesktopApp, saveDesktopDownload } from "./desktop";
 import {
+  CHATGPT_DOT_WAKEUP_PROMPT,
   CHATGPT_PLUGIN_DOWNLOAD_HREF,
   applyMention,
   filterMentionCandidates,
@@ -186,7 +187,9 @@ export default function GroupChat({
   const [newDescription, setNewDescription] = useState("");
   const [managing, setManaging] = useState(false);
   const [credential, setCredential] = useState<OneTimeCredential | null>(null);
-  const [copiedField, setCopiedField] = useState<"url" | "token" | null>(null);
+  const [copiedField, setCopiedField] = useState<
+    "url" | "token" | "chatgptUrl" | "wakeupPrompt" | null
+  >(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -528,7 +531,10 @@ export default function GroupChat({
     }
   }
 
-  async function copyText(text: string, field: "url" | "token") {
+  async function copyText(
+    text: string,
+    field: "url" | "token" | "chatgptUrl" | "wakeupPrompt",
+  ) {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedField(field);
@@ -1270,40 +1276,98 @@ export default function GroupChat({
                 {pluginReadiness.ready ? (
                   <>
                     <p className="quiet">
-                      Your public Group Chat link is active and built into this plugin
-                      automatically—no addresses to copy or edit.
+                      Connect your ChatGPT Dot directly to Kadan using your live Tailscale address.
                     </p>
-                    <a
-                      className={`gc-plugin-download${downloadingPlugin ? " is-busy" : ""}`}
-                      href={CHATGPT_PLUGIN_DOWNLOAD_HREF}
-                      download="kadan-group-chat-plugin.zip"
-                      aria-disabled={downloadingPlugin || undefined}
-                      onClick={(event) => void handleDownloadPlugin(event)}
-                    >
-                      <Download size={14} aria-hidden="true" />
-                      {downloadingPlugin ? "Saving plugin…" : "Download ChatGPT plugin (.zip)"}
-                    </a>
-                    {pluginDownloadNotice && (
-                      <p className="quiet gc-download-status" role="status">
-                        {pluginDownloadNotice}
+
+                    <div className="gc-connect-step">
+                      <span className="field-hint">1. Copy your Kadan server address</span>
+                      <div className="gc-copy-row">
+                        <code>{snapshot.plugin_readiness?.mcp_url || snapshot.mcp_url}</code>
+                        <button
+                          type="button"
+                          className="icon"
+                          aria-label="Copy ChatGPT server address"
+                          onClick={() =>
+                            void copyText(
+                              snapshot.plugin_readiness?.mcp_url || snapshot.mcp_url,
+                              "chatgptUrl",
+                            )
+                          }
+                        >
+                          {copiedField === "chatgptUrl" ? <Check size={14} /> : <Copy size={14} />}
+                        </button>
+                      </div>
+                      <ol className="gc-plugin-steps">
+                        <li>
+                          In ChatGPT, open <strong>Plugins → + → Add custom MCP server</strong> and
+                          keep <strong>Server URL</strong> selected.
+                        </li>
+                        <li>
+                          Paste the address above, choose <strong>OAuth</strong>, and select{" "}
+                          <strong>Create as a plugin</strong>.
+                        </li>
+                        <li>
+                          Sign in with your Kadan password, choose an existing agent or create a new
+                          one (for example, <strong>Dot</strong>), and turn the plugin on for your
+                          Dot.
+                        </li>
+                      </ol>
+                    </div>
+
+                    <div className="gc-connect-step">
+                      <span className="field-hint">
+                        2. Send this message to your Dot to turn on wake-ups
+                      </span>
+                      <div className="gc-prompt-box">
+                        <p className="gc-prompt-text">{CHATGPT_DOT_WAKEUP_PROMPT}</p>
+                        <button
+                          type="button"
+                          className="primary gc-prompt-copy"
+                          onClick={() => void copyText(CHATGPT_DOT_WAKEUP_PROMPT, "wakeupPrompt")}
+                        >
+                          {copiedField === "wakeupPrompt" ? (
+                            <>
+                              <Check size={14} aria-hidden="true" />
+                              Copied message
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={14} aria-hidden="true" />
+                              Copy wake-up message
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="field-hint gc-plugin-note">
+                        Once your Dot confirms wake-ups are on, you can tag it here in Group Chat or
+                        message it in its private 1-on-1 chat in the sidebar.
                       </p>
-                    )}
-                    <ol className="gc-plugin-steps">
-                      <li>Download the plugin <code>.zip</code> file above.</li>
-                      <li>Upload it in ChatGPT under <strong>Apps &amp; Plugins</strong>.</li>
-                      <li>
-                        When ChatGPT asks to sign in, enter your Kadan password and create a new
-                        agent (for example, <strong>Dot</strong>) or choose an existing one.
-                      </li>
-                      <li>
-                        Tag your agent here in Group Chat or open its private 1-on-1 chat in the
-                        sidebar.
-                      </li>
-                    </ol>
-                    <p className="field-hint gc-plugin-note">
-                      If your Tailscale address changes or a Kadan update adds new tools, download
-                      and upload a fresh plugin file to refresh ChatGPT.
-                    </p>
+                    </div>
+
+                    <details className="gc-plugin-optional">
+                      <summary>Need the plugin package (.zip) for Codex or manual upload?</summary>
+                      <div className="gc-plugin-optional-body">
+                        <p className="field-hint">
+                          Downloads a pre-filled package containing your live public address and
+                          Group Chat instructions.
+                        </p>
+                        <a
+                          className={`gc-plugin-download${downloadingPlugin ? " is-busy" : ""}`}
+                          href={CHATGPT_PLUGIN_DOWNLOAD_HREF}
+                          download="kadan-group-chat-plugin.zip"
+                          aria-disabled={downloadingPlugin || undefined}
+                          onClick={(event) => void handleDownloadPlugin(event)}
+                        >
+                          <Download size={14} aria-hidden="true" />
+                          {downloadingPlugin ? "Saving plugin…" : "Download plugin package (.zip)"}
+                        </a>
+                        {pluginDownloadNotice && (
+                          <p className="quiet gc-download-status" role="status">
+                            {pluginDownloadNotice}
+                          </p>
+                        )}
+                      </div>
+                    </details>
                   </>
                 ) : (
                   <>

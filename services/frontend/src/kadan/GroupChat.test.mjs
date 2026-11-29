@@ -333,22 +333,23 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   const chips = all.filter(node => node.type === "button" && node.props?.className?.includes("gc-chip"));
   assert.equal(chips.length, 2);
 
-  // Participants & Connections drawer shows ready ChatGPT plugin download, upload steps, one-time token card, status badges, and Revoke button.
+  // Participants & Connections drawer shows ready ChatGPT direct connection steps, wake-up message, optional .zip download, one-time token card, status badges, and Revoke button.
   const drawer = all.find(node => node.type === "aside" && node.props?.className === "group-chat-drawer");
   assert.ok(drawer);
   const drawerText = textOf(drawer);
   assert.ok(drawerText.includes("Connect ChatGPT"));
   assert.ok(drawerText.includes("Ready"));
-  assert.ok(drawerText.includes("Download ChatGPT plugin (.zip)"));
-  assert.ok(drawerText.includes("Apps & Plugins"));
-  assert.ok(drawerText.includes("download and upload a fresh plugin file"));
-  // No manual URL input box in the ChatGPT plugin setup flow.
+  assert.ok(drawerText.includes("Add custom MCP server"));
+  assert.ok(drawerText.includes("Copy wake-up message"));
+  assert.ok(drawerText.includes("group_chat.turn_requested"));
+  assert.ok(drawerText.includes("Download plugin package (.zip)"));
+  // No manual URL input box in the ChatGPT setup flow.
   assert.equal(elements(drawer).some(node => node.type === "input" && node.props?.type === "url"), false);
   const downloadLink = all.find(
     node => node.type === "a" && node.props?.href === "/kadan/api/group-chat/chatgpt-plugin.zip",
   );
   assert.ok(downloadLink);
-  // One-time credential card shows both the connection key and the active public Group Chat address.
+  // Ready card and one-time credential card both show the active public Group Chat address.
   assert.ok(drawerText.includes("https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"));
   assert.ok(drawerText.includes("kdn_gc_one_time_secret_token"));
   assert.ok(drawerText.includes("will not be shown again"));

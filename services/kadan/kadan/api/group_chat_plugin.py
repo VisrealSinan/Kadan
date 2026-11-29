@@ -280,7 +280,7 @@ def evaluate_chatgpt_plugin_readiness(
         public_url=public_origin,
         mcp_url=mcp_url,
         blocking_reason=None,
-        message="Ready to download. Your public Group Chat link is built into the plugin automatically.",
+        message="Your public Group Chat link is ready to connect in ChatGPT.",
     )
 
 

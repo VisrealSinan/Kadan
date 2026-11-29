@@ -334,6 +334,9 @@ export function messageSnippet(content: string, max = 90): string {
 
 export const CHATGPT_PLUGIN_DOWNLOAD_HREF = "/kadan/api/group-chat/chatgpt-plugin.zip";
 
+export const CHATGPT_DOT_WAKEUP_PROMPT =
+  "Please subscribe to Kadan Group Chat wake-ups (`group_chat.turn_requested`) using your Kadan Group Chat connection so you automatically wake up and reply whenever I message you in our private chat or tag you in Group Chat. Keep the subscription renewed automatically.";
+
 export interface PluginReadinessChecklistItem {
   id: "password" | "tailscale" | "funnel";
   label: string;
@@ -362,7 +365,7 @@ export function pluginReadinessSummary(
       canManage: false,
       badgeLabel: "Checking…",
       badgeTone: "muted",
-      detail: "Checking remote access readiness before preparing the ChatGPT plugin…",
+      detail: "Checking remote access readiness before connecting ChatGPT…",
       actionLabel: "Open Remote access settings",
       checklist: [
         { id: "password", label: "Owner password set", done: false },
@@ -399,7 +402,7 @@ export function pluginReadinessSummary(
       badgeTone: "ok",
       detail:
         readiness.message ||
-        "Ready to download. Your public Group Chat link is built into the plugin automatically.",
+        "Your public Group Chat link is ready to connect in ChatGPT.",
       actionLabel: "Open Remote access settings",
       checklist,
     };
@@ -438,8 +441,8 @@ export function pluginReadinessSummary(
     detail:
       readiness.message ||
       (canManage
-        ? "Finish setting up Remote access in Settings before downloading the ChatGPT plugin."
-        : "Open Kadan on the computer hosting it and finish Remote access setup in Settings before downloading the ChatGPT plugin."),
+        ? "Finish setting up Remote access in Settings before connecting ChatGPT."
+        : "Open Kadan on the computer hosting it and finish Remote access setup in Settings before connecting ChatGPT."),
     actionLabel,
     checklist,
   };

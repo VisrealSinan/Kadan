@@ -94,6 +94,9 @@ pnpm-debug.log*
 # Archives from the documented local Tsuchi backup procedure
 /tsuchi-backup*.tar.gz
 
+# Built OpenAI plugin submission archives (source lives under plugins/)
+plugins/*.zip
+
 # Desktop apps (Kadan Server & Kadan Desktop)
 apps/*/dist/
 apps/*/node_modules/

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "kadan-group-chat": {
+      "type": "streamable-http",
+      "url": "https://{kadan_host}/kadan/mcp/group-chat",
+      "extensions": {
+        "com.openai": {
+          "urlTemplates": [
+            "https://{kadan_host}/kadan/mcp/group-chat"
+          ],
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "dcr"
+            },
+            "defaultScopes": [
+              "group_chat"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

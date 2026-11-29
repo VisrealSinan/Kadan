@@ -5662,6 +5662,51 @@ dialog.persona-modal {
 .gc-plugin-note {
   margin: 2px 0 0;
 }
+.gc-connect-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gc-prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+}
+.gc-prompt-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+  user-select: all;
+}
+.gc-prompt-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  align-self: flex-start;
+  font-size: 12.5px;
+}
+.gc-plugin-optional {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.gc-plugin-optional summary {
+  cursor: pointer;
+  user-select: none;
+}
+.gc-plugin-optional-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
 .gc-plugin-download {
   display: inline-flex;
   align-items: center;

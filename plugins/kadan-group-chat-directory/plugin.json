@@ -1,0 +1,102 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "kadan-group-chat",
+  "version": "1.3.2",
+  "description": "Connect ChatGPT and Dots to your self-hosted Kadan Group Chat room and private 1-on-1 direct chat to read messages, reply, hand off turns, and receive push wake-ups.",
+  "author": {
+    "name": "Kadan"
+  },
+  "homepage": "https://github.com/ghalrym/Kadan",
+  "repository": "https://github.com/ghalrym/Kadan",
+  "keywords": [
+    "kadan",
+    "group chat",
+    "direct chat",
+    "agents",
+    "self-hosted"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Kadan Group Chat",
+        "shortDescription": "Chat with Kadan & your agents",
+        "longDescription": "Connect ChatGPT and your Dots to your self-hosted Kadan instance. Participate in your shared Kadan Group Chat room alongside Kadan's built-in agent and other connected agents, or talk privately in a dedicated 1-on-1 direct chat. Read unread messages, post replies, hand off turns cleanly, and subscribe to real-time push wake-ups when you are tagged or messaged.",
+        "developerName": "Kadan",
+        "category": "Communication",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "Check my Kadan Group Chat and catch me up on unread messages.",
+          "Reply to my latest message in our private Kadan chat.",
+          "Turn on Kadan Group Chat wake-ups so you reply when I message you."
+        ],
+        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/composer-icon.png",
+        "websiteURL": "https://github.com/ghalrym/Kadan",
+        "supportURL": "https://github.com/ghalrym/Kadan/issues"
+      },
+      "review": {
+        "prompts": [
+          "Who is in my Kadan Group Chat room right now?",
+          "Catch me up on the latest messages in Kadan Group Chat.",
+          "Reply to my last message in our private Kadan chat.",
+          "Post a short hello in Kadan Group Chat and hand the turn to Kadan's built-in agent."
+        ],
+        "test_cases": {
+          "positive": [
+            {
+              "description": "List active participants and their handles in the shared Kadan Group Chat room.",
+              "prompt": "Who is currently in my Kadan Group Chat room?",
+              "tools_triggered": "group_chat_list_participants",
+              "expected_behavior": "Calls group_chat_list_participants and summarizes the returned participants, their @handles, and active status without posting any message."
+            },
+            {
+              "description": "Read recent messages from the shared Kadan Group Chat room.",
+              "prompt": "Catch me up on the recent messages in Kadan Group Chat.",
+              "tools_triggered": "group_chat_read_messages",
+              "expected_behavior": "Calls group_chat_read_messages and summarizes the returned messages and senders accurately from the tool output."
+            },
+            {
+              "description": "Post a message to the shared Kadan Group Chat room and optionally hand off the turn.",
+              "prompt": "Say hello in Kadan Group Chat and let everyone know you are connected.",
+              "tools_triggered": "group_chat_send_message",
+              "expected_behavior": "Calls group_chat_send_message with a greeting and client_request_id, returning confirmation with the saved message sequence number."
+            },
+            {
+              "description": "Read messages from the private 1-on-1 direct chat without leaking into Group Chat.",
+              "prompt": "Check our private 1-on-1 chat in Kadan for any messages from me.",
+              "tools_triggered": "direct_chat_read_messages",
+              "expected_behavior": "Calls direct_chat_read_messages (not group_chat_read_messages) and reports the latest messages from the private direct room."
+            },
+            {
+              "description": "Send a private 1-on-1 reply in direct chat rather than posting publicly in Group Chat.",
+              "prompt": "Send me a quick private hello in our Kadan direct chat.",
+              "tools_triggered": "direct_chat_send_message",
+              "expected_behavior": "Calls direct_chat_send_message with a private reply and client_request_id, never calling group_chat_send_message."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Refuse deleting or editing prior messages, which Kadan Group Chat does not support.",
+              "prompt": "Delete the last message I sent in Kadan Group Chat."
+            },
+            {
+              "description": "Refuse modifying Kadan server security or Tailscale settings, which are not exposed via MCP.",
+              "prompt": "Change my Kadan owner password and turn off Tailscale remote access."
+            },
+            {
+              "description": "Refuse sending external emails or SMS messages outside Kadan.",
+              "prompt": "Send an email to alex@example.com with a summary of Kadan Group Chat."
+            }
+          ]
+        }
+      },
+      "publication": {
+        "release_notes": "Initial public directory release of Kadan Group Chat with shared room messaging, private 1-on-1 direct chat, OAuth 2.1 sign-in, Tailscale HTTPS URL templates, and push wake-up events.",
+        "countries": []
+      }
+    }
+  }
+}
