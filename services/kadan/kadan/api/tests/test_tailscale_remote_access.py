@@ -657,6 +657,15 @@ def test_remote_access_routes_enforce_password_auto_save_and_group_chat_plugin()
         assert gc_res.status_code == 200, gc_res.text
         gc_snap = gc_res.json()
         assert gc_snap["public_url"] == "https://home-pc.tail1234.ts.net"
+        assert gc_snap["plugin_readiness"]["ready"] is True
+        assert (
+            gc_snap["plugin_readiness"]["public_url"]
+            == "https://home-pc.tail1234.ts.net"
+        )
+        assert (
+            gc_snap["plugin_readiness"]["mcp_url"]
+            == "https://home-pc.tail1234.ts.net/mcp/group-chat"
+        )
 
         zip_resp = client.get("/api/group-chat/chatgpt-plugin.zip")
         assert zip_resp.status_code == 200
@@ -665,17 +674,17 @@ def test_remote_access_routes_enforce_password_auto_save_and_group_chat_plugin()
             server = mcp_cfg["mcpServers"]["kadan-group-chat"]
             assert server["url"] == "https://home-pc.tail1234.ts.net/mcp/group-chat"
 
-        # Explicit ?public_url= query override still wins over saved URL.
-        override_zip = client.get(
+        # Query parameters cannot override the active Tailscale Funnel URL.
+        ignored_override = client.get(
             "/api/group-chat/chatgpt-plugin.zip",
             params={"public_url": "https://custom.example.com"},
         )
-        assert override_zip.status_code == 200
-        with zipfile.ZipFile(io.BytesIO(override_zip.content)) as zf:
+        assert ignored_override.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(ignored_override.content)) as zf:
             mcp_cfg = json.loads(zf.read("mcp.json"))
             assert (
                 mcp_cfg["mcpServers"]["kadan-group-chat"]["url"]
-                == "https://custom.example.com/mcp/group-chat"
+                == "https://home-pc.tail1234.ts.net/mcp/group-chat"
             )
 
         # 5. Remote authenticated session gets read-only status (can_manage=False)
@@ -715,7 +724,7 @@ def test_remote_access_routes_enforce_password_auto_save_and_group_chat_plugin()
         )
         assert unauth.status_code == 401
 
-        # 6. Turning Funnel off clears Tailscale-managed saved URLs.
+        # 6. Turning Funnel off clears Tailscale-managed saved URLs and blocks plugin download.
         turned_off = client.post(
             "/api/remote-access/tailscale/sharing", json={"mode": "off"}
         )
@@ -723,6 +732,21 @@ def test_remote_access_routes_enforce_password_auto_save_and_group_chat_plugin()
         assert turned_off.json()["status"]["saved"]["public_url"] is None
         assert turned_off.json()["status"]["saved"]["tailnet_url"] is None
         assert turned_off.json()["status"]["saved"]["tailscale_funnel_enabled"] is False
+
+        blocked_zip = client.get("/api/group-chat/chatgpt-plugin.zip")
+        assert blocked_zip.status_code == 409
+        blocked_body = blocked_zip.json()
+        assert blocked_body["code"] == "tailscale_funnel_disabled"
+        assert blocked_body["readiness"]["ready"] is False
+        assert blocked_body["readiness"]["tailscale_funnel_enabled"] is False
+
+        gc_after = client.get("/api/group-chat")
+        assert gc_after.status_code == 200
+        assert gc_after.json()["plugin_readiness"]["ready"] is False
+        assert (
+            gc_after.json()["plugin_readiness"]["blocking_reason"]
+            == "tailscale_funnel_disabled"
+        )
     finally:
         client.__exit__(None, None, None)
         asyncio.run(http_client.aclose())

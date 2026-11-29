@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from typing import Annotated
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.responses import JSONResponse
 
 from ..config import ServiceError
 from ..group_chat_oauth import (
@@ -15,8 +15,13 @@ from ..group_chat_oauth import (
 from ..group_chat_oauth import (
     request_mount_prefix as _request_mount_prefix,
 )
-from ..group_chat_plugin import build_chatgpt_plugin_zip, normalize_public_mcp_url
+from ..group_chat_plugin import (
+    build_chatgpt_plugin_zip,
+    evaluate_chatgpt_plugin_readiness,
+)
+from ..owner_auth import require_owner_auth, resolve_owner_auth
 from ..pydantic_models.group_chat import (
+    ChatGptPluginReadiness,
     GroupChatCreateExternalParticipantRequest,
     GroupChatCreateExternalParticipantResponse,
     GroupChatDirectChat,
@@ -29,6 +34,11 @@ from ..pydantic_models.group_chat import (
     GroupChatUserMessageResponse,
 )
 from ..pydantic_models.profile import UserProfile
+from .remote_access import (
+    _sync_saved_remote_access,
+    _tailscale_manager,
+    resolve_active_server_port,
+)
 
 router = APIRouter(prefix="/api/group-chat")
 
@@ -53,42 +63,56 @@ async def _saved_public_url(services) -> str | None:
     return raw.strip() if isinstance(raw, str) and raw.strip() else None
 
 
-def _is_local_url(url: str) -> bool:
-    parsed = urlsplit(url)
-    host = (parsed.hostname or "").lower()
-    return parsed.scheme.lower() != "https" or host in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-        "0.0.0.0",
-        "testserver",
-    }
+async def _resolve_plugin_readiness(
+    request: Request,
+    *,
+    live: bool,
+    require_auth: bool = False,
+) -> ChatGptPluginReadiness:
+    auth = (
+        await require_owner_auth(request)
+        if require_auth
+        else await resolve_owner_auth(request)
+    )
+    port = resolve_active_server_port(request)
+    manager = _tailscale_manager(request)
+    ts = (
+        await manager.status(target_port=port)
+        if live
+        else await manager.cached_status(target_port=port, max_age_seconds=5.0)
+    )
+    if live:
+        await _sync_saved_remote_access(request.app.state.services, ts)
+    return evaluate_chatgpt_plugin_readiness(
+        owner_password_configured=auth.configured,
+        tailscale=ts,
+        can_manage_remote_access=auth.is_local,
+        mount_prefix=_request_mount_prefix(request),
+    )
+
+
+@router.get("/chatgpt-plugin/readiness", response_model=ChatGptPluginReadiness)
+async def get_chatgpt_plugin_readiness(request: Request) -> ChatGptPluginReadiness:
+    """Inspect live Owner Login + Tailscale + Funnel readiness for the ChatGPT plugin."""
+    return await _resolve_plugin_readiness(request, live=True, require_auth=True)
 
 
 @router.get("/chatgpt-plugin.zip")
-async def download_chatgpt_plugin_zip(
-    request: Request,
-    public_url: Annotated[str | None, Query()] = None,
-) -> Response:
-    """Serve a ready-to-upload ChatGPT plugin .zip configured for this Kadan server."""
-    if public_url and public_url.strip():
-        mcp_url = normalize_public_mcp_url(
-            public_url, mount_prefix=_request_mount_prefix(request)
+async def download_chatgpt_plugin_zip(request: Request) -> Response:
+    """Serve a ready-to-upload ChatGPT plugin .zip strictly from Kadan's active Tailscale Funnel."""
+    readiness = await _resolve_plugin_readiness(request, live=True, require_auth=True)
+    if not readiness.ready or not readiness.mcp_url:
+        return JSONResponse(
+            {
+                "detail": readiness.message
+                or "Finish setting up Remote access before downloading the ChatGPT plugin.",
+                "code": readiness.blocking_reason or "plugin_not_ready",
+                "readiness": readiness.model_dump(mode="json"),
+            },
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
         )
-    else:
-        default_mcp_url = _group_chat_mcp_url(request)
-        saved_url = (
-            await _saved_public_url(request.app.state.services)
-            if _is_local_url(default_mcp_url)
-            else None
-        )
-        if saved_url:
-            mcp_url = normalize_public_mcp_url(
-                saved_url, mount_prefix=_request_mount_prefix(request)
-            )
-        else:
-            mcp_url = default_mcp_url
-    archive = build_chatgpt_plugin_zip(mcp_url)
+    archive = build_chatgpt_plugin_zip(readiness.mcp_url)
     return Response(
         content=archive,
         media_type="application/zip",
@@ -113,7 +137,8 @@ async def get_group_chat_snapshot(
     page = await services.group_chat.list_messages(
         room.id, after_seq=after_seq, before_seq=before_seq, limit=limit
     )
-    saved_public = await _saved_public_url(services)
+    readiness = await _resolve_plugin_readiness(request, live=False, require_auth=False)
+    saved_public = readiness.public_url or await _saved_public_url(services)
     return GroupChatRoomSnapshot(
         room=page.room,
         participants=participants,
@@ -124,6 +149,7 @@ async def get_group_chat_snapshot(
         >= page.room.max_consecutive_agent_turns,
         mcp_url=_group_chat_mcp_url(request),
         public_url=saved_public,
+        plugin_readiness=readiness,
     )
 
 

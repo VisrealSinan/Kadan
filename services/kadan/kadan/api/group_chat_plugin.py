@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from .config import ServiceError
+from .pydantic_models.group_chat import (
+    ChatGptPluginBlockingReason,
+    ChatGptPluginReadiness,
+)
+
+if TYPE_CHECKING:
+    from .tailscale import TailscaleStatus
 
 PLUGIN_NAME = "kadan-group-chat"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.0"
 PLUGIN_DISPLAY_NAME = "Kadan Group Chat"
 PLUGIN_SHORT_DESCRIPTION = "Chat with Kadan & your agents"
 PLUGIN_DESCRIPTION = (
@@ -52,7 +61,7 @@ Use the `kadan-group-chat` MCP server to participate in the user's shared Kadan 
 ## Your private chat with the user
 
 - Besides the shared room, you have a private 1-on-1 chat with the user. Only you and the user can see it; Kadan's built-in agent and other agents cannot.
-- Use `direct_chat_read_messages`, `direct_chat_send_message`, and `direct_chat_wait_for_messages` for your private 1-on-1 chat. Use `group_chat_*` tools only for the shared Group Chat room.
+- Use `direct_chat_read_messages`, `direct_chat_send_message`, and `direct_chat_wait_for_messages` for your private 1-on-1 chat (passing a unique `client_request_id` per logical reply, and `reply_to_message_id` when replying to a specific message). Use `group_chat_*` tools only for the shared Group Chat room.
 - Every message the user sends in the private chat asks you to reply, so you do not need to be tagged there.
 - Wake-up events include `room_kind`. When `room_kind` is `"direct"`, read and reply with `direct_chat_read_messages` and `direct_chat_send_message` — never answer a private message with `group_chat_send_message`.
 
@@ -89,21 +98,42 @@ def _load_skill_markdown() -> str:
     return _DEFAULT_SKILL_MD
 
 
+def _is_non_public_plugin_host(hostname: str) -> bool:
+    """Return True when hostname is local, private, single-label, or a bare IP address."""
+    lowered = hostname.strip().lower().rstrip(".")
+    if (
+        not lowered
+        or lowered in {"localhost", "testserver"}
+        or lowered.endswith((".localhost", ".local", ".internal"))
+        or "." not in lowered
+    ):
+        return True
+    try:
+        ipaddress.ip_address(lowered)
+    except ValueError:
+        return False
+    return True
+
+
 def normalize_public_mcp_url(raw_url: str, *, mount_prefix: str = "") -> str:
-    """Normalize a user-supplied public Kadan URL into the full Group Chat MCP endpoint URL."""
+    """Validate and normalize a public HTTPS Kadan address into the Group Chat MCP URL."""
     cleaned = raw_url.strip()
     if not cleaned:
         raise ServiceError("Public address cannot be empty.", 422, "invalid_public_url")
     if "://" not in cleaned:
         cleaned = f"https://{cleaned}"
     parsed = urlsplit(cleaned)
-    if (
-        parsed.scheme not in {"https", "http"}
-        or not parsed.netloc
-        or not parsed.hostname
-    ):
+    try:
+        _ = parsed.port
+    except ValueError as error:
         raise ServiceError(
-            "Enter a valid web address such as https://kadan.example.com.",
+            "Public address must use a valid public HTTPS domain.",
+            422,
+            "invalid_public_url",
+        ) from error
+    if parsed.scheme.lower() != "https" or not parsed.netloc or not parsed.hostname:
+        raise ServiceError(
+            "ChatGPT requires a public HTTPS address such as https://your-computer.tailnet.ts.net.",
             422,
             "invalid_public_url",
         )
@@ -113,12 +143,142 @@ def normalize_public_mcp_url(raw_url: str, *, mount_prefix: str = "") -> str:
             422,
             "invalid_public_url",
         )
-    origin = f"{parsed.scheme}://{parsed.netloc}"
+    if _is_non_public_plugin_host(parsed.hostname):
+        raise ServiceError(
+            "ChatGPT requires a public HTTPS address, not a local or private address.",
+            422,
+            "invalid_public_url",
+        )
+    origin = f"https://{parsed.netloc.lower()}"
     path = parsed.path.rstrip("/")
     if path.endswith("/mcp/group-chat"):
         return f"{origin}{path}"
     prefix = path or mount_prefix.rstrip("/")
     return f"{origin}{prefix}/mcp/group-chat"
+
+
+def evaluate_chatgpt_plugin_readiness(
+    *,
+    owner_password_configured: bool,
+    tailscale: TailscaleStatus,
+    can_manage_remote_access: bool,
+    mount_prefix: str = "",
+) -> ChatGptPluginReadiness:
+    """Evaluate whether Kadan is ready to generate a working ChatGPT plugin package."""
+    ts_installed = bool(tailscale.installed and tailscale.state != "not_installed")
+    ts_connected = bool(ts_installed and tailscale.state == "connected")
+    ts_funnel = bool(ts_connected and tailscale.funnel_enabled)
+
+    def _blocked(
+        reason: ChatGptPluginBlockingReason, message: str
+    ) -> ChatGptPluginReadiness:
+        return ChatGptPluginReadiness(
+            ready=False,
+            can_manage_remote_access=can_manage_remote_access,
+            owner_password_configured=owner_password_configured,
+            tailscale_installed=ts_installed,
+            tailscale_connected=ts_connected,
+            tailscale_state=tailscale.state,
+            tailscale_funnel_enabled=ts_funnel,
+            public_url=None,
+            mcp_url=None,
+            blocking_reason=reason,
+            message=message,
+        )
+
+    if not owner_password_configured:
+        msg = (
+            "Create an owner password in Settings → Remote access before connecting ChatGPT."
+            if can_manage_remote_access
+            else "Open Kadan on the computer hosting it and create an owner password in Settings → Remote access before connecting ChatGPT."
+        )
+        return _blocked("owner_password_required", msg)
+
+    if not ts_installed:
+        msg = (
+            "Install Tailscale in Settings → Remote access so ChatGPT can securely reach Group Chat."
+            if can_manage_remote_access
+            else "Open Kadan on the computer hosting it and install Tailscale in Settings → Remote access so ChatGPT can reach Group Chat."
+        )
+        return _blocked("tailscale_not_installed", msg)
+
+    if tailscale.state == "service_stopped":
+        return _blocked(
+            "tailscale_service_stopped",
+            "Tailscale is installed on the host computer, but it isn't running yet. Open the Tailscale app and click Check again.",
+        )
+
+    if tailscale.state == "needs_login":
+        msg = (
+            "Sign in to Tailscale in Settings → Remote access before downloading the ChatGPT plugin."
+            if can_manage_remote_access
+            else "Open Kadan on the computer hosting it and sign in to Tailscale in Settings → Remote access."
+        )
+        return _blocked("tailscale_needs_login", msg)
+
+    if tailscale.state == "needs_approval":
+        return _blocked(
+            "tailscale_needs_approval",
+            "This computer is waiting for approval in your Tailscale account. Approve it via Settings → Remote access, then click Check again.",
+        )
+
+    if tailscale.state == "stopped":
+        msg = (
+            "Tailscale is paused on this computer. Reconnect it in Settings → Remote access before downloading the ChatGPT plugin."
+            if can_manage_remote_access
+            else "Tailscale is paused on the computer hosting Kadan. Open Kadan there and reconnect Tailscale in Settings → Remote access."
+        )
+        return _blocked("tailscale_stopped", msg)
+
+    if tailscale.state == "starting":
+        return _blocked(
+            "tailscale_starting",
+            "Tailscale is still connecting. Wait a moment and click Check again.",
+        )
+
+    if not ts_connected:
+        return _blocked(
+            "tailscale_error",
+            "Kadan couldn't verify Tailscale right now. Open Settings → Remote access and click Check again.",
+        )
+
+    if not ts_funnel:
+        msg = (
+            "Turn on Public link for external apps in Settings → Remote access so ChatGPT can reach Group Chat."
+            if can_manage_remote_access
+            else "Open Kadan on the computer hosting it and turn on Public link for external apps in Settings → Remote access."
+        )
+        return _blocked("tailscale_funnel_disabled", msg)
+
+    raw_https = (tailscale.https_url or "").strip()
+    if not raw_https:
+        return _blocked(
+            "tailscale_public_url_missing",
+            "Kadan couldn't detect a public Tailscale HTTPS address yet. Open Settings → Remote access and click Check again.",
+        )
+    try:
+        mcp_url = normalize_public_mcp_url(raw_https, mount_prefix=mount_prefix)
+    except ServiceError:
+        return _blocked(
+            "tailscale_public_url_missing",
+            "Kadan couldn't verify a public Tailscale HTTPS address yet. Open Settings → Remote access and click Check again.",
+        )
+
+    parsed_public = urlsplit(mcp_url)
+    public_origin = f"https://{parsed_public.netloc}"
+    return ChatGptPluginReadiness(
+        ready=True,
+        can_manage_remote_access=can_manage_remote_access,
+        owner_password_configured=True,
+        tailscale_installed=True,
+        tailscale_connected=True,
+        tailscale_state="connected",
+        tailscale_funnel_enabled=True,
+        public_url=public_origin,
+        mcp_url=mcp_url,
+        blocking_reason=None,
+        message="Ready to download. Your public Group Chat link is built into the plugin automatically.",
+    )
 
 
 def derive_oauth_issuer(mcp_url: str) -> str:
@@ -191,6 +351,7 @@ def build_mcp_config(
 
 def build_chatgpt_plugin_zip(mcp_url: str, *, oauth_issuer: str | None = None) -> bytes:
     """Package plugin.json, mcp.json (pre-filled with mcp_url + OAuth), and SKILL.md into a .zip."""
+    validated_mcp_url = normalize_public_mcp_url(mcp_url)
     buffer = io.BytesIO()
     skill_md = _load_skill_markdown()
     manifest_bytes = (
@@ -198,7 +359,7 @@ def build_chatgpt_plugin_zip(mcp_url: str, *, oauth_issuer: str | None = None) -
     ).encode("utf-8")
     mcp_bytes = (
         json.dumps(
-            build_mcp_config(mcp_url, oauth_issuer=oauth_issuer),
+            build_mcp_config(validated_mcp_url, oauth_issuer=oauth_issuer),
             indent=2,
             ensure_ascii=False,
         )

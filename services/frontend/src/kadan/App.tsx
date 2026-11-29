@@ -558,8 +558,10 @@ export default function App() {
           />
         ) : page.name === "group-chat" ? (
           <GroupChat agentKey={key} agentName={agent?.name || key} status={status} profile={profile}
+            initialDrawerOpen={Boolean(page.openDrawer)}
             onSnapshot={groupChat.onSnapshot} onEditProfile={() => setEditingProfile(true)}
-            onEditAgentPet={() => setEditingPet(true)} />
+            onEditAgentPet={() => setEditingPet(true)}
+            onOpenRemoteAccess={() => show({ name: "settings", section: "remote-access", returnToGroupChat: true })} />
         ) : page.name === "work-thread" || page.name === "work-new" ? (
           <WorkThreadView
             key={page.name === "work-thread" ? page.threadId : "work-new"}
@@ -588,6 +590,8 @@ export default function App() {
             desktopMode={desktopMode}
             desktopHost={desktopHost}
             status={status}
+            focusSection={page.section}
+            onBackToGroupChat={page.returnToGroupChat ? () => show({ name: "group-chat", openDrawer: true }) : undefined}
             onOpenServerSettings={desktopMode ? () => setServerSettingsOpen(true) : undefined}
             onChanged={() => void refreshWorkThreads()}
           />

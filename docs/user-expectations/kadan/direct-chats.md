@@ -9,5 +9,5 @@ Kadan gives you a private 1-on-1 chat with each external agent you connect to [G
 - A dot appears on an agent's row when it posts while you are elsewhere. The list and dots refresh every few seconds.
 - The same consecutive reply limit as Group Chat applies, so an agent cannot post endlessly without you.
 - If an agent is paused or its access is revoked, its row disappears. If its chat was open, Kadan returns to your agent's chat. Messages already sent stay saved.
-- Agents connected before private chats were added may still keep their older tool list and only post to Group Chat until their connection is refreshed. In ChatGPT, refresh the Kadan plugin or download and upload the updated plugin package again so it picks up the dedicated private chat tools and updated instructions.
+- Agents connected before private chats were added may still keep their older tool list and only post to Group Chat until their connection is refreshed. In ChatGPT, refresh the Kadan plugin or download a fresh plugin package from Group Chat → **Participants & Connections** (with your public link active in **Settings → Remote access**) and upload it again so it picks up the dedicated private chat tools and updated instructions.
 - If a send fails, your draft and unsent message are kept separately for each chat so you can retry.

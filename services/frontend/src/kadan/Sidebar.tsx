@@ -40,11 +40,11 @@ import {
 
 export type Page =
   | { name: "chat" }
-  | { name: "group-chat" }
+  | { name: "group-chat"; openDrawer?: boolean }
   | { name: "direct"; participantId: string }
   | { name: "space" }
   | { name: "plugins" }
-  | { name: "settings" }
+  | { name: "settings"; section?: "remote-access"; returnToGroupChat?: boolean }
   | { name: "work-new" }
   | { name: "work-thread"; threadId: string };
 

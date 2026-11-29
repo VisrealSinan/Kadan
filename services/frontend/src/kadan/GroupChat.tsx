@@ -5,6 +5,8 @@ import {
   ArrowUp,
   AtSign,
   Check,
+  CheckCircle2,
+  Circle,
   CornerUpLeft,
   Copy,
   Download,
@@ -14,6 +16,8 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  Settings,
   ShieldOff,
   Users,
   X,
@@ -21,21 +25,21 @@ import {
 import { api } from "./api";
 import { isDesktopApp, saveDesktopDownload } from "./desktop";
 import {
+  CHATGPT_PLUGIN_DOWNLOAD_HREF,
   applyMention,
   filterMentionCandidates,
   findActiveMention,
   formatLastSeen,
   groupChatRows,
   isAwaitingReply,
-  isLocalMcpUrl,
   isParticipantActive,
   messageSnippet,
   participantStatusBadge,
-  pluginDownloadHref,
-  resolvePluginMcpUrl,
+  pluginReadinessSummary,
   resolveTaggedParticipantIds,
   turnCapNotice,
   type ActiveMention,
+  type ChatGptPluginReadiness,
   type GroupChatCreateParticipantResponse,
   type GroupChatMessage,
   type GroupChatParticipant,
@@ -58,17 +62,20 @@ interface Props {
   agentName: string;
   status: Status | null;
   profile: UserProfile;
+  /** Open the Participants & Connections drawer immediately (e.g. returning from Remote access setup). */
+  initialDrawerOpen?: boolean;
   /** Every snapshot shown here; the sidebar uses it for members and unread state. */
   onSnapshot?: (snapshot: GroupChatSnapshot) => void;
   onEditProfile: () => void;
   onEditAgentPet: () => void;
+  /** Open Settings → Remote access so the user can finish Tailscale / Funnel setup. */
+  onOpenRemoteAccess?: () => void;
   /** Set for a private 1-on-1 chat with this external agent instead of the shared room. */
   directParticipantId?: string;
 }
 
 const DRAFT_KEY = "kadan:group-chat:draft";
 const OUTBOX_KEY = "kadan:group-chat:pending";
-const PUBLIC_URL_KEY = "kadan:group-chat:public-url";
 const POLL_MS = 2000;
 const NEAR_LATEST = 80;
 
@@ -129,9 +136,11 @@ export default function GroupChat({
   agentName,
   status,
   profile,
+  initialDrawerOpen = false,
   onSnapshot,
   onEditProfile,
   onEditAgentPet,
+  onOpenRemoteAccess,
   directParticipantId,
 }: Props) {
   const direct = !!directParticipantId;
@@ -147,7 +156,7 @@ export default function GroupChat({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(() => initialDrawerOpen && !direct);
 
   const [draft, setDraft] = useState(() => {
     try {
@@ -187,13 +196,7 @@ export default function GroupChat({
   const [petFor, setPetFor] = useState<GroupChatParticipant | null>(null);
   const petForJob = usePetRefJob(petFor?.pet);
   const [replyTo, setReplyTo] = useState<GroupChatMessage | null>(null);
-  const [publicUrlInput, setPublicUrlInput] = useState<string>(() => {
-    try {
-      return localStorage.getItem(PUBLIC_URL_KEY) ?? "";
-    } catch {
-      return "";
-    }
-  });
+  const [checkingReadiness, setCheckingReadiness] = useState(false);
 
   const activeRef = useRef(true);
   const storageReady = status?.tsuchi.state !== "unavailable";
@@ -537,27 +540,41 @@ export default function GroupChat({
     }
   }
 
-  const savedPublicUrl = snapshot?.public_url?.trim() || "";
-  const effectivePublicUrlInput = publicUrlInput.trim() || savedPublicUrl;
-  const effectiveMcpUrl = snapshot?.mcp_url
-    ? resolvePluginMcpUrl(snapshot.mcp_url, effectivePublicUrlInput)
-    : "";
-  const needsPublicUrl = !!snapshot?.mcp_url && isLocalMcpUrl(snapshot.mcp_url);
-  const usingSavedPublicUrl = needsPublicUrl && !publicUrlInput.trim() && !!savedPublicUrl;
-  const chatgptPluginHref = pluginDownloadHref(needsPublicUrl ? effectivePublicUrlInput : "");
+  const pluginReadiness = pluginReadinessSummary(snapshot?.plugin_readiness);
 
-  function updatePublicUrlInput(next: string) {
-    setPublicUrlInput(next);
+  const checkPluginReadiness = useCallback(async () => {
+    if (direct) return;
+    setCheckingReadiness(true);
     try {
-      const trimmed = next.trim();
-      if (trimmed) localStorage.setItem(PUBLIC_URL_KEY, trimmed);
-      else localStorage.removeItem(PUBLIC_URL_KEY);
+      const nextReadiness = await api<ChatGptPluginReadiness>("/group-chat/chatgpt-plugin/readiness");
+      if (!activeRef.current) return;
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              public_url: nextReadiness.public_url ?? prev.public_url,
+              plugin_readiness: nextReadiness,
+            }
+          : prev,
+      );
     } catch {
-      // Ignore storage error.
+      // Fall back to the latest snapshot state on transient polling errors.
+    } finally {
+      if (activeRef.current) setCheckingReadiness(false);
     }
-  }
+  }, [direct]);
+
+  useEffect(() => {
+    if (drawerOpen && !direct) {
+      void checkPluginReadiness();
+    }
+  }, [drawerOpen, direct, checkPluginReadiness]);
 
   async function handleDownloadPlugin(event: MouseEvent<HTMLAnchorElement>) {
+    if (!pluginReadiness.ready) {
+      event.preventDefault();
+      return;
+    }
     if (!isDesktopApp()) return;
     event.preventDefault();
     if (downloadingPlugin) return;
@@ -566,15 +583,15 @@ export default function GroupChat({
     setError("");
     try {
       const result = await saveDesktopDownload(
-        chatgptPluginHref,
+        CHATGPT_PLUGIN_DOWNLOAD_HREF,
         "kadan-group-chat-plugin.zip",
       );
       if (!activeRef.current) return;
       if (result.saved) {
         const savedName = result.filename || "kadan-group-chat-plugin.zip";
         const message = result.supported
-          ? `Saved ${savedName}. Upload it in ChatGPT Plugins to connect.`
-          : `Saved ${savedName} to your Downloads folder. Upload it in ChatGPT Plugins to connect.`;
+          ? `Saved ${savedName}. Upload it in ChatGPT under Apps & Plugins to connect.`
+          : `Saved ${savedName} to your Downloads folder. Upload it in ChatGPT under Apps & Plugins to connect.`;
         setPluginDownloadNotice(message);
         setNotice(message);
       }
@@ -583,6 +600,7 @@ export default function GroupChat({
         setError(
           (e as Error).message || "Could not download the ChatGPT plugin. Try again.",
         );
+        void checkPluginReadiness();
       }
     } finally {
       if (activeRef.current) setDownloadingPlugin(false);
@@ -1228,63 +1246,130 @@ export default function GroupChat({
               })}
             </div>
 
-            {snapshot?.mcp_url && (
+            {snapshot && (
               <div className="gc-connection-box">
-                <h3>Connect ChatGPT</h3>
-                <p className="quiet">
-                  Download the plugin package and upload it in ChatGPT Plugins, or paste this
-                  address when adding a custom plugin. The package bundles the skill, Group Chat
-                  and private chat tools, and automatic sign-in so ChatGPT opens Kadan in your
-                  browser to pick or name the agent.
-                </p>
-                {needsPublicUrl && (
-                  <label className="gc-field">
-                    <span className="field-hint">
-                      {usingSavedPublicUrl
-                        ? "Public HTTPS address (detected automatically from Remote access)"
-                        : "Public HTTPS address (required for ChatGPT)"}
+                <div className="gc-connection-head">
+                  <div className="gc-connection-title">
+                    <h3>Connect ChatGPT</h3>
+                    <span className={`gc-status-pill ${pluginReadiness.badgeTone}`}>
+                      {pluginReadiness.badgeLabel}
                     </span>
-                    <input
-                      type="url"
-                      value={publicUrlInput}
-                      onChange={(e) => updatePublicUrlInput(e.target.value)}
-                      placeholder={savedPublicUrl || "https://kadan.example.com"}
-                    />
-                    {!effectivePublicUrlInput && (
-                      <span className="field-hint">
-                        Turn on Public link for external apps under Settings → Remote access to
-                        fill this in automatically.
-                      </span>
-                    )}
-                  </label>
-                )}
-                <a
-                  className={`gc-plugin-download${downloadingPlugin ? " is-busy" : ""}`}
-                  href={chatgptPluginHref}
-                  download="kadan-group-chat-plugin.zip"
-                  aria-disabled={downloadingPlugin || undefined}
-                  onClick={(event) => void handleDownloadPlugin(event)}
-                >
-                  <Download size={14} aria-hidden="true" />
-                  {downloadingPlugin ? "Saving plugin…" : "Download ChatGPT plugin"}
-                </a>
-                {pluginDownloadNotice && (
-                  <p className="quiet gc-download-status" role="status">
-                    {pluginDownloadNotice}
-                  </p>
-                )}
-                <span className="field-hint">Group Chat address</span>
-                <div className="gc-copy-row">
-                  <code>{effectiveMcpUrl}</code>
+                  </div>
                   <button
                     type="button"
                     className="icon"
-                    aria-label="Copy Group Chat address"
-                    onClick={() => void copyText(effectiveMcpUrl, "url")}
+                    aria-label="Check ChatGPT plugin readiness"
+                    title="Check again"
+                    disabled={checkingReadiness}
+                    onClick={() => void checkPluginReadiness()}
                   >
-                    {copiedField === "url" ? <Check size={14} /> : <Copy size={14} />}
+                    <RefreshCw size={14} className={checkingReadiness ? "spin" : ""} />
                   </button>
                 </div>
+
+                {pluginReadiness.ready ? (
+                  <>
+                    <p className="quiet">
+                      Your public Group Chat link is active and built into this plugin
+                      automatically—no addresses to copy or edit.
+                    </p>
+                    <a
+                      className={`gc-plugin-download${downloadingPlugin ? " is-busy" : ""}`}
+                      href={CHATGPT_PLUGIN_DOWNLOAD_HREF}
+                      download="kadan-group-chat-plugin.zip"
+                      aria-disabled={downloadingPlugin || undefined}
+                      onClick={(event) => void handleDownloadPlugin(event)}
+                    >
+                      <Download size={14} aria-hidden="true" />
+                      {downloadingPlugin ? "Saving plugin…" : "Download ChatGPT plugin (.zip)"}
+                    </a>
+                    {pluginDownloadNotice && (
+                      <p className="quiet gc-download-status" role="status">
+                        {pluginDownloadNotice}
+                      </p>
+                    )}
+                    <ol className="gc-plugin-steps">
+                      <li>Download the plugin <code>.zip</code> file above.</li>
+                      <li>Upload it in ChatGPT under <strong>Apps &amp; Plugins</strong>.</li>
+                      <li>
+                        When ChatGPT asks to sign in, enter your Kadan password and create a new
+                        agent (for example, <strong>Dot</strong>) or choose an existing one.
+                      </li>
+                      <li>
+                        Tag your agent here in Group Chat or open its private 1-on-1 chat in the
+                        sidebar.
+                      </li>
+                    </ol>
+                    <p className="field-hint gc-plugin-note">
+                      If your Tailscale address changes or a Kadan update adds new tools, download
+                      and upload a fresh plugin file to refresh ChatGPT.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="quiet">{pluginReadiness.detail}</p>
+                    <ul className="gc-readiness-list" aria-label="ChatGPT plugin requirements">
+                      {pluginReadiness.checklist.map((item) => (
+                        <li
+                          key={item.id}
+                          className={`gc-readiness-item ${item.done ? "is-done" : "is-pending"}`}
+                        >
+                          {item.done ? (
+                            <CheckCircle2 size={14} aria-hidden="true" />
+                          ) : (
+                            <Circle size={14} aria-hidden="true" />
+                          )}
+                          <span>{item.label}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="gc-readiness-actions">
+                      {pluginReadiness.canManage ? (
+                        <>
+                          {onOpenRemoteAccess && (
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={onOpenRemoteAccess}
+                            >
+                              <Settings size={14} aria-hidden="true" />
+                              {pluginReadiness.actionLabel}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={checkingReadiness}
+                            onClick={() => void checkPluginReadiness()}
+                          >
+                            <RefreshCw size={14} className={checkingReadiness ? "spin" : ""} />
+                            Check again
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={checkingReadiness}
+                            onClick={() => void checkPluginReadiness()}
+                          >
+                            <RefreshCw size={14} className={checkingReadiness ? "spin" : ""} />
+                            Check again
+                          </button>
+                          {onOpenRemoteAccess && (
+                            <button
+                              type="button"
+                              onClick={onOpenRemoteAccess}
+                            >
+                              <Settings size={14} aria-hidden="true" />
+                              {pluginReadiness.actionLabel}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -1309,6 +1394,7 @@ export default function GroupChat({
                   Copy this connection key into your external agent now. For safety, it will not be
                   shown again.
                 </p>
+                <span className="field-hint">Connection key</span>
                 <div className="gc-copy-row">
                   <code>{credential.bearerToken}</code>
                   <button
@@ -1320,6 +1406,27 @@ export default function GroupChat({
                     {copiedField === "token" ? <Check size={14} /> : <Copy size={14} />}
                   </button>
                 </div>
+                {(snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl) && (
+                  <>
+                    <span className="field-hint">Group Chat address</span>
+                    <div className="gc-copy-row">
+                      <code>{snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl}</code>
+                      <button
+                        type="button"
+                        className="icon"
+                        aria-label="Copy Group Chat address"
+                        onClick={() =>
+                          void copyText(
+                            snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl,
+                            "url",
+                          )
+                        }
+                      >
+                        {copiedField === "url" ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 

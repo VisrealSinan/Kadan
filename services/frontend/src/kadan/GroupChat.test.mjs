@@ -226,7 +226,21 @@ test("participantStatusBadge and turnCapNotice return clear plain-language label
   assert.ok(banner && banner.includes("paused") && banner.includes("Send a message"));
 });
 
-test("GroupChat renders messages, handoff chips, turn-cap notice, and Participants drawer with one-time token and revoke controls", () => {
+const READY_PLUGIN_READINESS = {
+  ready: true,
+  can_manage_remote_access: true,
+  owner_password_configured: true,
+  tailscale_installed: true,
+  tailscale_connected: true,
+  tailscale_state: "connected",
+  tailscale_funnel_enabled: true,
+  public_url: "https://home-pc.tail1234.ts.net",
+  mcp_url: "https://home-pc.tail1234.ts.net/kadan/mcp/group-chat",
+  blocking_reason: null,
+  message: "Ready to download. Your public Group Chat link is built into the plugin automatically.",
+};
+
+test("GroupChat renders messages, handoff chips, turn-cap notice, and Participants drawer with ready ChatGPT plugin, one-time token, and revoke controls", () => {
   const snapshot = {
     room: {
       id: "room-1",
@@ -271,7 +285,9 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
     latest_seq: 2,
     has_more: false,
     turn_cap_reached: true,
-    mcp_url: "https://kadan.local/kadan/mcp/group-chat",
+    mcp_url: "http://127.0.0.1:8000/kadan/mcp/group-chat",
+    public_url: "https://home-pc.tail1234.ts.net",
+    plugin_readiness: READY_PLUGIN_READINESS,
   };
 
   // Match GroupChat.tsx useState slot order:
@@ -317,17 +333,23 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   const chips = all.filter(node => node.type === "button" && node.props?.className?.includes("gc-chip"));
   assert.equal(chips.length, 2);
 
-  // Participants & Connections drawer shows ChatGPT plugin download, MCP URL, one-time token card, status badges, and Revoke button.
+  // Participants & Connections drawer shows ready ChatGPT plugin download, upload steps, one-time token card, status badges, and Revoke button.
   const drawer = all.find(node => node.type === "aside" && node.props?.className === "group-chat-drawer");
   assert.ok(drawer);
   const drawerText = textOf(drawer);
   assert.ok(drawerText.includes("Connect ChatGPT"));
-  assert.ok(drawerText.includes("Download ChatGPT plugin"));
+  assert.ok(drawerText.includes("Ready"));
+  assert.ok(drawerText.includes("Download ChatGPT plugin (.zip)"));
+  assert.ok(drawerText.includes("Apps & Plugins"));
+  assert.ok(drawerText.includes("download and upload a fresh plugin file"));
+  // No manual URL input box in the ChatGPT plugin setup flow.
+  assert.equal(elements(drawer).some(node => node.type === "input" && node.props?.type === "url"), false);
   const downloadLink = all.find(
     node => node.type === "a" && node.props?.href === "/kadan/api/group-chat/chatgpt-plugin.zip",
   );
   assert.ok(downloadLink);
-  assert.ok(drawerText.includes("https://kadan.local/kadan/mcp/group-chat"));
+  // One-time credential card shows both the connection key and the active public Group Chat address.
+  assert.ok(drawerText.includes("https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"));
   assert.ok(drawerText.includes("kdn_gc_one_time_secret_token"));
   assert.ok(drawerText.includes("will not be shown again"));
   assert.ok(drawerText.includes("Replies when tagged"));
@@ -380,7 +402,9 @@ test("Download ChatGPT plugin uses desktop Save dialog in Kadan Desktop and nati
     latest_seq: 0,
     has_more: false,
     turn_cap_reached: false,
-    mcp_url: "https://kadan.local/kadan/mcp/group-chat",
+    mcp_url: "http://127.0.0.1:8000/kadan/mcp/group-chat",
+    public_url: "https://home-pc.tail1234.ts.net",
+    plugin_readiness: READY_PLUGIN_READINESS,
   };
   const stateValues = [];
   stateValues[0] = snapshot;
@@ -544,34 +568,91 @@ test("a private chat shows only its agent, always asks it to reply, and hides ro
   assert.ok(all.some(node => node.type === "button" && textOf(node) === "Edit pet"));
 });
 
-test("plugin URL helpers detect local addresses and resolve public HTTPS overrides", () => {
-  const { isLocalMcpUrl, resolvePluginMcpUrl, pluginDownloadHref } = loadHelpers();
-  assert.equal(isLocalMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat"), true);
-  assert.equal(isLocalMcpUrl("http://localhost:8000/kadan/mcp/group-chat"), true);
-  assert.equal(isLocalMcpUrl("http://kadan.example.com/kadan/mcp/group-chat"), true);
-  assert.equal(isLocalMcpUrl("https://kadan.example.com/kadan/mcp/group-chat"), false);
+test("pluginReadinessSummary reports clear plain-language states for every setup stage and remote mode", () => {
+  const { pluginReadinessSummary, CHATGPT_PLUGIN_DOWNLOAD_HREF } = loadHelpers();
+  assert.equal(CHATGPT_PLUGIN_DOWNLOAD_HREF, "/kadan/api/group-chat/chatgpt-plugin.zip");
 
-  assert.equal(
-    resolvePluginMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat", "https://my-kadan.example.com"),
-    "https://my-kadan.example.com/kadan/mcp/group-chat",
-  );
-  assert.equal(
-    resolvePluginMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat", "my-kadan.example.com/kadan/mcp/group-chat"),
-    "https://my-kadan.example.com/kadan/mcp/group-chat",
-  );
-  assert.equal(
-    resolvePluginMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat", ""),
-    "http://127.0.0.1:8000/kadan/mcp/group-chat",
-  );
-  assert.equal(pluginDownloadHref(""), "/kadan/api/group-chat/chatgpt-plugin.zip");
-  assert.equal(
-    pluginDownloadHref("https://my-kadan.example.com"),
-    "/kadan/api/group-chat/chatgpt-plugin.zip?public_url=https%3A%2F%2Fmy-kadan.example.com",
-  );
+  const checking = pluginReadinessSummary(null);
+  assert.equal(checking.ready, false);
+  assert.equal(checking.checking, true);
+  assert.equal(checking.badgeLabel, "Checking…");
+
+  const noPassword = pluginReadinessSummary({
+    ready: false,
+    can_manage_remote_access: true,
+    owner_password_configured: false,
+    tailscale_installed: false,
+    tailscale_connected: false,
+    tailscale_state: "not_installed",
+    tailscale_funnel_enabled: false,
+    public_url: null,
+    mcp_url: null,
+    blocking_reason: "owner_password_required",
+    message: "Create an owner password in Settings → Remote access before connecting ChatGPT.",
+  });
+  assert.equal(noPassword.ready, false);
+  assert.equal(noPassword.badgeLabel, "Setup needed");
+  assert.equal(noPassword.actionLabel, "Set up password & remote access");
+  assert.deepEqual(plain(noPassword.checklist.map(i => i.done)), [false, false, false]);
+
+  const notInstalled = pluginReadinessSummary({
+    ready: false,
+    can_manage_remote_access: true,
+    owner_password_configured: true,
+    tailscale_installed: false,
+    tailscale_connected: false,
+    tailscale_state: "not_installed",
+    tailscale_funnel_enabled: false,
+    public_url: null,
+    mcp_url: null,
+    blocking_reason: "tailscale_not_installed",
+    message: "Install Tailscale in Settings → Remote access.",
+  });
+  assert.equal(notInstalled.actionLabel, "Install Tailscale in Settings");
+  assert.deepEqual(plain(notInstalled.checklist.map(i => i.done)), [true, false, false]);
+
+  const funnelOff = pluginReadinessSummary({
+    ready: false,
+    can_manage_remote_access: true,
+    owner_password_configured: true,
+    tailscale_installed: true,
+    tailscale_connected: true,
+    tailscale_state: "connected",
+    tailscale_funnel_enabled: false,
+    public_url: null,
+    mcp_url: null,
+    blocking_reason: "tailscale_funnel_disabled",
+    message: "Turn on Public link for external apps in Settings → Remote access.",
+  });
+  assert.equal(funnelOff.actionLabel, "Turn on public link in Settings");
+  assert.deepEqual(plain(funnelOff.checklist.map(i => i.done)), [true, true, false]);
+
+  const remoteUnready = pluginReadinessSummary({
+    ...funnelOff,
+    ready: false,
+    can_manage_remote_access: false,
+    owner_password_configured: true,
+    tailscale_installed: true,
+    tailscale_connected: true,
+    tailscale_state: "connected",
+    tailscale_funnel_enabled: false,
+    public_url: null,
+    mcp_url: null,
+    blocking_reason: "tailscale_funnel_disabled",
+    message: "Open Kadan on the computer hosting it and turn on Public link for external apps.",
+  });
+  assert.equal(remoteUnready.canManage, false);
+  assert.equal(remoteUnready.actionLabel, "View remote access status");
+
+  const ready = pluginReadinessSummary(READY_PLUGIN_READINESS);
+  assert.equal(ready.ready, true);
+  assert.equal(ready.badgeLabel, "Ready");
+  assert.equal(ready.badgeTone, "ok");
+  assert.deepEqual(plain(ready.checklist.map(i => i.done)), [true, true, true]);
 });
 
-test("Connect ChatGPT drawer shows Public HTTPS address input when accessed locally", () => {
-  const snapshot = {
+test("Connect ChatGPT drawer gates download behind Remote access setup in host and Connect/remote modes", () => {
+  const baseSnapshot = {
     room: {
       id: "room-1",
       title: "Group Chat",
@@ -588,24 +669,83 @@ test("Connect ChatGPT drawer shows Public HTTPS address input when accessed loca
     turn_cap_reached: false,
     mcp_url: "http://127.0.0.1:8000/kadan/mcp/group-chat",
   };
-  const stateValues = [];
-  stateValues[0] = snapshot;
-  stateValues[1] = [];
-  stateValues[3] = false;
-  stateValues[7] = true; // drawerOpen
-  stateValues[28] = "https://tunnel.example.com"; // publicUrlInput
 
-  const tree = renderGroupChat({ stateValues });
-  const all = elements(tree);
-  const input = all.find(node => node.type === "input" && node.props?.type === "url");
-  assert.ok(input);
-  assert.equal(input.props.value, "https://tunnel.example.com");
-  const downloadLink = all.find(
-    node => node.type === "a" && node.props?.download === "kadan-group-chat-plugin.zip",
-  );
+  // Host mode, Funnel off -> blocks download, shows checklist + guided Settings CTA.
+  let openedSettings = 0;
+  const hostState = [];
+  hostState[0] = {
+    ...baseSnapshot,
+    plugin_readiness: {
+      ready: false,
+      can_manage_remote_access: true,
+      owner_password_configured: true,
+      tailscale_installed: true,
+      tailscale_connected: true,
+      tailscale_state: "connected",
+      tailscale_funnel_enabled: false,
+      public_url: null,
+      mcp_url: null,
+      blocking_reason: "tailscale_funnel_disabled",
+      message: "Turn on Public link for external apps in Settings → Remote access so ChatGPT can reach Group Chat.",
+    },
+  };
+  hostState[1] = [];
+  hostState[3] = false;
+  hostState[7] = true;
+
+  const hostTree = renderGroupChat({
+    stateValues: hostState,
+    props: { onOpenRemoteAccess: () => { openedSettings += 1; } },
+  });
+  const hostAll = elements(hostTree);
+  const hostText = textOf(hostTree);
+  assert.ok(hostText.includes("Setup needed"));
+  assert.ok(hostText.includes("Turn on Public link for external apps"));
+  assert.ok(hostText.includes("Owner password set"));
+  assert.ok(hostText.includes("Tailscale connected"));
   assert.equal(
-    downloadLink.props.href,
-    "/kadan/api/group-chat/chatgpt-plugin.zip?public_url=https%3A%2F%2Ftunnel.example.com",
+    hostAll.some(node => node.type === "a" && node.props?.download === "kadan-group-chat-plugin.zip"),
+    false,
   );
-  assert.ok(textOf(tree).includes("https://tunnel.example.com/kadan/mcp/group-chat"));
+  const setupButton = hostAll.find(
+    node => node.type === "button" && textOf(node).includes("Turn on public link in Settings"),
+  );
+  assert.ok(setupButton);
+  setupButton.props.onClick();
+  assert.equal(openedSettings, 1);
+
+  // Connect / remote mode, not ready -> no download, primary Check again + View remote access status.
+  const remoteState = [];
+  remoteState[0] = {
+    ...baseSnapshot,
+    plugin_readiness: {
+      ready: false,
+      can_manage_remote_access: false,
+      owner_password_configured: true,
+      tailscale_installed: true,
+      tailscale_connected: true,
+      tailscale_state: "connected",
+      tailscale_funnel_enabled: false,
+      public_url: null,
+      mcp_url: null,
+      blocking_reason: "tailscale_funnel_disabled",
+      message: "Open Kadan on the computer hosting it and turn on Public link for external apps in Settings → Remote access.",
+    },
+  };
+  remoteState[1] = [];
+  remoteState[3] = false;
+  remoteState[7] = true;
+
+  const remoteTree = renderGroupChat({
+    stateValues: remoteState,
+    props: { onOpenRemoteAccess: () => { openedSettings += 1; } },
+  });
+  const remoteAll = elements(remoteTree);
+  const remoteText = textOf(remoteTree);
+  assert.ok(remoteText.includes("computer hosting it"));
+  assert.equal(
+    remoteAll.some(node => node.type === "a" && node.props?.download === "kadan-group-chat-plugin.zip"),
+    false,
+  );
+  assert.ok(remoteAll.some(node => node.type === "button" && textOf(node).includes("View remote access status")));
 });

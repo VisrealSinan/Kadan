@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -254,11 +255,7 @@ def classify_tailscale_url(
     path = (urlsplit(url).path or "").lower()
     if path.startswith("/f/funnel"):
         return "funnel"
-    if (
-        path.startswith("/f/serve")
-        or path.startswith("/f/https")
-        or "/admin/dns" in path
-    ):
+    if path.startswith(("/f/serve", "/f/https")) or "/admin/dns" in path:
         return "https"
     if path.startswith("/a/"):
         return "login"
@@ -787,6 +784,28 @@ class TailscaleManager:
         self._login_proc: asyncio.subprocess.Process | None = None
         self._login_reaper: asyncio.Task[None] | None = None
         self._login_auth_url: str | None = None
+        self._cached_status: tuple[float, int, TailscaleStatus] | None = None
+
+    def invalidate_cache(self) -> None:
+        self._cached_status = None
+
+    def _record_status(
+        self, target_port: int, result: TailscaleStatus
+    ) -> TailscaleStatus:
+        self._cached_status = (time.monotonic(), target_port, result)
+        return result
+
+    async def cached_status(
+        self, *, target_port: int, max_age_seconds: float = 5.0
+    ) -> TailscaleStatus:
+        cached = self._cached_status
+        if (
+            cached is not None
+            and cached[1] == target_port
+            and (time.monotonic() - cached[0]) < max_age_seconds
+        ):
+            return cached[2]
+        return await self.status(target_port=target_port)
 
     def _binary(self) -> str | None:
         if self._find_binary is not None:
@@ -876,6 +895,10 @@ class TailscaleManager:
             return CommandResult(returncode=1, stdout="", stderr=str(error)), None, None
 
     async def status(self, *, target_port: int) -> TailscaleStatus:
+        result = await self._inspect_status(target_port=target_port)
+        return self._record_status(target_port, result)
+
+    async def _inspect_status(self, *, target_port: int) -> TailscaleStatus:
         download_url = download_url_for_platform(self._platform)
         binary = self._binary()
         if not binary:
@@ -1019,6 +1042,7 @@ class TailscaleManager:
     async def start_login(self, *, target_port: int) -> TailscaleActionResult:
         """Start Tailscale sign-in or reconnect a paused Tailscale client."""
         async with self._lock:
+            self.invalidate_cache()
             current = await self.status(target_port=target_port)
             if not current.installed:
                 return TailscaleActionResult(
@@ -1141,6 +1165,7 @@ class TailscaleManager:
     ) -> TailscaleActionResult:
         """Enable private Tailnet HTTPS, public Funnel, or turn off Tailscale sharing."""
         async with self._lock:
+            self.invalidate_cache()
             current = await self.status(target_port=target_port)
             if not current.installed:
                 return TailscaleActionResult(

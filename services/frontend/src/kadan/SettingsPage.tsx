@@ -32,6 +32,8 @@ interface Props {
   desktopMode: boolean;
   desktopHost?: string;
   status: Status | null;
+  focusSection?: "remote-access";
+  onBackToGroupChat?: () => void;
   onOpenServerSettings?: () => void;
   onChanged: () => void;
 }
@@ -40,6 +42,8 @@ export default function SettingsPage({
   desktopMode,
   desktopHost,
   status,
+  focusSection,
+  onBackToGroupChat,
   onOpenServerSettings,
   onChanged,
 }: Props) {
@@ -392,7 +396,11 @@ export default function SettingsPage({
           )}
         </section>
 
-        <RemoteAccessSettings variant="kadan" />
+        <RemoteAccessSettings
+          variant="kadan"
+          autoFocusSection={focusSection === "remote-access"}
+          onBackToGroupChat={onBackToGroupChat}
+        />
 
         <section className="page-card settings-card" aria-labelledby="server-title">
           <header className="settings-section-head">

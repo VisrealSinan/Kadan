@@ -59,6 +59,32 @@ export interface GroupChatMessage {
   created_at: string;
 }
 
+export type ChatGptPluginBlockingReason =
+  | "owner_password_required"
+  | "tailscale_not_installed"
+  | "tailscale_service_stopped"
+  | "tailscale_needs_login"
+  | "tailscale_needs_approval"
+  | "tailscale_stopped"
+  | "tailscale_starting"
+  | "tailscale_error"
+  | "tailscale_funnel_disabled"
+  | "tailscale_public_url_missing";
+
+export interface ChatGptPluginReadiness {
+  ready: boolean;
+  can_manage_remote_access: boolean;
+  owner_password_configured: boolean;
+  tailscale_installed: boolean;
+  tailscale_connected: boolean;
+  tailscale_state: string;
+  tailscale_funnel_enabled: boolean;
+  public_url: string | null;
+  mcp_url: string | null;
+  blocking_reason: ChatGptPluginBlockingReason | null;
+  message: string;
+}
+
 export interface GroupChatSnapshot {
   room: GroupChatRoom;
   participants: GroupChatParticipant[];
@@ -68,6 +94,7 @@ export interface GroupChatSnapshot {
   turn_cap_reached: boolean;
   mcp_url: string;
   public_url?: string | null;
+  plugin_readiness?: ChatGptPluginReadiness | null;
 }
 
 /** The private chat with one external agent, as listed in the sidebar. */
@@ -305,48 +332,115 @@ export function messageSnippet(content: string, max = 90): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+export const CHATGPT_PLUGIN_DOWNLOAD_HREF = "/kadan/api/group-chat/chatgpt-plugin.zip";
 
-/** True when an MCP URL is non-HTTPS or points at loopback, so cloud ChatGPT cannot reach it. */
-export function isLocalMcpUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol !== "https:" || LOCAL_HOSTS.has(parsed.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
+export interface PluginReadinessChecklistItem {
+  id: "password" | "tailscale" | "funnel";
+  label: string;
+  done: boolean;
 }
 
-/** Resolve a user-entered public HTTPS address into the full Group Chat MCP endpoint URL. */
-export function resolvePluginMcpUrl(defaultMcpUrl: string, publicUrlInput: string): string {
-  const raw = publicUrlInput.trim();
-  if (!raw) return defaultMcpUrl;
-  try {
-    const parsed = new URL(raw.includes("://") ? raw : `https://${raw}`);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return defaultMcpUrl;
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) return defaultMcpUrl;
-    const path = parsed.pathname.replace(/\/+$/, "");
-    if (path.endsWith("/mcp/group-chat")) return `${parsed.origin}${path}`;
-    const defaultPath = (() => {
-      try {
-        return new URL(defaultMcpUrl).pathname.replace(/\/+$/, "");
-      } catch {
-        return "/kadan/mcp/group-chat";
-      }
-    })();
-    const mountPrefix = defaultPath.endsWith("/mcp/group-chat")
-      ? defaultPath.slice(0, -"/mcp/group-chat".length)
-      : "/kadan";
-    const prefix = path || mountPrefix;
-    return `${parsed.origin}${prefix}/mcp/group-chat`;
-  } catch {
-    return defaultMcpUrl;
-  }
+export interface PluginReadinessSummary {
+  ready: boolean;
+  checking: boolean;
+  canManage: boolean;
+  badgeLabel: string;
+  badgeTone: "ok" | "warn" | "muted";
+  detail: string;
+  actionLabel: string;
+  checklist: PluginReadinessChecklistItem[];
 }
 
-/** Build the download href for the pre-configured ChatGPT plugin .zip. */
-export function pluginDownloadHref(publicUrlInput: string): string {
-  const trimmed = publicUrlInput.trim();
-  if (!trimmed) return "/kadan/api/group-chat/chatgpt-plugin.zip";
-  return `/kadan/api/group-chat/chatgpt-plugin.zip?public_url=${encodeURIComponent(trimmed)}`;
+/** Build plain-language readiness status, checklist, and guided action label for ChatGPT plugin setup. */
+export function pluginReadinessSummary(
+  readiness: ChatGptPluginReadiness | null | undefined,
+): PluginReadinessSummary {
+  if (!readiness) {
+    return {
+      ready: false,
+      checking: true,
+      canManage: false,
+      badgeLabel: "Checking…",
+      badgeTone: "muted",
+      detail: "Checking remote access readiness before preparing the ChatGPT plugin…",
+      actionLabel: "Open Remote access settings",
+      checklist: [
+        { id: "password", label: "Owner password set", done: false },
+        { id: "tailscale", label: "Tailscale connected", done: false },
+        { id: "funnel", label: "Public link for external apps on", done: false },
+      ],
+    };
+  }
+
+  const checklist: PluginReadinessChecklistItem[] = [
+    {
+      id: "password",
+      label: "Owner password set",
+      done: readiness.owner_password_configured,
+    },
+    {
+      id: "tailscale",
+      label: "Tailscale connected",
+      done: readiness.tailscale_connected,
+    },
+    {
+      id: "funnel",
+      label: "Public link for external apps on",
+      done: readiness.tailscale_funnel_enabled,
+    },
+  ];
+
+  if (readiness.ready && readiness.public_url && readiness.mcp_url) {
+    return {
+      ready: true,
+      checking: false,
+      canManage: readiness.can_manage_remote_access,
+      badgeLabel: "Ready",
+      badgeTone: "ok",
+      detail:
+        readiness.message ||
+        "Ready to download. Your public Group Chat link is built into the plugin automatically.",
+      actionLabel: "Open Remote access settings",
+      checklist,
+    };
+  }
+
+  const canManage = readiness.can_manage_remote_access;
+  let actionLabel = canManage ? "Open Remote access settings" : "View remote access status";
+  if (canManage) {
+    switch (readiness.blocking_reason) {
+      case "owner_password_required":
+        actionLabel = "Set up password & remote access";
+        break;
+      case "tailscale_not_installed":
+        actionLabel = "Install Tailscale in Settings";
+        break;
+      case "tailscale_needs_login":
+      case "tailscale_stopped":
+      case "tailscale_needs_approval":
+        actionLabel = "Connect Tailscale in Settings";
+        break;
+      case "tailscale_funnel_disabled":
+        actionLabel = "Turn on public link in Settings";
+        break;
+      default:
+        actionLabel = "Open Remote access settings";
+        break;
+    }
+  }
+
+  return {
+    ready: false,
+    checking: false,
+    canManage,
+    badgeLabel: "Setup needed",
+    badgeTone: "warn",
+    detail:
+      readiness.message ||
+      (canManage
+        ? "Finish setting up Remote access in Settings before downloading the ChatGPT plugin."
+        : "Open Kadan on the computer hosting it and finish Remote access setup in Settings before downloading the ChatGPT plugin."),
+    actionLabel,
+    checklist,
+  };
 }

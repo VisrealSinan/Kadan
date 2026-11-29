@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { KeyRound, Laptop, LogOut, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
+import { ArrowLeft, KeyRound, Laptop, LogOut, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
 import TailscaleSetupSection from "./TailscaleSetupSection";
 import {
   changeOwnerPassword,
@@ -18,9 +18,17 @@ import {
 interface Props {
   /** Use Kadan Server card styling when embedded in /server/settings. */
   variant?: "kadan" | "server";
+  /** Scroll directly to Remote access when navigated here from Group Chat. */
+  autoFocusSection?: boolean;
+  /** Return directly to Group Chat's Connect ChatGPT panel after finishing setup. */
+  onBackToGroupChat?: () => void;
 }
 
-export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
+export default function RemoteAccessSettings({
+  variant = "kadan",
+  autoFocusSection = false,
+  onBackToGroupChat,
+}: Props) {
   const [status, setStatus] = useState<OwnerAuthStatus | null>(null);
   const [sessions, setSessions] = useState<OwnerSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -36,6 +44,12 @@ export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
   const [revokeOthers, setRevokeOthers] = useState(true);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const setupPasswordInputRef = useRef<HTMLInputElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!autoFocusSection) return;
+    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [autoFocusSection]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -208,7 +222,12 @@ export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
   const otherSessionCount = sessions.filter((s) => !s.current).length;
 
   return (
-    <section className={cardClass} aria-labelledby="remote-access-title">
+    <section
+      ref={sectionRef}
+      id="remote-access"
+      className={cardClass}
+      aria-labelledby="remote-access-title"
+    >
       <header className={headClass}>
         <div className="remote-access-title-row">
           <h2 id="remote-access-title">Remote access</h2>
@@ -218,6 +237,16 @@ export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
             </span>
           )}
         </div>
+        {onBackToGroupChat && (
+          <button
+            type="button"
+            className="button remote-access-back"
+            onClick={onBackToGroupChat}
+          >
+            <ArrowLeft size={14} />
+            Back to Group Chat
+          </button>
+        )}
         {variant === "server" && (
           <p>
             Create an owner password to sign in to Kadan from another computer, browser, or
@@ -506,6 +535,7 @@ export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
       {status && (
         <TailscaleSetupSection
           ownerPasswordConfigured={status.configured}
+          onBackToGroupChat={onBackToGroupChat}
           onFocusPasswordSetup={() => {
             setupPasswordInputRef.current?.scrollIntoView({
               behavior: "smooth",

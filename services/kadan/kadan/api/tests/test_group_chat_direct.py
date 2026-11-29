@@ -309,7 +309,7 @@ def test_mcp_http_exposes_dedicated_direct_chat_tools_and_isolates_rooms():
             headers=headers,
             json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         ).json()["result"]
-        assert init["serverInfo"]["version"] == "1.2.0"
+        assert init["serverInfo"]["version"] == "1.3.0"
         assert "direct_chat_send_message" in init["instructions"]
         assert "direct_chat_read_messages" in init["instructions"]
 

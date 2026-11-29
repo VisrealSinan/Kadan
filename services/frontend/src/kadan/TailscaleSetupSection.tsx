@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUpRight,
   Check,
   CheckCircle2,
@@ -27,11 +28,13 @@ import {
 interface Props {
   ownerPasswordConfigured: boolean;
   onFocusPasswordSetup?: () => void;
+  onBackToGroupChat?: () => void;
 }
 
 export default function TailscaleSetupSection({
   ownerPasswordConfigured,
   onFocusPasswordSetup,
+  onBackToGroupChat,
 }: Props) {
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -291,6 +294,18 @@ export default function TailscaleSetupSection({
                   ? "Open this address on your own Tailscale devices to use Kadan with your password. External apps like ChatGPT can only reach Group Chat — and Group Chat fills this address in automatically."
                   : "Paste this address in Kadan on another computer, or open it in a browser on any device signed into your Tailscale account."}
               </p>
+              {ts.funnel_enabled && remoteStatus.owner_password_configured && onBackToGroupChat && (
+                <div className="remote-access-actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={onBackToGroupChat}
+                  >
+                    <ArrowLeft size={14} />
+                    Back to Group Chat to download plugin
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

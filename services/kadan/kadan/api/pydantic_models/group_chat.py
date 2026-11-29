@@ -26,6 +26,18 @@ GroupChatRoomKind = Literal["group", "direct"]
 GroupChatPushStatus = Literal[
     "built_in", "active", "idle", "paused", "revoked", "expired", "error"
 ]
+ChatGptPluginBlockingReason = Literal[
+    "owner_password_required",
+    "tailscale_not_installed",
+    "tailscale_service_stopped",
+    "tailscale_needs_login",
+    "tailscale_needs_approval",
+    "tailscale_stopped",
+    "tailscale_starting",
+    "tailscale_error",
+    "tailscale_funnel_disabled",
+    "tailscale_public_url_missing",
+]
 
 
 class GroupChatRoom(BaseModel):
@@ -168,6 +180,22 @@ class GroupChatDirectChat(BaseModel):
     last_message_at: datetime | None = None
 
 
+class ChatGptPluginReadiness(BaseModel):
+    """Live readiness state for downloading and connecting the ChatGPT plugin."""
+
+    ready: bool = False
+    can_manage_remote_access: bool = False
+    owner_password_configured: bool = False
+    tailscale_installed: bool = False
+    tailscale_connected: bool = False
+    tailscale_state: str = "not_installed"
+    tailscale_funnel_enabled: bool = False
+    public_url: str | None = None
+    mcp_url: str | None = None
+    blocking_reason: ChatGptPluginBlockingReason | None = None
+    message: str = ""
+
+
 class GroupChatRoomSnapshot(BaseModel):
     room: GroupChatRoom
     participants: list[GroupChatParticipantPublic]
@@ -177,6 +205,7 @@ class GroupChatRoomSnapshot(BaseModel):
     turn_cap_reached: bool = False
     mcp_url: str
     public_url: str | None = None
+    plugin_readiness: ChatGptPluginReadiness | None = None
 
 
 class GroupChatCreateExternalParticipantRequest(BaseModel):

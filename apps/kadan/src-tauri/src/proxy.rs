@@ -651,14 +651,35 @@ async fn save_download(
     };
 
     if !resp.status().is_success() {
-        let code = resp.status().as_u16();
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({
-                "detail": format!("Could not download file from Kadan Server (HTTP {code}).")
-            })),
-        )
-            .into_response();
+        let upstream_status = resp.status();
+        let code_num = upstream_status.as_u16();
+        let body_bytes = resp.bytes().await.unwrap_or_default();
+        let parsed = serde_json::from_slice::<serde_json::Value>(&body_bytes).ok();
+        let detail = parsed
+            .as_ref()
+            .and_then(|value| value.get("detail"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!("Could not download file from Kadan Server (HTTP {code_num}).")
+            });
+        let err_code = parsed
+            .as_ref()
+            .and_then(|value| value.get("code"))
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        let status = if upstream_status.is_client_error() {
+            StatusCode::from_u16(code_num).unwrap_or(StatusCode::BAD_REQUEST)
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        let mut body = serde_json::json!({ "detail": detail });
+        if let Some(code) = err_code {
+            body["code"] = serde_json::Value::String(code);
+        }
+        return (status, Json(body)).into_response();
     }
 
     let header_name = extract_content_disposition_filename(resp.headers());

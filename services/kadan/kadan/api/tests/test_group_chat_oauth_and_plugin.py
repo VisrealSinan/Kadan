@@ -14,13 +14,22 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
-from kadan.api.config import Settings
+from kadan.api.config import ServiceError, Settings
 from kadan.api.group_chat_client import hash_group_chat_token
+from kadan.api.group_chat_plugin import (
+    _DEFAULT_SKILL_MD,
+    build_chatgpt_plugin_zip,
+    build_mcp_config,
+    build_plugin_manifest,
+    normalize_public_mcp_url,
+)
 from kadan.api.owner_auth import PublicEndpointRateLimiter
 from kadan.api.server import create_app
 from kadan.api.services import LocalServices
+from kadan.api.tailscale import TailscaleManager, TailscaleStatus
 
 
 class FakeTsuchiOAuth:
@@ -587,28 +596,62 @@ def test_group_chat_oauth_discovery_dcr_consent_pkce_mcp_and_refresh():
         client.__exit__(None, None, None)
 
 
+class _StubTailscaleManager(TailscaleManager):
+    """Deterministic TailscaleManager stub for ChatGPT plugin readiness tests."""
+
+    def __init__(self, status: TailscaleStatus):
+        super().__init__(platform_name="linux", find_binary=lambda: None)
+        self.current_status = status
+
+    async def status(self, *, target_port: int) -> TailscaleStatus:
+        return self._record_status(
+            target_port,
+            self.current_status.model_copy(update={"target_port": target_port}),
+        )
+
+
+def _ready_tailscale_status(
+    https_url: str | None = "https://home-pc.tail1234.ts.net",
+) -> TailscaleStatus:
+    return TailscaleStatus(
+        installed=True,
+        platform="linux",
+        state="connected",
+        backend_state="Running",
+        online=True,
+        dns_name="home-pc.tail1234.ts.net" if https_url else None,
+        https_url=https_url,
+        tailnet_name="example.ts.net",
+        account_name="owner@example.com",
+        https_capable=True,
+        funnel_capable=True,
+        serve_enabled=True,
+        funnel_enabled=True,
+        sharing_mode="funnel",
+    )
+
+
 def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
     tsuchi = FakeTsuchiOAuth()
+    tsuchi.owner_password = "owner-secret-password"
     client = _make_client(tsuchi, root_path="/kadan")
+    client.app.state.tailscale_manager = _StubTailscaleManager(
+        _ready_tailscale_status("https://my-kadan.tail1234.ts.net")
+    )
     try:
         # Authorization server metadata advertises RFC 9207 issuer identification.
         meta_res = client.get(
             "/.well-known/oauth-authorization-server",
             headers={
                 "x-forwarded-proto": "https",
-                "x-forwarded-host": "my-kadan.example.com",
+                "x-forwarded-host": "my-kadan.tail1234.ts.net",
             },
         )
         assert meta_res.status_code == 200
         assert meta_res.json()["authorization_response_iss_parameter_supported"] is True
 
-        res = client.get(
-            "/api/group-chat/chatgpt-plugin.zip",
-            headers={
-                "x-forwarded-proto": "https",
-                "x-forwarded-host": "my-kadan.example.com",
-            },
-        )
+        # Local desktop/host request auto-populates strictly from active Tailscale Funnel HTTPS URL.
+        res = client.get("/api/group-chat/chatgpt-plugin.zip")
         assert res.status_code == 200
         assert res.headers["content-type"] == "application/zip"
         assert (
@@ -629,7 +672,7 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
             )
             assert manifest["name"] == "kadan-group-chat"
-            assert manifest["version"] == "1.2.0"
+            assert manifest["version"] == "1.3.0"
             assert "direct chat" in manifest["description"]
             assert manifest["author"] == {"name": "Kadan"}
             # Agent Plugins 1.0 uses a closed schema with fixed root skills/ and mcp.json.
@@ -648,16 +691,16 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             server = mcp_cfg["mcpServers"]["kadan-group-chat"]
             assert server == {
                 "type": "streamable-http",
-                "url": "https://my-kadan.example.com/kadan/mcp/group-chat",
+                "url": "https://my-kadan.tail1234.ts.net/kadan/mcp/group-chat",
                 "extensions": {
                     "com.openai": {
                         "auth": {
                             "type": "oauth",
                             "client": {"mode": "dcr"},
-                            "authorizationUrl": "https://my-kadan.example.com/kadan/api/group-chat/oauth/authorize",
-                            "tokenUrl": "https://my-kadan.example.com/kadan/api/group-chat/oauth/token",
-                            "registrationUrl": "https://my-kadan.example.com/kadan/api/group-chat/oauth/register",
-                            "resource": "https://my-kadan.example.com/kadan/mcp/group-chat",
+                            "authorizationUrl": "https://my-kadan.tail1234.ts.net/kadan/api/group-chat/oauth/authorize",
+                            "tokenUrl": "https://my-kadan.tail1234.ts.net/kadan/api/group-chat/oauth/token",
+                            "registrationUrl": "https://my-kadan.tail1234.ts.net/kadan/api/group-chat/oauth/register",
+                            "resource": "https://my-kadan.tail1234.ts.net/kadan/mcp/group-chat",
                             "baseScopes": ["group_chat"],
                         }
                     }
@@ -669,12 +712,13 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             assert "group_chat_send_message" in skill
             assert "direct_chat_send_message" in skill
             assert "direct_chat_read_messages" in skill
+            assert "direct_chat_wait_for_messages" in skill
             assert "group_chat.turn_requested" in skill
 
-        # Desktop/local downloads can override the public HTTPS address via ?public_url=.
+        # Arbitrary ?public_url= query parameters are ignored; the active Funnel URL is always used.
         override_res = client.get(
             "/api/group-chat/chatgpt-plugin.zip",
-            params={"public_url": "https://tunnel.example.com"},
+            params={"public_url": "https://attacker.example.com"},
         )
         assert override_res.status_code == 200
         with zipfile.ZipFile(io.BytesIO(override_res.content)) as zf:
@@ -682,33 +726,10 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             override_server = override_mcp["mcpServers"]["kadan-group-chat"]
             assert (
                 override_server["url"]
-                == "https://tunnel.example.com/kadan/mcp/group-chat"
-            )
-            override_auth = override_server["extensions"]["com.openai"]["auth"]
-            assert (
-                override_auth["authorizationUrl"]
-                == "https://tunnel.example.com/kadan/api/group-chat/oauth/authorize"
-            )
-            assert (
-                override_auth["tokenUrl"]
-                == "https://tunnel.example.com/kadan/api/group-chat/oauth/token"
-            )
-            assert (
-                override_auth["registrationUrl"]
-                == "https://tunnel.example.com/kadan/api/group-chat/oauth/register"
-            )
-            assert (
-                override_auth["resource"]
-                == "https://tunnel.example.com/kadan/mcp/group-chat"
+                == "https://my-kadan.tail1234.ts.net/kadan/mcp/group-chat"
             )
 
-        bad_override = client.get(
-            "/api/group-chat/chatgpt-plugin.zip",
-            params={"public_url": "https://user:pass@tunnel.example.com"},
-        )
-        assert bad_override.status_code == 422
-
-        # Static repo bundle matches the same schema and skill content.
+        # Static repo bundle matches build_plugin_manifest, build_mcp_config, and _DEFAULT_SKILL_MD exactly.
         repo_root = Path(__file__).resolve().parents[5]
         plugin_dir = repo_root / "plugins" / "kadan-group-chat"
         assert (plugin_dir / "plugin.json").is_file()
@@ -717,19 +738,191 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
         static_manifest = json.loads(
             (plugin_dir / "plugin.json").read_text(encoding="utf-8")
         )
-        assert static_manifest["name"] == "kadan-group-chat"
-        assert static_manifest["version"] == manifest["version"]
-        assert "skills" not in static_manifest
-        assert "mcpServers" not in static_manifest
+        assert static_manifest == build_plugin_manifest()
         static_mcp = json.loads((plugin_dir / "mcp.json").read_text(encoding="utf-8"))
-        assert (
-            static_mcp["mcpServers"]["kadan-group-chat"]["extensions"]["com.openai"][
-                "auth"
-            ]["type"]
-            == "oauth"
+        assert static_mcp == build_mcp_config(
+            "https://YOUR-KADAN-HOST/kadan/mcp/group-chat"
         )
-        assert static_manifest["description"] == manifest["description"]
+        static_skill = (
+            plugin_dir / "skills" / "kadan-group-chat" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        assert static_skill.strip() == _DEFAULT_SKILL_MD.strip()
         assert hash_group_chat_token("x")  # sanity import check
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_chatgpt_plugin_readiness_gating_and_strict_url_validation():
+    tsuchi = FakeTsuchiOAuth()
+    client = _make_client(tsuchi, root_path="/kadan")
+    try:
+        # 1. Even with Funnel active, missing owner password blocks plugin download (409).
+        client.app.state.tailscale_manager = _StubTailscaleManager(
+            _ready_tailscale_status()
+        )
+        res = client.get("/api/group-chat/chatgpt-plugin.zip")
+        assert res.status_code == 409
+        body = res.json()
+        assert body["code"] == "owner_password_required"
+        assert body["readiness"]["ready"] is False
+        assert body["readiness"]["owner_password_configured"] is False
+        assert body["readiness"]["can_manage_remote_access"] is True
+        assert "Settings → Remote access" in body["detail"]
+
+        # 2. With owner password set, each incomplete Tailscale state blocks with the right code.
+        tsuchi.owner_password = "owner-secret-password"
+        unready_cases = [
+            (
+                TailscaleStatus(installed=False, state="not_installed"),
+                "tailscale_not_installed",
+            ),
+            (
+                TailscaleStatus(installed=True, state="service_stopped"),
+                "tailscale_service_stopped",
+            ),
+            (
+                TailscaleStatus(installed=True, state="needs_login"),
+                "tailscale_needs_login",
+            ),
+            (
+                TailscaleStatus(installed=True, state="needs_approval"),
+                "tailscale_needs_approval",
+            ),
+            (
+                TailscaleStatus(installed=True, state="stopped"),
+                "tailscale_stopped",
+            ),
+            (
+                TailscaleStatus(installed=True, state="starting"),
+                "tailscale_starting",
+            ),
+            (
+                TailscaleStatus(installed=True, state="error"),
+                "tailscale_error",
+            ),
+            (
+                TailscaleStatus(
+                    installed=True,
+                    state="connected",
+                    online=True,
+                    dns_name="home-pc.tail1234.ts.net",
+                    https_url="https://home-pc.tail1234.ts.net",
+                    serve_enabled=True,
+                    funnel_enabled=False,
+                    sharing_mode="tailnet",
+                ),
+                "tailscale_funnel_disabled",
+            ),
+            (
+                _ready_tailscale_status(https_url=None),
+                "tailscale_public_url_missing",
+            ),
+            (
+                _ready_tailscale_status(https_url="http://127.0.0.1:8000"),
+                "tailscale_public_url_missing",
+            ),
+        ]
+
+        for ts_status, expected_code in unready_cases:
+            client.app.state.tailscale_manager = _StubTailscaleManager(ts_status)
+            readiness_res = client.get("/api/group-chat/chatgpt-plugin/readiness")
+            assert readiness_res.status_code == 200
+            r_data = readiness_res.json()
+            assert r_data["ready"] is False
+            assert r_data["blocking_reason"] == expected_code
+            assert r_data["public_url"] is None
+            assert r_data["mcp_url"] is None
+
+            zip_res = client.get("/api/group-chat/chatgpt-plugin.zip")
+            assert zip_res.status_code == 409
+            assert zip_res.json()["code"] == expected_code
+            assert zip_res.json()["readiness"]["ready"] is False
+
+        # 3. Remote authenticated session (e.g. Connect mode / remote browser):
+        #    unready returns 409 with can_manage_remote_access=False; ready succeeds!
+        login_res = client.post(
+            "/api/auth/login",
+            headers={
+                "Host": "home-pc.tail1234.ts.net",
+                "X-Forwarded-Proto": "https",
+            },
+            json={"password": "owner-secret-password"},
+        )
+        assert login_res.status_code == 200
+        cookie = login_res.cookies.get("kadan_session")
+        assert cookie
+        remote_headers = {
+            "Host": "home-pc.tail1234.ts.net",
+            "X-Forwarded-Proto": "https",
+            "Cookie": f"kadan_session={cookie}",
+        }
+
+        # Unauthenticated remote request gets 401.
+        unauth_zip = client.get(
+            "/api/group-chat/chatgpt-plugin.zip",
+            headers={
+                "Host": "home-pc.tail1234.ts.net",
+                "X-Forwarded-Proto": "https",
+            },
+        )
+        assert unauth_zip.status_code == 401
+
+        client.app.state.tailscale_manager = _StubTailscaleManager(
+            TailscaleStatus(
+                installed=True,
+                state="connected",
+                dns_name="home-pc.tail1234.ts.net",
+                https_url="https://home-pc.tail1234.ts.net",
+                serve_enabled=True,
+                funnel_enabled=False,
+                sharing_mode="tailnet",
+            )
+        )
+        remote_unready = client.get(
+            "/api/group-chat/chatgpt-plugin.zip", headers=remote_headers
+        )
+        assert remote_unready.status_code == 409
+        assert remote_unready.json()["code"] == "tailscale_funnel_disabled"
+        assert remote_unready.json()["readiness"]["can_manage_remote_access"] is False
+        assert "computer hosting it" in remote_unready.json()["detail"]
+
+        client.app.state.tailscale_manager = _StubTailscaleManager(
+            _ready_tailscale_status("https://home-pc.tail1234.ts.net")
+        )
+        remote_ready = client.get(
+            "/api/group-chat/chatgpt-plugin.zip", headers=remote_headers
+        )
+        assert remote_ready.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(remote_ready.content)) as zf:
+            cfg = json.loads(zf.read("mcp.json"))
+            assert (
+                cfg["mcpServers"]["kadan-group-chat"]["url"]
+                == "https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"
+            )
+
+        # 4. Defense-in-depth URL validation rejects local, HTTP, bare IP, and malformed URLs.
+        for bad_url in (
+            "",
+            "http://home-pc.tail1234.ts.net",
+            "http://localhost:8000",
+            "https://localhost",
+            "https://127.0.0.1",
+            "https://[::1]",
+            "https://100.64.0.5",
+            "https://192.168.1.10",
+            "https://kadan.local",
+            "https://kadan.internal",
+            "https://singlelabel",
+            "https://user:pass@home-pc.tail1234.ts.net",
+            "https://home-pc.tail1234.ts.net?foo=1",
+            "https://home-pc.tail1234.ts.net#frag",
+        ):
+            with pytest.raises(ServiceError) as exc_info:
+                normalize_public_mcp_url(bad_url)
+            assert exc_info.value.status == 422
+            assert exc_info.value.code == "invalid_public_url"
+            with pytest.raises(ServiceError):
+                build_chatgpt_plugin_zip(bad_url)
     finally:
         client.__exit__(None, None, None)
 

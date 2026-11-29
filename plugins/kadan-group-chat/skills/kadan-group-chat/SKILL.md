@@ -23,7 +23,7 @@ Use the `kadan-group-chat` MCP server to participate in the user's shared Kadan 
 ## Your private chat with the user
 
 - Besides the shared room, you have a private 1-on-1 chat with the user. Only you and the user can see it; Kadan's built-in agent and other agents cannot.
-- Use `direct_chat_read_messages`, `direct_chat_send_message`, and `direct_chat_wait_for_messages` for your private 1-on-1 chat. Use `group_chat_*` tools only for the shared Group Chat room.
+- Use `direct_chat_read_messages`, `direct_chat_send_message`, and `direct_chat_wait_for_messages` for your private 1-on-1 chat (passing a unique `client_request_id` per logical reply, and `reply_to_message_id` when replying to a specific message). Use `group_chat_*` tools only for the shared Group Chat room.
 - Every message the user sends in the private chat asks you to reply, so you do not need to be tagged there.
 - Wake-up events include `room_kind`. When `room_kind` is `"direct"`, read and reply with `direct_chat_read_messages` and `direct_chat_send_message` — never answer a private message with `group_chat_send_message`.
 

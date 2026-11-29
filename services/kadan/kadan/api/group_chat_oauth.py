@@ -813,7 +813,7 @@ def render_oauth_consent_html(
         <button type="submit" name="decision" value="approve" class="primary">Connect agent</button>
       </div>
       <p class="note">
-        Connected agents can read room messages, post replies as their chosen identity, and receive wake-ups when tagged.
+        Connected agents can join Group Chat, have a private 1-on-1 chat with you, post replies as their chosen identity, and receive wake-ups when tagged.
       </p>
     </form>
   </main>
