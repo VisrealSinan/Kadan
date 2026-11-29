@@ -15,6 +15,12 @@ from pydantic import (
     model_validator,
 )
 
+from .routine_schedules import (
+    validate_local_datetime,
+    validate_time_of_day,
+    validate_timezone,
+)
+
 AgentKey = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
 Title = Annotated[str, Field(min_length=1, max_length=500)]
 
@@ -1343,6 +1349,568 @@ class WorkSettingsUpdate(Model):
     default_permission_mode: WorkPermissionMode
 
 
+# ── Agent Routines, Routine Runs, and Heartbeat State ────────────────────────
+
+RecurringCadence = Literal["interval", "daily", "weekdays", "weekly", "monthly"]
+RoutineRunSource = Literal["routine", "heartbeat"]
+RoutineRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+RoutineRunBucket = Literal["running", "settled"]
+RoutineRunEventKind = Literal["work", "t3", "image", "group_chat", "system"]
+
+
+class OnceExactSchedule(Model):
+    kind: Literal["once_exact"] = "once_exact"
+    local_datetime: str = Field(min_length=16, max_length=32)
+    timezone: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("local_datetime")
+    @classmethod
+    def valid_local_datetime(cls, value: str) -> str:
+        return validate_local_datetime(value)
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        return validate_timezone(value)
+
+
+class OnceTimerSchedule(Model):
+    kind: Literal["once_timer"] = "once_timer"
+    duration_seconds: int = Field(ge=1, le=31_536_000, strict=True)
+    run_at: datetime | None = None
+
+    @field_validator("run_at")
+    @classmethod
+    def aware_run_at(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "Timer run_at")
+
+
+class _RecurringScheduleBase(Model):
+    """Recurring schedule rules; weekdays use ISO 0=Monday through 6=Sunday."""
+
+    cadence: RecurringCadence
+    interval_minutes: int | None = Field(default=None, ge=1, le=43200, strict=True)
+    time_of_day: str | None = Field(default=None, min_length=5, max_length=5)
+    weekdays: list[Annotated[int, Field(ge=0, le=6, strict=True)]] | None = Field(
+        default=None, max_length=7
+    )
+    day_of_month: int | None = Field(default=None, ge=1, le=31, strict=True)
+    timezone: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("time_of_day")
+    @classmethod
+    def valid_time_of_day(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_time_of_day(value)
+
+    @field_validator("weekdays")
+    @classmethod
+    def normalized_weekdays(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return None
+        return sorted(set(value))
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        return validate_timezone(value)
+
+    @model_validator(mode="after")
+    def valid_cadence_fields(self) -> Self:
+        if self.cadence == "interval":
+            if self.interval_minutes is None:
+                raise ValueError("Interval routines require interval_minutes")
+            if (
+                self.time_of_day is not None
+                or self.weekdays is not None
+                or self.day_of_month is not None
+            ):
+                raise ValueError(
+                    "Interval routines cannot set time_of_day, weekdays, or day_of_month"
+                )
+            return self
+        if self.interval_minutes is not None:
+            raise ValueError("Only interval routines can set interval_minutes")
+        if self.time_of_day is None:
+            raise ValueError(f"{self.cadence} routines require time_of_day")
+        if self.cadence in {"daily", "weekdays"}:
+            if self.weekdays is not None or self.day_of_month is not None:
+                raise ValueError(
+                    f"{self.cadence} routines cannot set weekdays or day_of_month"
+                )
+        elif self.cadence == "weekly":
+            if not self.weekdays:
+                raise ValueError("Weekly routines require at least one weekday (0-6)")
+            if self.day_of_month is not None:
+                raise ValueError("Weekly routines cannot set day_of_month")
+        elif self.cadence == "monthly":
+            if self.day_of_month is None:
+                raise ValueError("Monthly routines require day_of_month (1-31)")
+            if self.weekdays is not None:
+                raise ValueError("Monthly routines cannot set weekdays")
+        return self
+
+
+class RecurringFixedSchedule(_RecurringScheduleBase):
+    kind: Literal["recurring_fixed"] = "recurring_fixed"
+
+
+class RecurringFuzzySchedule(_RecurringScheduleBase):
+    kind: Literal["recurring_fuzzy"] = "recurring_fuzzy"
+    jitter_minutes: int = Field(default=10, ge=1, le=180, strict=True)
+
+
+RoutineSchedule = Annotated[
+    OnceExactSchedule
+    | OnceTimerSchedule
+    | RecurringFixedSchedule
+    | RecurringFuzzySchedule,
+    Field(discriminator="kind"),
+]
+
+
+class AgentRoutineInput(Model):
+    id: UUID | None = None
+    title: Title
+    instructions: str = Field(min_length=1, max_length=32000)
+    schedule: RoutineSchedule
+    only_when_idle: bool = False
+    next_run_at: datetime | None = None
+
+    @field_validator("title")
+    @classmethod
+    def nonblank_routine_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Title cannot be blank")
+        return value.strip()
+
+    @field_validator("instructions")
+    @classmethod
+    def nonblank_instructions(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Instructions cannot be blank")
+        return value
+
+    @field_validator("next_run_at")
+    @classmethod
+    def aware_next_run_at(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "next_run_at")
+
+
+class AgentRoutineUpdate(Model):
+    title: Title
+    instructions: str = Field(min_length=1, max_length=32000)
+    schedule: RoutineSchedule
+    only_when_idle: bool = False
+    next_run_at: datetime | None = None
+    expected_version: int = Field(ge=1)
+
+    @field_validator("title")
+    @classmethod
+    def nonblank_routine_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Title cannot be blank")
+        return value.strip()
+
+    @field_validator("instructions")
+    @classmethod
+    def nonblank_instructions(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Instructions cannot be blank")
+        return value
+
+    @field_validator("next_run_at")
+    @classmethod
+    def aware_next_run_at(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "next_run_at")
+
+
+class AgentRoutine(Model):
+    id: UUID
+    agent_key: AgentKey
+    title: Title
+    instructions: str = Field(min_length=1, max_length=32000)
+    schedule: RoutineSchedule
+    only_when_idle: bool = False
+    next_run_at: datetime
+    last_run_at: datetime | None = None
+    version: int = Field(ge=1)
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("next_run_at", "created_at", "updated_at")
+    @classmethod
+    def aware_required_timestamps(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Routine timestamp")
+        assert result is not None
+        return result
+
+    @field_validator("last_run_at")
+    @classmethod
+    def aware_last_run_at(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "last_run_at")
+
+
+class RoutineMessageEntry(Model):
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(max_length=1000000)
+    attachment_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("created_at")
+    @classmethod
+    def aware_created_at(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Transcript entry timestamp")
+        assert result is not None
+        return result
+
+
+class RoutineCallEntry(Model):
+    role: Literal["call"] = "call"
+    call_id: str = Field(
+        default_factory=lambda: uuid4().hex, min_length=1, max_length=120
+    )
+    command: ToolCommand
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("created_at")
+    @classmethod
+    def aware_created_at(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Transcript entry timestamp")
+        assert result is not None
+        return result
+
+
+class RoutineResultEntry(Model):
+    role: Literal["result"] = "result"
+    call_id: str = Field(min_length=1, max_length=120)
+    data: dict[str, JsonValue]
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("created_at")
+    @classmethod
+    def aware_created_at(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Transcript entry timestamp")
+        assert result is not None
+        return result
+
+
+class RoutineObservationEntry(Model):
+    role: Literal["observation", "rejection", "event"] = "observation"
+    name: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$")
+    data: dict[str, JsonValue] | list[JsonValue]
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("created_at")
+    @classmethod
+    def aware_created_at(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Transcript entry timestamp")
+        assert result is not None
+        return result
+
+
+RoutineTranscriptEntry = Annotated[
+    RoutineMessageEntry
+    | RoutineCallEntry
+    | RoutineResultEntry
+    | RoutineObservationEntry,
+    Field(discriminator="role"),
+]
+
+
+class RoutineRunEventInput(Model):
+    id: UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
+    kind: RoutineRunEventKind
+    content: str = Field(min_length=1, max_length=20000)
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("content")
+    @classmethod
+    def nonblank_event_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Event content cannot be blank")
+        return value
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def normalize_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("idempotency_key cannot be blank")
+        return stripped
+
+
+class RoutineRunEvent(Model):
+    id: UUID
+    idempotency_key: str | None = None
+    kind: RoutineRunEventKind
+    content: str = Field(min_length=1, max_length=20000)
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+    created_at: datetime
+    consumed_at: datetime | None = None
+
+    @field_validator("created_at")
+    @classmethod
+    def aware_created_at(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Event timestamp")
+        assert result is not None
+        return result
+
+    @field_validator("consumed_at")
+    @classmethod
+    def aware_consumed_at(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "Event consumed timestamp")
+
+
+class RoutineRunCreate(Model):
+    id: UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
+    source: RoutineRunSource
+    routine_id: UUID | None = None
+    routine_title_snapshot: Title
+    trigger_reason: str = Field(min_length=1, max_length=500)
+    scheduled_for: datetime | None = None
+    instructions_snapshot: str = Field(min_length=1, max_length=32000)
+
+    @field_validator("routine_title_snapshot", "trigger_reason")
+    @classmethod
+    def nonblank_metadata_field(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Field cannot be blank")
+        return value.strip()
+
+    @field_validator("instructions_snapshot")
+    @classmethod
+    def nonblank_instructions_snapshot(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("instructions_snapshot cannot be blank")
+        return value
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def normalize_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("idempotency_key cannot be blank")
+        return stripped
+
+    @field_validator("scheduled_for")
+    @classmethod
+    def aware_scheduled_for(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "scheduled_for")
+
+    @model_validator(mode="after")
+    def valid_source_fields(self) -> Self:
+        if self.source == "heartbeat" and self.routine_id is not None:
+            raise ValueError("Heartbeat runs cannot reference a routine_id")
+        return self
+
+
+class RoutineRunClaim(Model):
+    worker_id: UUID
+    lease_seconds: int = Field(default=60, ge=5, le=300, strict=True)
+    agent_key: AgentKey | None = None
+
+
+class RoutineRunUpdate(Model):
+    status: RoutineRunStatus
+    worker_id: UUID
+    lease_expires_at: datetime | None = None
+    transcript: list[RoutineTranscriptEntry] | None = Field(
+        default=None, max_length=2000
+    )
+    append_transcript: list[RoutineTranscriptEntry] | None = Field(
+        default=None, max_length=200
+    )
+    consume_event_ids: list[UUID] = Field(default_factory=list, max_length=100)
+    error: str | None = Field(default=None, max_length=10000)
+    expected_version: int = Field(ge=1)
+
+    @field_validator("lease_expires_at")
+    @classmethod
+    def aware_lease(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "Lease expiry")
+
+    @model_validator(mode="after")
+    def valid_update_state(self) -> Self:
+        if self.transcript is not None and self.append_transcript is not None:
+            raise ValueError("Specify transcript or append_transcript, not both")
+        if self.status == "running":
+            if self.lease_expires_at is None:
+                raise ValueError("Running routine runs require lease_expires_at")
+        elif self.lease_expires_at is not None:
+            raise ValueError("Only running routine runs can set lease_expires_at")
+        return self
+
+
+class RoutinePrimaryChatDelivery(Model):
+    worker_id: UUID
+    message_id: UUID
+
+
+class RoutineRun(Model):
+    trace_parent: str | None = Field(
+        default=None, pattern=r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    )
+    id: UUID
+    agent_key: AgentKey
+    source: RoutineRunSource
+    routine_id: UUID | None = None
+    idempotency_key: str | None = None
+    routine_title_snapshot: Title
+    trigger_reason: str = Field(min_length=1, max_length=500)
+    scheduled_for: datetime | None = None
+    instructions_snapshot: str = Field(min_length=1, max_length=32000)
+    status: RoutineRunStatus = "queued"
+    error: str | None = Field(default=None, max_length=10000)
+    error_seen_at: datetime | None = None
+    posted_to_primary_chat: bool = False
+    primary_chat_message_ids: list[UUID] = Field(default_factory=list)
+    transcript: list[RoutineTranscriptEntry] = Field(
+        default_factory=list, max_length=2000
+    )
+    events: list[RoutineRunEvent] = Field(default_factory=list, max_length=200)
+    runner_id: AgentKey | None = None
+    worker_id: UUID | None = None
+    lease_expires_at: datetime | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    version: int = Field(ge=1)
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def aware_required_timestamps(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Routine run timestamp")
+        assert result is not None
+        return result
+
+    @field_validator(
+        "scheduled_for",
+        "error_seen_at",
+        "lease_expires_at",
+        "started_at",
+        "finished_at",
+    )
+    @classmethod
+    def aware_optional_timestamps(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "Routine run timestamp")
+
+    @model_validator(mode="after")
+    def valid_lease_and_delivery(self) -> Self:
+        if self.status == "running":
+            if (
+                self.runner_id is None
+                or self.worker_id is None
+                or self.lease_expires_at is None
+            ):
+                raise ValueError(
+                    "Running routine runs require runner_id, worker_id, and lease_expires_at"
+                )
+        elif (
+            self.runner_id is not None
+            or self.worker_id is not None
+            or self.lease_expires_at is not None
+        ):
+            raise ValueError(
+                "Only running routine runs can retain runner ownership or a lease"
+            )
+        if self.primary_chat_message_ids and not self.posted_to_primary_chat:
+            raise ValueError(
+                "posted_to_primary_chat must be true when primary_chat_message_ids is non-empty"
+            )
+        return self
+
+
+class RoutineRunPage(Model):
+    items: list[RoutineRun]
+    total: int = Field(ge=0)
+    has_more: bool = False
+    next_cursor: str | None = None
+    unread_failed_count: int = Field(default=0, ge=0)
+
+
+class RoutineTriggerInput(Model):
+    run_id: UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=256)
+    trigger_reason: str = Field(default="scheduled", min_length=1, max_length=500)
+    scheduled_for: datetime | None = None
+    next_run_at: datetime | None = None
+    expected_version: int | None = Field(default=None, ge=1)
+    advance_on_skip: bool = True
+    only_if_due: bool = False
+
+    @field_validator("trigger_reason")
+    @classmethod
+    def nonblank_trigger_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("trigger_reason cannot be blank")
+        return value.strip()
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def normalize_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("idempotency_key cannot be blank")
+        return stripped
+
+    @field_validator("scheduled_for", "next_run_at")
+    @classmethod
+    def aware_optional_times(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "Trigger timestamp")
+
+
+class RoutineTriggerResult(Model):
+    triggered: bool
+    skipped_reason: Literal["already_running", "not_due"] | None = None
+    routine: AgentRoutine | None = None
+    run: RoutineRun | None = None
+
+
+class AgentHeartbeatState(Model):
+    agent_key: AgentKey
+    last_heartbeat_at: datetime | None = None
+    last_wake_at: datetime | None = None
+    last_decision_reason: str | None = Field(default=None, max_length=1000)
+    updated_at: datetime | None = None
+    pulsing: bool = False
+    pulse_until: datetime | None = None
+
+    @field_validator("last_heartbeat_at", "last_wake_at", "updated_at", "pulse_until")
+    @classmethod
+    def aware_heartbeat_timestamps(cls, value: datetime | None) -> datetime | None:
+        return _require_aware(value, "Heartbeat timestamp")
+
+
+class AgentHeartbeatStateUpdate(Model):
+    last_heartbeat_at: datetime | None = None
+    last_wake_at: datetime | None = None
+    last_decision_reason: str | None = Field(default=None, max_length=1000)
+    clear_pulse: bool = False
+
+    @field_validator("last_heartbeat_at", "last_wake_at")
+    @classmethod
+    def aware_heartbeat_update_timestamps(
+        cls, value: datetime | None
+    ) -> datetime | None:
+        return _require_aware(value, "Heartbeat timestamp")
+
+
+class AgentHeartbeatPulseUpdate(Model):
+    pulsing: bool = True
+    ttl_seconds: int = Field(default=15, ge=1, le=60, strict=True)
+
+
 class ExportManifest(Model):
     schema_version: Literal[1] = 1
     exported_at: datetime
@@ -1354,6 +1922,9 @@ class ExportManifest(Model):
     pet_jobs: list[PetJob] = Field(default_factory=list)
     agent_runs: list[AgentRun] = Field(default_factory=list)
     image_jobs: list[ImageJob] = Field(default_factory=list)
+    agent_routines: list[AgentRoutine] = Field(default_factory=list)
+    agent_routine_runs: list[RoutineRun] = Field(default_factory=list)
+    heartbeat_state: AgentHeartbeatState | None = None
 
 
 DEFAULT_GROUP_CHAT_ROOM_ID = UUID("00000000-0000-0000-0000-000000000001")

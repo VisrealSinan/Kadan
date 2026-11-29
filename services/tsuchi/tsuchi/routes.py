@@ -1,6 +1,6 @@
 import json
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -12,9 +12,15 @@ from .config import StorageError
 from .models import (
     Activity,
     Agent,
+    AgentHeartbeatPulseUpdate,
+    AgentHeartbeatState,
+    AgentHeartbeatStateUpdate,
     AgentInput,
     AgentKey,
     AgentRename,
+    AgentRoutine,
+    AgentRoutineInput,
+    AgentRoutineUpdate,
     AgentRun,
     AgentRunState,
     Asset,
@@ -81,6 +87,18 @@ from .models import (
     ResourceKind,
     ResourceUpdate,
     ResourceVersion,
+    RoutinePrimaryChatDelivery,
+    RoutineRun,
+    RoutineRunBucket,
+    RoutineRunClaim,
+    RoutineRunCreate,
+    RoutineRunEventInput,
+    RoutineRunPage,
+    RoutineRunSource,
+    RoutineRunStatus,
+    RoutineRunUpdate,
+    RoutineTriggerInput,
+    RoutineTriggerResult,
     RunEvent,
     Runner,
     Stats,
@@ -111,6 +129,7 @@ from .models import (
     WorkThreadOrganize,
     WorkThreadUpdate,
     resource_input_adapter,
+    utc_now,
 )
 from .repository import Repository
 from .services import FileStorage, inline_media, safe_filename
@@ -234,6 +253,8 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     router = APIRouter(prefix="/api")
     draft_lock = threading.Lock()
     run_drafts: dict[tuple[str, UUID], str] = {}
+    heartbeat_pulse_lock = threading.Lock()
+    heartbeat_pulses: dict[str, datetime] = {}
 
     def clear_draft(key: str, run_id: UUID) -> None:
         with draft_lock:
@@ -243,6 +264,21 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
         with draft_lock:
             for draft_key in [entry for entry in run_drafts if entry[0] == key]:
                 run_drafts.pop(draft_key, None)
+
+    def clear_agent_pulse(key: str) -> None:
+        with heartbeat_pulse_lock:
+            heartbeat_pulses.pop(key, None)
+
+    def with_heartbeat_pulse(state: AgentHeartbeatState) -> AgentHeartbeatState:
+        now = utc_now()
+        with heartbeat_pulse_lock:
+            pulse_until = heartbeat_pulses.get(state.agent_key)
+            if pulse_until is not None and pulse_until <= now:
+                heartbeat_pulses.pop(state.agent_key, None)
+                pulse_until = None
+        if pulse_until is None:
+            return state.model_copy(update={"pulsing": False, "pulse_until": None})
+        return state.model_copy(update={"pulsing": True, "pulse_until": pulse_until})
 
     def with_draft(key: str, run: AgentRun) -> AgentRun:
         if run.status != "running":
@@ -303,6 +339,7 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     def delete_agent(key: AgentKey):
         files.delete_agent(key)
         clear_agent_drafts(key)
+        clear_agent_pulse(key)
 
     @router.get("/agent-runs", response_model=list[AgentRun])
     def active_runs():
@@ -1187,5 +1224,152 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     @router.put("/remote-access", response_model=RemoteAccessSettings)
     def update_remote_access_settings(value: RemoteAccessSettingsUpdate):
         return repository.update_remote_access_settings(value)
+
+    # ── Agent Routines, Routine Runs, and Heartbeat State ────────────────────
+
+    @router.get("/runners/{runner_id}/due-routines", response_model=list[AgentRoutine])
+    def list_runner_due_routines(
+        runner_id: AgentKey,
+        due_before: datetime | None = None,
+    ):
+        return repository.list_runner_due_routines(runner_id, due_before=due_before)
+
+    @router.post(
+        "/runners/{runner_id}/routine-runs/claim", response_model=RoutineRun | None
+    )
+    def claim_routine_run(runner_id: AgentKey, value: RoutineRunClaim):
+        return repository.claim_routine_run(runner_id, value)
+
+    @router.get("/agents/{key}/routines", response_model=list[AgentRoutine])
+    def list_routines(
+        key: AgentKey,
+        due_before: datetime | None = None,
+        q: str = "",
+    ):
+        return repository.list_routines(key, due_before=due_before, query=q)
+
+    @router.post("/agents/{key}/routines", response_model=AgentRoutine, status_code=201)
+    def create_routine(key: AgentKey, value: AgentRoutineInput):
+        return repository.create_routine(key, value)
+
+    @router.get("/agents/{key}/routines/{routine_id}", response_model=AgentRoutine)
+    def get_routine(key: AgentKey, routine_id: UUID):
+        return repository.get_routine(key, routine_id)
+
+    @router.put("/agents/{key}/routines/{routine_id}", response_model=AgentRoutine)
+    def update_routine(key: AgentKey, routine_id: UUID, value: AgentRoutineUpdate):
+        return repository.update_routine(key, routine_id, value)
+
+    @router.delete("/agents/{key}/routines/{routine_id}", status_code=204)
+    def delete_routine(
+        key: AgentKey,
+        routine_id: UUID,
+        expected_version: Annotated[int | None, Query(ge=1)] = None,
+    ):
+        repository.delete_routine(key, routine_id, expected_version=expected_version)
+
+    @router.post(
+        "/agents/{key}/routines/{routine_id}/trigger",
+        response_model=RoutineTriggerResult,
+    )
+    def trigger_routine(
+        key: AgentKey,
+        routine_id: UUID,
+        value: RoutineTriggerInput | None = None,
+    ):
+        return repository.trigger_routine(key, routine_id, value)
+
+    @router.get("/agents/{key}/routine-runs", response_model=RoutineRunPage)
+    def list_routine_runs(
+        key: AgentKey,
+        bucket: RoutineRunBucket | None = None,
+        routine_id: UUID | None = None,
+        status: RoutineRunStatus | None = None,
+        source: RoutineRunSource | None = None,
+        q: str = "",
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        cursor: str | None = None,
+    ):
+        return repository.list_routine_runs(
+            key,
+            bucket=bucket,
+            routine_id=routine_id,
+            status=status,
+            source=source,
+            query=q,
+            limit=limit,
+            offset=offset,
+            cursor=cursor,
+        )
+
+    @router.post(
+        "/agents/{key}/routine-runs", response_model=RoutineRun, status_code=201
+    )
+    def create_routine_run(key: AgentKey, value: RoutineRunCreate):
+        return repository.create_routine_run(key, value)
+
+    @router.get("/agents/{key}/routine-runs/{run_id}", response_model=RoutineRun)
+    def get_routine_run(key: AgentKey, run_id: UUID):
+        return repository.get_routine_run(key, run_id)
+
+    @router.put("/agents/{key}/routine-runs/{run_id}", response_model=RoutineRun)
+    def update_routine_run(key: AgentKey, run_id: UUID, value: RoutineRunUpdate):
+        return repository.update_routine_run(key, run_id, value)
+
+    @router.post(
+        "/agents/{key}/routine-runs/{run_id}/primary-chat-deliveries",
+        response_model=RoutineRun,
+    )
+    def record_routine_run_primary_chat_delivery(
+        key: AgentKey, run_id: UUID, value: RoutinePrimaryChatDelivery
+    ):
+        return repository.record_routine_run_primary_chat_delivery(
+            key, run_id, value.worker_id, value.message_id
+        )
+
+    @router.post("/agents/{key}/routine-runs/{run_id}/stop", response_model=RoutineRun)
+    def stop_routine_run(key: AgentKey, run_id: UUID):
+        return repository.stop_routine_run(key, run_id)
+
+    @router.post(
+        "/agents/{key}/routine-runs/{run_id}/acknowledge", response_model=RoutineRun
+    )
+    def acknowledge_routine_run_error(key: AgentKey, run_id: UUID):
+        return repository.acknowledge_routine_run_error(key, run_id)
+
+    @router.post(
+        "/agents/{key}/routine-runs/{run_id}/events", response_model=RoutineRun
+    )
+    def enqueue_routine_run_event(
+        key: AgentKey, run_id: UUID, value: RoutineRunEventInput
+    ):
+        return repository.enqueue_routine_run_event(key, run_id, value)
+
+    @router.get("/agents/{key}/heartbeat", response_model=AgentHeartbeatState)
+    def get_heartbeat_state(key: AgentKey):
+        return with_heartbeat_pulse(repository.get_heartbeat_state(key))
+
+    @router.put("/agents/{key}/heartbeat", response_model=AgentHeartbeatState)
+    def update_heartbeat_state(key: AgentKey, value: AgentHeartbeatStateUpdate):
+        updated = repository.update_heartbeat_state(key, value)
+        if value.clear_pulse:
+            clear_agent_pulse(key)
+        return with_heartbeat_pulse(updated)
+
+    @router.put("/agents/{key}/heartbeat/pulse", response_model=AgentHeartbeatState)
+    def update_heartbeat_pulse(key: AgentKey, value: AgentHeartbeatPulseUpdate):
+        state = repository.get_heartbeat_state(key)
+        now = utc_now()
+        with heartbeat_pulse_lock:
+            for agent_key in [
+                entry for entry, expiry in heartbeat_pulses.items() if expiry <= now
+            ]:
+                heartbeat_pulses.pop(agent_key, None)
+            if value.pulsing:
+                heartbeat_pulses[key] = now + timedelta(seconds=value.ttl_seconds)
+            else:
+                heartbeat_pulses.pop(key, None)
+        return with_heartbeat_pulse(state)
 
     return router

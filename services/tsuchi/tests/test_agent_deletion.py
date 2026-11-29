@@ -220,11 +220,48 @@ def _seed_agent(client: TestClient, key: str, name: str, worker_id: str) -> dict
     )
     assert watch.status_code == 201
 
+    routine = client.post(
+        f"/api/agents/{key}/routines",
+        json={
+            "title": f"{name} Daily Routine",
+            "instructions": f"Daily check for {name}",
+            "schedule": {
+                "kind": "recurring_fixed",
+                "cadence": "daily",
+                "time_of_day": "08:00",
+                "timezone": "UTC",
+            },
+        },
+    )
+    assert routine.status_code == 201
+    routine_id = routine.json()["id"]
+
+    routine_run = client.post(
+        f"/api/agents/{key}/routines/{routine_id}/trigger",
+        json={"trigger_reason": "scheduled"},
+    )
+    assert routine_run.status_code == 200
+
+    heartbeat = client.put(
+        f"/api/agents/{key}/heartbeat",
+        json={
+            "last_heartbeat_at": datetime.now(UTC).isoformat(),
+            "last_decision_reason": "quiet",
+        },
+    )
+    assert heartbeat.status_code == 200
+    pulse = client.put(
+        f"/api/agents/{key}/heartbeat/pulse",
+        json={"pulsing": True, "ttl_seconds": 30},
+    )
+    assert pulse.status_code == 200
+
     return {
         "asset_ids": [atlas_id, note_asset_id],
         "conversation_id": conversation_id,
         "run_id": run_id,
         "watch_id": watch.json()["id"],
+        "routine_id": routine_id,
     }
 
 
@@ -300,6 +337,9 @@ def test_delete_agent_permanently_removes_all_agent_data_and_preserves_globals_a
             ("assets", "agent_key"),
             ("pet_jobs", "agent_key"),
             ("agent_runs", "agent_key"),
+            ("agent_routines", "agent_key"),
+            ("agent_routine_runs", "agent_key"),
+            ("agent_heartbeat_state", "agent_key"),
             ("image_jobs", "agent_key"),
             ("activity", "agent_key"),
         ]:
@@ -343,6 +383,19 @@ def test_delete_agent_permanently_removes_all_agent_data_and_preserves_globals_a
     assert recreated.json()["selected_pet_id"] is None
     assert test_client.get("/api/agents/kadan/resources").json() == []
     assert test_client.get("/api/agents/kadan/assets").json() == []
+    assert test_client.get("/api/agents/kadan/routines").json() == []
+    assert test_client.get("/api/agents/kadan/routine-runs").json()["items"] == []
+    recreated_hb = test_client.get("/api/agents/kadan/heartbeat").json()
+    assert recreated_hb["pulsing"] is False
+    assert recreated_hb["last_heartbeat_at"] is None
+    # Other agent's routine and heartbeat state remain intact.
+    assert [r["id"] for r in test_client.get("/api/agents/other/routines").json()] == [
+        other["routine_id"]
+    ]
+    assert (
+        test_client.get("/api/agents/other/heartbeat").json()["last_decision_reason"]
+        == "quiet"
+    )
 
 
 def test_delete_missing_agent_returns_404(client):
