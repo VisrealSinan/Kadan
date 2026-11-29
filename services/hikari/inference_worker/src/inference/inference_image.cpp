@@ -179,7 +179,7 @@ public:
         const Footprint& available,
         const std::atomic_bool& cancel
     ) override {
-        if (available[0] < 16ULL * 1024 * 1024 * 1024)
+        if (available[0] < image_host_floor)
             throw AdmissionWait("image_host_headroom");
         compute_ = std::make_unique<WorkerCompute>(
             media_plan(available), Workload::image, resources_

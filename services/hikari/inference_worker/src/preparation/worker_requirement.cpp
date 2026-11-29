@@ -12,8 +12,6 @@ constexpr Bytes gib = 1024ULL * 1024 * 1024;
 constexpr Bytes device_headroom = compute_context_bytes + 2 * gib;
 // ChatEngine keeps this much host memory free beside its plan.
 constexpr Bytes text_host_headroom = 4 * gib;
-// Engine admission floors, from each engine's load().
-constexpr Bytes image_host_floor = 16 * gib;
 
 std::string default_model(Workload workload, const ModelStore& store) {
     switch (workload) {
