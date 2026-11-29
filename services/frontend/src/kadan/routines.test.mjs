@@ -837,6 +837,400 @@ test("RoutineDetailView shows a plain-language reload prompt on 409 version conf
   const reloadBtn = elements(tree).find(n => n.type === "button" && textOf(n).includes("Reload routine"));
   assert.ok(reloadBtn);
   reloadBtn.props.onClick();
+  render();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(loads, 2);
 });
+
+test("mergeSettledRunsRefresh preserves older pages loaded via Show more across background refreshes and resets on explicit reset", () => {
+  const runSummary = (id, errorSeenAt = null) => ({
+    id,
+    source: "routine",
+    routine_id: "r1",
+    routine_title_snapshot: `Run ${id}`,
+    trigger_reason: "scheduled",
+    scheduled_for: null,
+    status: "completed",
+    error: null,
+    error_seen_at: errorSeenAt,
+    posted_to_primary_chat: false,
+    primary_chat_message_ids: [],
+    started_at: null,
+    finished_at: null,
+    created_at: "2026-11-29T10:00:00Z",
+    updated_at: "2026-11-29T10:00:00Z",
+  });
+
+  // Load page 1, then click Show more to load page 2.
+  let state = routines.mergeSettledRunsRefresh(routines.EMPTY_SETTLED_RUNS, {
+    items: [runSummary("r3"), runSummary("r2")],
+    total: 4,
+    has_more: true,
+    next_cursor: "cursor-page-2",
+    unread_failed_count: 0,
+  });
+  state = routines.appendSettledRunsPage(state, {
+    items: [runSummary("r1"), runSummary("r0")],
+    total: 4,
+    has_more: false,
+    next_cursor: null,
+    unread_failed_count: 0,
+  });
+  assert.deepEqual(plain(state.items.map(r => r.id)), ["r3", "r2", "r1", "r0"]);
+  assert.equal(state.hasMore, false);
+  assert.equal(state.nextCursor, null);
+
+  // Background refresh returns a new run "r4" on page 1; older loaded items "r1" and "r0" must be preserved!
+  const refreshed = routines.mergeSettledRunsRefresh(state, {
+    items: [runSummary("r4"), runSummary("r3")],
+    total: 5,
+    has_more: true,
+    next_cursor: "cursor-page-2-new",
+    unread_failed_count: 0,
+  });
+  assert.deepEqual(plain(refreshed.items.map(r => r.id)), ["r4", "r3", "r2", "r1", "r0"]);
+  assert.equal(refreshed.total, 5);
+  assert.equal(refreshed.hasMore, false, "preserves deepest loaded page hasMore state");
+  assert.equal(refreshed.nextCursor, null, "preserves deepest loaded page nextCursor");
+
+  // Explicit reset (agent switch / manual refresh) returns cleanly to page 1.
+  const reset = routines.mergeSettledRunsRefresh(
+    refreshed,
+    {
+      items: [runSummary("r4"), runSummary("r3")],
+      total: 5,
+      has_more: true,
+      next_cursor: "cursor-page-2-new",
+      unread_failed_count: 0,
+    },
+    true,
+  );
+  assert.deepEqual(plain(reset.items.map(r => r.id)), ["r4", "r3"]);
+  assert.equal(reset.hasMore, true);
+  assert.equal(reset.nextCursor, "cursor-page-2-new");
+});
+
+test("RoutineRunView keeps live polling with retry on transient errors while a run is active", async () => {
+  const jsx = (type, props) => ({ type, props });
+  const slots = [];
+  const effects = [];
+  const timers = [];
+  let cursor = 0;
+  let changedCalls = 0;
+
+  const baseRun = {
+    id: "run-live-1",
+    source: "routine",
+    routine_id: "r1",
+    routine_exists: true,
+    routine_title_snapshot: "Live routine",
+    trigger_reason: "scheduled",
+    scheduled_for: "2026-11-29T13:00:00Z",
+    instructions_snapshot: "Do live work.",
+    status: "running",
+    error: null,
+    error_details: null,
+    error_seen_at: null,
+    posted_to_primary_chat: false,
+    primary_chat_message_ids: [],
+    started_at: "2026-11-29T13:00:00Z",
+    finished_at: null,
+    created_at: "2026-11-29T13:00:00Z",
+    updated_at: "2026-11-29T13:00:00Z",
+    transcript: [],
+    events: [],
+  };
+
+  const responses = [
+    baseRun,
+    new Error("Temporary network hiccup"),
+    { ...baseRun, status: "completed", finished_at: "2026-11-29T13:00:10Z" },
+  ];
+
+  const source = ts.transpileModule(
+    readFileSync(new URL("./RoutineRunView.tsx", import.meta.url), "utf8"),
+    {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    },
+  ).outputText;
+  const modExports = {};
+  const modules = {
+    react: {
+      useEffect: (fn, deps) => {
+        const i = cursor++;
+        const prev = slots[i];
+        if (!prev || deps.some((v, idx) => v !== prev[idx])) {
+          slots[i] = deps;
+          effects.push(fn);
+        }
+      },
+      useRef: initial => {
+        const i = cursor++;
+        return slots[i] ??= { current: initial };
+      },
+      useState: initial => {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+        return [slots[i], val => { slots[i] = typeof val === "function" ? val(slots[i]) : val; }];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./Markdown": { default: "Markdown" },
+    "./routines": {
+      ...routines,
+      getRoutineRun: async () => {
+        const next = responses.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    },
+  };
+  runInNewContext(source, {
+    exports: modExports,
+    require: name => {
+      assert.ok(name in modules, name);
+      return modules[name];
+    },
+    URLSearchParams,
+    setTimeout: (cb, delay) => {
+      timers.push({ cb, delay });
+      return timers.length;
+    },
+    clearTimeout() {},
+  });
+
+  const RoutineRunView = modExports.default;
+  const render = () => {
+    cursor = 0;
+    const tree = RoutineRunView({
+      agentKey: "mi",
+      runId: "run-live-1",
+      hostTimezone: "UTC",
+      onOpenRoutine() {},
+      onOpenChat() {},
+      onChanged: () => { changedCalls++; },
+    });
+    effects.splice(0).forEach(fn => fn());
+    return tree;
+  };
+
+  // Poll 1: running -> schedules next poll.
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timers.length, 1);
+
+  // Poll 2: transient error -> surfaces inline banner with Retry AND still schedules next poll!
+  await timers.shift().cb();
+  await new Promise(resolve => setImmediate(resolve));
+  const errorTree = render();
+  assert.ok(textOf(errorTree).includes("Live updates paused"));
+  assert.ok(textOf(errorTree).includes("Temporary network hiccup"));
+  assert.ok(elements(errorTree).some(n => n.type === "button" && textOf(n).includes("Retry")));
+  assert.equal(timers.length, 1, "transient error during active run must still schedule automatic retry poll");
+  assert.ok(timers[0].delay >= 3000, "backs off poll delay on consecutive errors");
+
+  // Poll 3: recovers and sees completed -> clears error, notifies parent, stops polling.
+  await timers.shift().cb();
+  await new Promise(resolve => setImmediate(resolve));
+  const doneTree = render();
+  assert.equal(textOf(doneTree).includes("Live updates paused"), false);
+  assert.ok(textOf(doneTree).includes("Done"));
+  assert.equal(changedCalls, 1);
+  assert.equal(timers.length, 0);
+});
+
+test("RoutineDetailView surfaces inline reload error and clears detail on 404 after 409 conflict", async () => {
+  const jsx = (type, props) => ({ type, props });
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+
+  const baseDetail = {
+    routine: {
+      id: "r1",
+      agent_key: "mi",
+      title: "Evening summary",
+      instructions: "Summarize today.",
+      schedule: { kind: "recurring_fixed", cadence: "daily", time_of_day: "20:00" },
+      schedule_summary: "Daily at 8:00 PM",
+      only_when_idle: false,
+      next_run_at: new Date(Date.now() + 3600_000).toISOString(),
+      next_run_local: "2026-11-29T20:00:00-05:00",
+      bucket: "upcoming",
+      last_run_at: null,
+      version: 2,
+      created_at: "2026-11-29T10:00:00Z",
+      updated_at: "2026-11-29T10:00:00Z",
+    },
+    host_timezone: "America/New_York",
+    recent_runs: [],
+  };
+
+  const getResponses = [
+    baseDetail,
+    new Error("Storage temporarily busy"),
+    new recorder.module.ApiError("That routine could not be found.", 404, "routine_not_found"),
+  ];
+
+  const apiMocks = {
+    ...routines,
+    getRoutine: async () => {
+      const next = getResponses.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    updateRoutine: async () => {
+      throw new recorder.module.ApiError("Conflict", 409, "version_conflict");
+    },
+  };
+
+  const RoutineDetailView = loadTs("./RoutineDetailView.tsx", {
+    react: {
+      useEffect: (fn, deps) => {
+        const i = cursor++;
+        const prev = slots[i];
+        if (!prev || deps.some((v, idx) => v !== prev[idx])) {
+          slots[i] = deps;
+          effects.push(fn);
+        }
+      },
+      useState: initial => {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+        return [slots[i], val => { slots[i] = typeof val === "function" ? val(slots[i]) : val; }];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./api": recorder.module,
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./RoutineForm": { default: "RoutineForm" },
+    "./routines": apiMocks,
+  }).default;
+
+  const render = () => {
+    cursor = 0;
+    const tree = RoutineDetailView({
+      agentKey: "mi",
+      routineId: "r1",
+      onOpenRun() {},
+      onChanged() {},
+      onCancelled() {},
+    });
+    effects.splice(0).forEach(fn => fn());
+    return tree;
+  };
+
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  let tree = render();
+  elements(tree).find(n => n.type === "button" && textOf(n).includes("Edit")).props.onClick();
+  tree = render();
+  await elements(tree).find(n => n.type === "RoutineForm").props.onSubmit({
+    title: "Evening summary",
+    instructions: "Summarize today.",
+    schedule: baseDetail.routine.schedule,
+    only_when_idle: false,
+  });
+  tree = render();
+
+  // First reload hits a transient error: detail remains visible AND inline error is shown!
+  elements(tree).find(n => n.type === "button" && textOf(n).includes("Reload routine")).props.onClick();
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = render();
+  assert.ok(textOf(tree).includes("Storage temporarily busy"), "reload error must be visible even when detail exists");
+
+  // Second reload hits 404: detail is cleared and plain-language not-found screen is shown.
+  elements(tree).find(n => n.type === "button" && textOf(n).includes("Try again")).props.onClick();
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = render();
+  assert.ok(textOf(tree).includes("Could not open this routine"));
+  assert.ok(textOf(tree).includes("That routine could not be found."));
+});
+
+test("RoutineForm allows clearing and re-typing numeric inputs without snapping back", async () => {
+  const jsx = (type, props) => ({ type, props });
+  const slots = [];
+  let cursor = 0;
+  const submitted = [];
+
+  const RoutineForm = loadTs("./RoutineForm.tsx", {
+    react: {
+      useState: initial => {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+        return [slots[i], val => { slots[i] = typeof val === "function" ? val(slots[i]) : val; }];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./routines": routines,
+  }).default;
+
+  const render = () => {
+    cursor = 0;
+    return RoutineForm({
+      hostTimezone: "America/New_York",
+      submitLabel: "Create routine",
+      onSubmit: payload => { submitted.push(plain(payload)); },
+    });
+  };
+
+  let tree = render();
+  elements(tree).find(n => n.type === "textarea").props.onChange({ target: { value: "Check timer" } });
+  // Switch to Once -> Timer.
+  elements(tree).find(n => n.type === "button" && textOf(n).includes("Once")).props.onClick();
+  tree = render();
+  elements(tree).find(n => n.type === "button" && textOf(n).includes("Timer")).props.onClick();
+  tree = render();
+
+  // Clear timer input completely — must stay "" and NOT snap back to "1".
+  const findTimerInput = root =>
+    elements(root).find(n => n.type === "input" && n.props?.["aria-label"] === "Timer duration");
+  findTimerInput(tree).props.onChange({ target: { value: "" } });
+  tree = render();
+  assert.equal(findTimerInput(tree).props.value, "");
+
+  // Submitting while blank shows a plain-language validation error and does not call onSubmit.
+  await elements(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {} });
+  tree = render();
+  assert.equal(submitted.length, 0);
+  assert.ok(textOf(tree).includes("Enter a whole number"));
+
+  // Typing "15" works cleanly and submits duration_seconds: 900.
+  findTimerInput(tree).props.onChange({ target: { value: "15" } });
+  tree = render();
+  assert.equal(findTimerInput(tree).props.value, "15");
+  await elements(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {} });
+  assert.equal(submitted.length, 1);
+  assert.deepEqual(submitted[0].schedule, { kind: "once_timer", duration_seconds: 900 });
+
+  // Switch to Repeating + Around this time -> clear jitterMinutes to "" and re-type "20".
+  elements(tree).find(n => n.type === "button" && textOf(n).includes("Repeating")).props.onClick();
+  tree = render();
+  const fuzzyCheck = elements(tree).filter(n => n.type === "input" && n.props?.type === "checkbox")[0];
+  fuzzyCheck.props.onChange({ target: { checked: true } });
+  tree = render();
+
+  const findJitterInput = root =>
+    elements(root).find(n => n.type === "input" && n.props?.["aria-label"] === "Around this time window in minutes");
+  findJitterInput(tree).props.onChange({ target: { value: "" } });
+  tree = render();
+  assert.equal(findJitterInput(tree).props.value, "");
+  assert.equal(textOf(tree).includes("NaN"), false);
+
+  findJitterInput(tree).props.onChange({ target: { value: "20" } });
+  tree = render();
+  assert.equal(findJitterInput(tree).props.value, "20");
+  await elements(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {} });
+  assert.equal(submitted.length, 2);
+  assert.equal(submitted[1].schedule.jitter_minutes, 20);
+});
+

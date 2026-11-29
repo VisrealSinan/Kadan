@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   CalendarClock,
@@ -51,19 +51,11 @@ export default function RoutineDetailView({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [reloadCount, setReloadCount] = useState(0);
 
-  const loadRoutine = useCallback(async () => {
-    try {
-      const next = await getRoutine(agentKey, routineId);
-      setDetail(next);
-      setError("");
-      setConflict(false);
-      setSaveError("");
-    } catch (err) {
-      setError((err as Error).message || "Could not load this routine.");
-    } finally {
-      setLoading(false);
-    }
-  }, [agentKey, routineId]);
+  function triggerReload() {
+    setError("");
+    setLoading(true);
+    setReloadCount((n) => n + 1);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -76,7 +68,16 @@ export default function RoutineDetailView({
         setConflict(false);
         setSaveError("");
       } catch (err) {
-        if (!cancelled) {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setDetail(null);
+          setEditing(false);
+          setConflict(false);
+          setSaveError("");
+          setError(
+            err.message || "This routine no longer exists. It may have already been cancelled.",
+          );
+        } else {
           setError((err as Error).message || "Could not load this routine.");
         }
       } finally {
@@ -103,9 +104,19 @@ export default function RoutineDetailView({
       });
       setDetail((prev) => (prev ? { ...prev, routine: updated } : prev));
       setEditing(false);
+      setError("");
       onChanged();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.status === 404) {
+        setDetail(null);
+        setEditing(false);
+        setConflict(false);
+        setSaveError("");
+        setError(
+          err.message || "This routine no longer exists. It may have already been cancelled.",
+        );
+        onChanged();
+      } else if (err instanceof ApiError && err.status === 409) {
         setConflict(true);
         setSaveError(
           "This routine was updated somewhere else. Reload it to see the latest version before saving.",
@@ -146,10 +157,7 @@ export default function RoutineDetailView({
         <button
           type="button"
           className="primary"
-          onClick={() => {
-            setLoading(true);
-            setReloadCount((n) => n + 1);
-          }}
+          onClick={triggerReload}
         >
           <RotateCw size={15} />
           Try again
@@ -206,6 +214,16 @@ export default function RoutineDetailView({
 
       <div className="routine-view-body">
         <div className="routine-view-inner">
+          {error && (
+            <div className="banner inline" role="alert">
+              <span>{error}</span>
+              <button type="button" disabled={saving} onClick={triggerReload}>
+                <RotateCw size={14} aria-hidden="true" />
+                Try again
+              </button>
+            </div>
+          )}
+
           {conflict && (
             <div className="banner inline" role="alert">
               <span>
@@ -215,12 +233,9 @@ export default function RoutineDetailView({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => {
-                  setLoading(true);
-                  void loadRoutine();
-                }}
+                onClick={triggerReload}
               >
-                <RotateCw size={14} />
+                <RotateCw size={14} aria-hidden="true" />
                 Reload routine
               </button>
             </div>

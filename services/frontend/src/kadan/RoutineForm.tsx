@@ -48,6 +48,14 @@ const CADENCE_OPTIONS: readonly { value: RecurringCadence; label: string }[] = [
   { value: "monthly", label: "Monthly" },
 ];
 
+type NumericField = "timerAmount" | "intervalAmount" | "dayOfMonth" | "jitterMinutes";
+
+function parseStrictPositiveInt(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return Number.NaN;
+  return Number.parseInt(trimmed, 10);
+}
+
 export default function RoutineForm({
   initialTitle = "",
   initialInstructions = "",
@@ -66,6 +74,15 @@ export default function RoutineForm({
   const [schedule, setSchedule] = useState<RoutineScheduleFormState>(
     () => initialSchedule ?? defaultScheduleFormState(),
   );
+  const [numericInputs, setNumericInputs] = useState<Record<NumericField, string>>(() => {
+    const start = initialSchedule ?? defaultScheduleFormState();
+    return {
+      timerAmount: String(start.timerAmount),
+      intervalAmount: String(start.intervalAmount),
+      dayOfMonth: String(start.dayOfMonth),
+      jitterMinutes: String(start.jitterMinutes),
+    };
+  });
   const [onlyWhenIdle, setOnlyWhenIdle] = useState(initialOnlyWhenIdle);
   const [validationError, setValidationError] = useState("");
 
@@ -76,6 +93,16 @@ export default function RoutineForm({
   function patchSchedule(patch: Partial<RoutineScheduleFormState>) {
     setSchedule((prev) => ({ ...prev, ...patch }));
     if (validationError) setValidationError("");
+  }
+
+  function handleNumericChange(field: NumericField, raw: string) {
+    setNumericInputs((prev) => ({ ...prev, [field]: raw }));
+    patchSchedule({ [field]: parseStrictPositiveInt(raw) });
+  }
+
+  function setNumericValue(field: NumericField, value: number) {
+    setNumericInputs((prev) => ({ ...prev, [field]: String(value) }));
+    patchSchedule({ [field]: value });
   }
 
   function toggleWeekday(day: number) {
@@ -231,12 +258,8 @@ export default function RoutineForm({
                         min={1}
                         max={schedule.timerUnit === "hours" ? 8760 : 525600}
                         step={1}
-                        value={schedule.timerAmount}
-                        onChange={(event) =>
-                          patchSchedule({
-                            timerAmount: Math.max(1, Number.parseInt(event.target.value || "1", 10) || 1),
-                          })
-                        }
+                        value={numericInputs.timerAmount}
+                        onChange={(event) => handleNumericChange("timerAmount", event.target.value)}
                       />
                       <select
                         aria-label="Timer unit"
@@ -260,9 +283,10 @@ export default function RoutineForm({
                         key={preset.label}
                         type="button"
                         className={`routine-chip ${active ? "selected" : ""}`}
-                        onClick={() =>
-                          patchSchedule({ timerAmount: preset.amount, timerUnit: preset.unit })
-                        }
+                        onClick={() => {
+                          setNumericValue("timerAmount", preset.amount);
+                          patchSchedule({ timerUnit: preset.unit });
+                        }}
                       >
                         In {preset.label}
                       </button>
@@ -299,14 +323,9 @@ export default function RoutineForm({
                       min={1}
                       max={schedule.intervalUnit === "hours" ? 720 : 43200}
                       step={1}
-                      value={schedule.intervalAmount}
+                      value={numericInputs.intervalAmount}
                       onChange={(event) =>
-                        patchSchedule({
-                          intervalAmount: Math.max(
-                            1,
-                            Number.parseInt(event.target.value || "1", 10) || 1,
-                          ),
-                        })
+                        handleNumericChange("intervalAmount", event.target.value)
                       }
                     />
                     <select
@@ -343,13 +362,8 @@ export default function RoutineForm({
                         min={1}
                         max={31}
                         step={1}
-                        value={schedule.dayOfMonth}
-                        onChange={(event) => {
-                          const raw = Number.parseInt(event.target.value || "1", 10);
-                          patchSchedule({
-                            dayOfMonth: Number.isNaN(raw) ? 1 : Math.min(31, Math.max(1, raw)),
-                          });
-                        }}
+                        value={numericInputs.dayOfMonth}
+                        onChange={(event) => handleNumericChange("dayOfMonth", event.target.value)}
                       />
                     </label>
                   )}
@@ -403,19 +417,15 @@ export default function RoutineForm({
                       min={1}
                       max={180}
                       step={1}
-                      value={schedule.jitterMinutes}
-                      onChange={(event) => {
-                        const raw = Number.parseInt(event.target.value || "10", 10);
-                        patchSchedule({
-                          jitterMinutes: Number.isNaN(raw) ? 10 : Math.min(180, Math.max(1, raw)),
-                        });
-                      }}
+                      value={numericInputs.jitterMinutes}
+                      onChange={(event) => handleNumericChange("jitterMinutes", event.target.value)}
                     />
                     <span>minutes</span>
                   </label>
                   <p className="routine-hint">
-                    Runs at a slightly different minute each time within ±{schedule.jitterMinutes}{" "}
-                    min so it feels more natural.
+                    {Number.isInteger(schedule.jitterMinutes) && schedule.jitterMinutes >= 1
+                      ? `Runs at a slightly different minute each time within ±${schedule.jitterMinutes} min so it feels more natural.`
+                      : "Enter a window between 1 and 180 minutes."}
                   </p>
                 </div>
               ) : (

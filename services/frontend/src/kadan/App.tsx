@@ -31,11 +31,15 @@ import RoutineDetailView from "./RoutineDetailView";
 import RoutineRunView from "./RoutineRunView";
 import { listWorkThreads, organizeWorkThread, parseWorkHash, type WorkThread } from "./work";
 import {
+  EMPTY_SETTLED_RUNS,
+  appendSettledRunsPage,
   getHeartbeatState,
   listRoutineRuns,
   listRoutines,
+  mergeSettledRunsRefresh,
   type RoutineRunSummary,
   type RoutineView,
+  type SettledRunsState,
 } from "./routines";
 import { PetContext, usePetRefJob } from "./PetContext";
 import ProfileDialog from "./ProfileDialog";
@@ -95,10 +99,7 @@ export default function App() {
   const [routines, setRoutines] = useState<RoutineView[]>([]);
   const [routineHostTimezone, setRoutineHostTimezone] = useState<string | null>(null);
   const [runningRoutineRuns, setRunningRoutineRuns] = useState<RoutineRunSummary[]>([]);
-  const [settledRoutineRuns, setSettledRoutineRuns] = useState<RoutineRunSummary[]>([]);
-  const [settledRoutineRunsTotal, setSettledRoutineRunsTotal] = useState(0);
-  const [settledRoutineRunsHasMore, setSettledRoutineRunsHasMore] = useState(false);
-  const [settledRoutineRunsNextCursor, setSettledRoutineRunsNextCursor] = useState<string | null>(null);
+  const [settledRoutineState, setSettledRoutineState] = useState<SettledRunsState>(EMPTY_SETTLED_RUNS);
   const [loadingMoreSettledRuns, setLoadingMoreSettledRuns] = useState(false);
   const [unreadFailedRoutineRuns, setUnreadFailedRoutineRuns] = useState(0);
   const [heartbeatPulsing, setHeartbeatPulsing] = useState(false);
@@ -279,10 +280,7 @@ export default function App() {
         setDeletingAgent(false);
         setRoutines([]);
         setRunningRoutineRuns([]);
-        setSettledRoutineRuns([]);
-        setSettledRoutineRunsTotal(0);
-        setSettledRoutineRunsHasMore(false);
-        setSettledRoutineRunsNextCursor(null);
+        setSettledRoutineState(EMPTY_SETTLED_RUNS);
         setUnreadFailedRoutineRuns(0);
         setHeartbeatPulsing(false);
         setPage({ name: "chat" });
@@ -305,7 +303,7 @@ export default function App() {
     }
   }, []);
 
-  const refreshRoutines = useCallback(async (targetKey?: string) => {
+  const refreshRoutines = useCallback(async (targetKey?: string, resetSettled = false) => {
     const activeKey = targetKey ?? currentAgentKey.current;
     if (!activeKey) return;
     try {
@@ -318,10 +316,7 @@ export default function App() {
       setRoutines(routineList.items);
       setRoutineHostTimezone(routineList.host_timezone);
       setRunningRoutineRuns(runningPage.items);
-      setSettledRoutineRuns(settledPage.items);
-      setSettledRoutineRunsTotal(settledPage.total);
-      setSettledRoutineRunsHasMore(settledPage.has_more);
-      setSettledRoutineRunsNextCursor(settledPage.next_cursor);
+      setSettledRoutineState((prev) => mergeSettledRunsRefresh(prev, settledPage, resetSettled));
       setUnreadFailedRoutineRuns(settledPage.unread_failed_count);
     } catch {
       // Ignore transient routine polling errors so chat stays uninterrupted.
@@ -330,30 +325,24 @@ export default function App() {
 
   const loadMoreSettledRuns = useCallback(async () => {
     const activeKey = currentAgentKey.current;
-    if (!activeKey || !settledRoutineRunsNextCursor || loadingMoreSettledRuns) return;
+    const cursor = settledRoutineState.nextCursor;
+    if (!activeKey || !cursor || loadingMoreSettledRuns) return;
     setLoadingMoreSettledRuns(true);
     try {
       const pageData = await listRoutineRuns(activeKey, {
         bucket: "settled",
         limit: 25,
-        cursor: settledRoutineRunsNextCursor,
+        cursor,
       });
       if (currentAgentKey.current !== activeKey) return;
-      setSettledRoutineRuns((prev) => {
-        const seen = new Set(prev.map((item) => item.id));
-        const additions = pageData.items.filter((item) => !seen.has(item.id));
-        return [...prev, ...additions];
-      });
-      setSettledRoutineRunsTotal(pageData.total);
-      setSettledRoutineRunsHasMore(pageData.has_more);
-      setSettledRoutineRunsNextCursor(pageData.next_cursor);
+      setSettledRoutineState((prev) => appendSettledRunsPage(prev, pageData));
       setUnreadFailedRoutineRuns(pageData.unread_failed_count);
     } catch {
       // Ignore transient pagination errors.
     } finally {
       setLoadingMoreSettledRuns(false);
     }
-  }, [settledRoutineRunsNextCursor, loadingMoreSettledRuns]);
+  }, [settledRoutineState.nextCursor, loadingMoreSettledRuns]);
 
   useEffect(() => {
     void refreshAgent();
@@ -582,7 +571,7 @@ export default function App() {
             void refreshAgent();
             void refreshStatus();
             void refreshWorkThreads();
-            void refreshRoutines();
+            void refreshRoutines(undefined, true);
           }}
           onPage={(name) => {
             if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
@@ -627,16 +616,13 @@ export default function App() {
               .catch(() => {});
           }}
           sidebarMode={sidebarMode}
-          onSidebarModeChange={(nextMode) => {
-            setSidebarMode(nextMode);
-            if (nextMode === "routines") void refreshRoutines();
-          }}
+          onSidebarModeChange={setSidebarMode}
           routines={routines}
           routineHostTimezone={routineHostTimezone}
           runningRoutineRuns={runningRoutineRuns}
-          settledRoutineRuns={settledRoutineRuns}
-          settledRoutineRunsTotal={settledRoutineRunsTotal}
-          settledRoutineRunsHasMore={settledRoutineRunsHasMore}
+          settledRoutineRuns={settledRoutineState.items}
+          settledRoutineRunsTotal={settledRoutineState.total}
+          settledRoutineRunsHasMore={settledRoutineState.hasMore}
           loadingMoreSettledRuns={loadingMoreSettledRuns}
           unreadFailedRoutineRuns={unreadFailedRoutineRuns}
           heartbeatPulsing={heartbeatPulsing}
@@ -757,9 +743,10 @@ export default function App() {
             onChanged={() => void refreshRoutines(key)}
             onAcknowledged={(updatedRun, unreadCount) => {
               setUnreadFailedRoutineRuns(unreadCount);
-              setSettledRoutineRuns((prev) =>
-                prev.map((item) => (item.id === updatedRun.id ? updatedRun : item)),
-              );
+              setSettledRoutineState((prev) => ({
+                ...prev,
+                items: prev.items.map((item) => (item.id === updatedRun.id ? updatedRun : item)),
+              }));
             }}
           />
         ) : page.name === "work-new" && creationMode === "routine" ? (
@@ -864,10 +851,7 @@ export default function App() {
           setResourceOwner("");
           setRoutines([]);
           setRunningRoutineRuns([]);
-          setSettledRoutineRuns([]);
-          setSettledRoutineRunsTotal(0);
-          setSettledRoutineRunsHasMore(false);
-          setSettledRoutineRunsNextCursor(null);
+          setSettledRoutineState(EMPTY_SETTLED_RUNS);
           setUnreadFailedRoutineRuns(0);
           setHeartbeatPulsing(false);
           setPage({ name: "chat" });

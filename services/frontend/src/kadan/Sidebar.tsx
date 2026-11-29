@@ -26,6 +26,7 @@ import type { UserProfile } from "./profile";
 import { useAgentPet } from "./PetContext";
 import ProviderIcon from "./ProviderIcon";
 import {
+  formatPlainScheduleSummary,
   formatRoutineNextRun,
   formatRunTimestamp,
   groupRoutinesByBucket,
@@ -398,6 +399,7 @@ export default function Sidebar(props: Props) {
     const recurring = isRecurringSchedule(routine.schedule);
     const fuzzy = isFuzzySchedule(routine.schedule);
     const nextLabel = formatRoutineNextRun(routine, props.routineHostTimezone);
+    const plainSchedule = formatPlainScheduleSummary(routine.schedule);
     return (
       <div key={routine.id} className={`chat-row work-thread-row routine-row ${selected ? "selected" : ""}`}>
         <button
@@ -410,11 +412,7 @@ export default function Sidebar(props: Props) {
           <span className="work-row-meta routine-row-meta">
             <span
               className={`routine-row-when ${fuzzy ? "is-fuzzy" : ""}`}
-              title={
-                fuzzy && routine.schedule.kind === "recurring_fuzzy"
-                  ? `Runs around this time (±${routine.schedule.jitter_minutes} min)`
-                  : routine.schedule_summary
-              }
+              title={plainSchedule}
             >
               {fuzzy ? `~${nextLabel}` : nextLabel}
             </span>
@@ -422,7 +420,7 @@ export default function Sidebar(props: Props) {
               <span
                 className="routine-row-repeat"
                 aria-label="Repeating"
-                title={routine.schedule_summary}
+                title={plainSchedule}
               >
                 <Repeat size={11} aria-hidden="true" />
               </span>

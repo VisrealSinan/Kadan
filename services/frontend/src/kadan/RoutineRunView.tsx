@@ -38,6 +38,7 @@ interface Props {
 }
 
 const LIVE_POLL_MS = 1500;
+const MAX_ERROR_BACKOFF_MS = 10000;
 
 function formatJsonPreview(value: unknown): string {
   if (value === null || value === undefined) return "";
@@ -168,11 +169,13 @@ export default function RoutineRunView({
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let wasActive = false;
+    let consecutiveErrors = 0;
 
     async function poll() {
       try {
         const next = await getRoutineRun(agentKey, runId);
         if (cancelled) return;
+        consecutiveErrors = 0;
         setDetail(next);
         setError("");
         setLoading(false);
@@ -211,8 +214,21 @@ export default function RoutineRunView({
         }
       } catch (err) {
         if (!cancelled) {
-          setError((err as Error).message || "Could not load this run.");
+          const message = (err as Error).message || "Could not load this run.";
+          setError(
+            wasActive
+              ? `Live updates paused: ${message} Retrying automatically.`
+              : message,
+          );
           setLoading(false);
+          if (wasActive) {
+            consecutiveErrors += 1;
+            const delay = Math.min(
+              LIVE_POLL_MS * 2 ** Math.min(consecutiveErrors, 3),
+              MAX_ERROR_BACKOFF_MS,
+            );
+            timer = setTimeout(() => void poll(), delay);
+          }
         }
       }
     }
@@ -346,7 +362,14 @@ export default function RoutineRunView({
         <div className="routine-view-inner">
           {error && (
             <div className="banner inline" role="alert">
-              {error}
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => setReloadCount((n) => n + 1)}
+              >
+                <RotateCw size={14} aria-hidden="true" />
+                Retry
+              </button>
             </div>
           )}
 

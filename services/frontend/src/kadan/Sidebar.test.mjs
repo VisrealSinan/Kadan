@@ -485,6 +485,8 @@ test("sidebar shows Threads/Routines toggle with unread failed dot and renders R
   assert.ok(textOf(routineBuckets[1]).includes("Morning inbox check"));
   assert.ok(textOf(routineBuckets[1]).includes("~In 42 min"), "fuzzy routines show ~ indicator");
   assert.ok(elements(routineBuckets[1]).some(n => n.props?.["aria-label"] === "Repeating"));
+  const whenNode = elements(routineBuckets[1]).find(n => n.props?.className?.includes?.("routine-row-when"));
+  assert.equal(whenNode.props.title, "Every day at 8:00 AM (around ±10 min)");
   assert.ok(textOf(routineBuckets[2]).includes("Monthly budget review"));
   assert.ok(textOf(routineBuckets[3]).includes("Settled4"));
   assert.ok(elements(routineBuckets[3]).some(n => n.props?.className === "routine-run-error-badge"));
@@ -517,4 +519,31 @@ test("sidebar Routines mode searches across routines and reveals matching Settle
   assert.ok(!text.includes("Monthly budget review"));
   const agentPet = nodes.find(n => n.type === "Pet");
   assert.equal(agentPet.props.state, "waiting", "sidebar agent pet enters waiting state during heartbeat pulse");
+});
+
+test("sidebar routine row tooltips use plain language for once_exact instead of raw ISO or IANA timezone strings", () => {
+  const onceRoutine = {
+    id: "r-once-exact",
+    agent_key: "mi",
+    title: "Dentist reminder",
+    instructions: "Remind me about dentist.",
+    schedule: { kind: "once_exact", local_datetime: "2026-12-01T20:00", timezone: "America/New_York" },
+    schedule_summary: "Once at 2026-12-01T20:00 (America/New_York)",
+    only_when_idle: false,
+    next_run_at: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+    next_run_local: "2026-12-01T20:00:00-05:00",
+    bucket: "later",
+    last_run_at: null,
+    version: 1,
+    created_at: "2026-11-29T10:00:00Z",
+    updated_at: "2026-11-29T10:00:00Z",
+  };
+  const tree = renderSidebar(
+    { sidebarMode: "routines", routines: [onceRoutine] },
+    ["", { working: true, snoozed: false, settled: false }, 25, [], "routines", { running: true, settled: false }],
+  );
+  const whenNode = elements(tree).find(n => n.props?.className?.includes?.("routine-row-when"));
+  assert.equal(whenNode.props.title, "Once on Dec 1 at 8:00 PM");
+  assert.equal(whenNode.props.title.includes("2026-12-01T"), false);
+  assert.equal(whenNode.props.title.includes("America/New_York"), false);
 });

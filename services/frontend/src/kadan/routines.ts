@@ -900,6 +900,69 @@ export function buildSchedulePayload(
   return { schedule };
 }
 
+export interface SettledRunsState {
+  items: RoutineRunSummary[];
+  total: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+  loadedExtraPages: boolean;
+}
+
+export const EMPTY_SETTLED_RUNS: SettledRunsState = {
+  items: [],
+  total: 0,
+  hasMore: false,
+  nextCursor: null,
+  loadedExtraPages: false,
+};
+
+/**
+ * Merge a freshly fetched page-1 Settled response with any previously loaded
+ * older pages so background refreshes preserve runs loaded via "Show more".
+ */
+export function mergeSettledRunsRefresh(
+  previous: SettledRunsState,
+  freshPageOne: RoutineRunListResponse,
+  reset = false,
+): SettledRunsState {
+  if (reset || !previous.loadedExtraPages) {
+    return {
+      items: freshPageOne.items,
+      total: freshPageOne.total,
+      hasMore: freshPageOne.has_more,
+      nextCursor: freshPageOne.next_cursor,
+      loadedExtraPages: false,
+    };
+  }
+  const freshIds = new Set(freshPageOne.items.map((item) => item.id));
+  const preservedTail = previous.items.filter((item) => !freshIds.has(item.id));
+  const merged = [...freshPageOne.items, ...preservedTail];
+  return {
+    items: merged,
+    total: Math.max(freshPageOne.total, merged.length),
+    hasMore: previous.hasMore,
+    nextCursor: previous.nextCursor,
+    loadedExtraPages: preservedTail.length > 0,
+  };
+}
+
+/** Append a cursor-fetched page of older Settled runs while keeping pagination state. */
+export function appendSettledRunsPage(
+  previous: SettledRunsState,
+  nextPage: RoutineRunListResponse,
+): SettledRunsState {
+  const seen = new Set(previous.items.map((item) => item.id));
+  const additions = nextPage.items.filter((item) => !seen.has(item.id));
+  const merged = [...previous.items, ...additions];
+  return {
+    items: merged,
+    total: Math.max(nextPage.total, merged.length),
+    hasMore: nextPage.has_more,
+    nextCursor: nextPage.next_cursor,
+    loadedExtraPages: true,
+  };
+}
+
 // ── Living Pet Heartbeat Mood Priority ───────────────────────────────────────
 
 export interface ChatPetMoodInput {
