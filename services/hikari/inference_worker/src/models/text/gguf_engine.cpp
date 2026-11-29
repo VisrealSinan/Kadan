@@ -714,6 +714,28 @@ std::vector<float> Engine::step_logits(unsigned token) {
     }
 }
 
+std::optional<serving::Token>
+Engine::step_sample(unsigned token, float temperature, std::uint64_t rng_seed) {
+    auto& m = *impl_;
+    need(m.active && !m.poisoned && m.tokens < m.p.context, "gguf_text_step_state");
+    try {
+        const std::array<unsigned, 1> row{token};
+        if (const auto chosen =
+                m.model->forward_sample(row, m.tokens, temperature, rng_seed, {})) {
+            m.weights->advance(1);
+            ++m.tokens;
+            m.prefix.commit(row);
+            return serving::Token{*chosen, m.model->eos(*chosen), m.tokens};
+        }
+        return std::nullopt;
+    } catch (...) {
+        m.poisoned = true;
+        m.prefix.clear();
+        m.live_images.clear();
+        throw;
+    }
+}
+
 bool Engine::eos(unsigned token) const {
     return impl_->model->eos(token);
 }

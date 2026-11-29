@@ -423,6 +423,19 @@ public:
     ) {
         return std::nullopt;
     }
+
+    // Optional GPU-side penalty-free softmax(logits / temperature) sampling
+    // inside the captured decode CUDA Graph (avoids 800 KB logits D2H + CPU
+    // scans/sort on default T>0 chat). Returns std::nullopt when unsupported.
+    virtual std::optional<unsigned> forward_sample(
+        std::span<const unsigned> /*tokens*/,
+        std::size_t /*position*/,
+        float /*temperature*/,
+        std::uint64_t /*rng_seed*/,
+        const Progress& /*progress*/
+    ) {
+        return std::nullopt;
+    }
 };
 
 // Exact metadata contract for inkling2_loop, shared by acquisition and loading.

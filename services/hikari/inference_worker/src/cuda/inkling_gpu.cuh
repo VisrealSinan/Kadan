@@ -53,8 +53,14 @@ static_assert(sizeof(Q8Block) == 36);
 
 struct StepParams {
     unsigned position;
-    unsigned pad[3];
+    unsigned
+        sample_mode;  // 0 = greedy argmax, 1 = Gumbel-Max softmax(logits * inv_temp)
+    float inv_temp;
+    unsigned pad;
+    std::uint64_t rng_seed;
 };
+
+static_assert(sizeof(StepParams) <= 64);
 
 struct ArgmaxResult {
     unsigned token;
@@ -657,6 +663,7 @@ __device__ inline void argmax_merge(
 __global__ void inkling_argmax_stage1_kernel(
     const float* __restrict__ logits,
     unsigned n,
+    const StepParams* __restrict__ sp,
     float* __restrict__ p_val,
     unsigned* __restrict__ p_idx,
     unsigned* __restrict__ p_bad
@@ -667,14 +674,37 @@ __global__ void inkling_argmax_stage1_kernel(
     float bv = -INFINITY;
     unsigned bi = 0xffffffffu;
     unsigned bad = 0u;
+    const unsigned sample_mode = sp ? sp->sample_mode : 0u;
+    const float inv_temp = sp ? sp->inv_temp : 1.0f;
+    const std::uint64_t rng_seed = sp ? sp->rng_seed : 0ULL;
     const unsigned stride = gridDim.x * blockDim.x;
     for (unsigned i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         const float v = logits[i];
         if (!isfinite(v)) {
             bad = 1u;
-        } else if (bi == 0xffffffffu || v > bv || (v == bv && i < bi)) {
-            bv = v;
-            bi = i;
+        } else {
+            float score = v;
+            if (sample_mode == 1u) {
+                std::uint64_t h = rng_seed ^ (std::uint64_t(i) * 0x9e3779b97f4a7c15ULL);
+                h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+                h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+                h ^= (h >> 31);
+                // 23-bit uniform strictly inside (0, 1) -> exact FP32 Gumbel noise.
+                const float u = fminf(
+                    fmaf(
+                        float((h >> 41) & 0x7fffffu),
+                        (1.0f / 8388608.0f),
+                        (0.5f / 8388608.0f)
+                    ),
+                    0.99999988f
+                );
+                const float g = -logf(-logf(u));
+                score = fmaf(v, inv_temp, g);
+            }
+            if (bi == 0xffffffffu || score > bv || (score == bv && i < bi)) {
+                bv = score;
+                bi = i;
+            }
         }
     }
 #pragma unroll
@@ -3206,7 +3236,8 @@ public:
         std::vector<float>& logits_out,
         const std::function<void(const char*, std::size_t)>& progress,
         const std::atomic_bool& cancel,
-        unsigned* argmax_out = nullptr
+        unsigned* argmax_out = nullptr,
+        const InklingGpuSampleParams* sample_params = nullptr
     ) override {
         require(!cancel.load(), "h3_cuda_cancelled");
         require(active_variant_id_ < 2u, "inkling_gpu_variant_corrupted");
@@ -3226,16 +3257,33 @@ public:
         else
             logits_out.clear();
 
+        StepParams hp{};
+        hp.position = unsigned(position);
+        if (sample_params && sample_params->stochastic) {
+            hp.sample_mode = 1u;
+            hp.inv_temp = sample_params->inv_temp;
+            hp.rng_seed = sample_params->rng_seed;
+        } else {
+            hp.sample_mode = 0u;
+            hp.inv_temp = 1.0f;
+            hp.rng_seed = 0ULL;
+        }
+
         bool completed = false;
         ArgmaxResult host_argmax{0u, 0u};
         run_on_state_(cancel, [&](DeviceWorkspace& ws, const std::atomic_bool& failed) {
             auto& arena = static_cast<CudaDeviceOperations&>(ws.operations());
-            if (!ensure_weights_and_params(ws, cancel, failed))
+            bool legacy_dirty = false;
+            if (!ensure_weights_and_params(ws, cancel, failed, &legacy_dirty))
                 return;
+            const bool had_conv = arena.recurrent.count(kInklingConvKey) != 0;
+            const bool had_step = arena.recurrent.count(kInklingStepKey) != 0;
             auto* conv_rec = ensure_conv_state(arena);
             auto* step_rec = ensure_step_params(arena);
             if (!conv_rec || !step_rec)
                 return;
+            if (!had_conv || !had_step)
+                legacy_dirty = true;
 
             // Ensure all 48 FP16 KV mirrors have capacity for position + rows.
             std::size_t full_cap = 0;
@@ -3257,8 +3305,10 @@ public:
                 );
                 if (!m)
                     return;
-                if (m->capacity != old_cap)
+                if (m->capacity != old_cap) {
                     arena.invalidate_inkling_graph();
+                    legacy_dirty = true;
+                }
                 if (!is_swa)
                     full_cap = std::max(full_cap, m->capacity);
             }
@@ -3270,8 +3320,10 @@ public:
             const auto sv = ScratchViews::plan(rows, arena, true, hybrid_mode_);
 
             cudaStream_t stream = arena.ensure_inkling_stream();
-            // Synchronize legacy stream once so any mirror/weight copy is visible.
-            checked(cuda_trace::synchronize(cudaStreamLegacy));
+            // Only synchronize legacy stream when weights/mirrors/state actually
+            // touched it; steady-state decode stays purely on `inkling_stream`.
+            if (legacy_dirty)
+                checked(cuda_trace::synchronize(cudaStreamLegacy));
 
             // Writing KV positions >= `position` invalidates any saved GPU boundary
             // whose full-attention KV suffix extends past `position`.
@@ -3325,30 +3377,46 @@ public:
                     }
                 }
                 stop(cancel, failed);
-                const StepParams hp{unsigned(position), {0, 0, 0}};
+                // Stage small decode H2D/D2H transfers through persistent pinned
+                // staging so CUDA never blocks on pageable host buffers.
+                auto pinned = ws.host_staging(gguf_projection_staging_bytes);
+                auto* pinned_emb = reinterpret_cast<float*>(pinned.data());
+                auto* pinned_sp = reinterpret_cast<StepParams*>(pinned.data() + 16384);
+                auto* pinned_arg =
+                    reinterpret_cast<ArgmaxResult*>(pinned.data() + 16640);
+                std::memcpy(
+                    pinned_emb, input_embeddings.data(), G::n_embd * sizeof(float)
+                );
+                *pinned_sp = hp;
                 checked(cudaMemcpyAsync(
                     sv.residual[0],
-                    input_embeddings.data(),
+                    pinned_emb,
                     G::n_embd * sizeof(float),
                     cudaMemcpyHostToDevice,
                     stream
                 ));
                 checked(cudaMemcpyAsync(
-                    step_rec->data, &hp, sizeof(hp), cudaMemcpyHostToDevice, stream
+                    step_rec->data,
+                    pinned_sp,
+                    sizeof(hp),
+                    cudaMemcpyHostToDevice,
+                    stream
                 ));
                 checked(cudaGraphLaunch(arena.inkling_graph, stream));
                 if (want_argmax) {
                     checked(cudaMemcpyAsync(
-                        &host_argmax,
+                        pinned_arg,
                         sv.argmax_out,
                         sizeof(host_argmax),
                         cudaMemcpyDeviceToHost,
                         stream
                     ));
                 }
+                float* pinned_logits = nullptr;
                 if (want_logits) {
+                    pinned_logits = reinterpret_cast<float*>(pinned.data() + 32768);
                     checked(cudaMemcpyAsync(
-                        logits_out.data(),
+                        pinned_logits,
                         sv.logits,
                         G::n_vocab_unpadded * sizeof(float),
                         cudaMemcpyDeviceToHost,
@@ -3356,6 +3424,15 @@ public:
                     ));
                 }
                 checked(cudaStreamSynchronize(stream));
+                if (want_argmax)
+                    host_argmax = *pinned_arg;
+                if (want_logits && pinned_logits) {
+                    std::memcpy(
+                        logits_out.data(),
+                        pinned_logits,
+                        G::n_vocab_unpadded * sizeof(float)
+                    );
+                }
                 for (std::size_t s = 0; s < G::n_slots; ++s)
                     arena.mirrors[s].valid = position + 1;
                 if (progress) {
@@ -3391,19 +3468,44 @@ public:
                 }
             } blas_scope(arena.blas, stream, sv.blas_ws, rows >= 16);
 
-            checked(cudaMemcpyAsync(
-                sv.residual[0],
-                input_embeddings.data(),
-                rows * G::n_embd * sizeof(float),
-                cudaMemcpyHostToDevice,
-                stream
-            ));
+            auto pinned = ws.host_staging(gguf_projection_staging_bytes);
+            if (want_argmax) {
+                auto* pinned_sp = reinterpret_cast<StepParams*>(pinned.data() + 16384);
+                *pinned_sp = hp;
+                checked(cudaMemcpyAsync(
+                    step_rec->data,
+                    pinned_sp,
+                    sizeof(hp),
+                    cudaMemcpyHostToDevice,
+                    stream
+                ));
+            }
+            const std::size_t emb_bytes = rows * G::n_embd * sizeof(float);
+            if (emb_bytes <= 16384) {
+                std::memcpy(pinned.data(), input_embeddings.data(), emb_bytes);
+                checked(cudaMemcpyAsync(
+                    sv.residual[0],
+                    pinned.data(),
+                    emb_bytes,
+                    cudaMemcpyHostToDevice,
+                    stream
+                ));
+            } else {
+                checked(cudaMemcpyAsync(
+                    sv.residual[0],
+                    input_embeddings.data(),
+                    emb_bytes,
+                    cudaMemcpyHostToDevice,
+                    stream
+                ));
+            }
 
             run_eager_forward(
                 ws,
                 arena,
                 sv,
                 conv_rec->data,
+                reinterpret_cast<const StepParams*>(step_rec->data),
                 rows,
                 position,
                 need_head,
@@ -3414,18 +3516,21 @@ public:
                 stream
             );
 
+            auto* pinned_arg = reinterpret_cast<ArgmaxResult*>(pinned.data() + 16640);
             if (want_argmax) {
                 checked(cudaMemcpyAsync(
-                    &host_argmax,
+                    pinned_arg,
                     sv.argmax_out,
                     sizeof(host_argmax),
                     cudaMemcpyDeviceToHost,
                     stream
                 ));
             }
+            float* pinned_logits = nullptr;
             if (want_logits) {
+                pinned_logits = reinterpret_cast<float*>(pinned.data() + 32768);
                 checked(cudaMemcpyAsync(
-                    logits_out.data(),
+                    pinned_logits,
                     sv.logits,
                     G::n_vocab_unpadded * sizeof(float),
                     cudaMemcpyDeviceToHost,
@@ -3433,6 +3538,15 @@ public:
                 ));
             }
             checked(cudaStreamSynchronize(stream));
+            if (want_argmax)
+                host_argmax = *pinned_arg;
+            if (want_logits && pinned_logits) {
+                std::memcpy(
+                    logits_out.data(),
+                    pinned_logits,
+                    G::n_vocab_unpadded * sizeof(float)
+                );
+            }
             for (std::size_t s = 0; s < G::n_slots; ++s)
                 arena.mirrors[s].valid = position + rows;
             completed = true;
@@ -3627,7 +3741,8 @@ private:
     bool ensure_weights_and_params(
         DeviceWorkspace& ws,
         const std::atomic_bool& cancel,
-        const std::atomic_bool& failed
+        const std::atomic_bool& failed,
+        bool* did_admit = nullptr
     ) {
         auto& arena = static_cast<CudaDeviceOperations&>(ws.operations());
         // Fast path: if immutable params AND first weight are still resident, pointers
@@ -3639,6 +3754,8 @@ private:
             if (arena.weights.find(first_key, true) == gpu_layers_[0].wq.qs)
                 return true;
         }
+        if (did_admit)
+            *did_admit = true;
 
         // Plan full-resident vs hybrid VRAM expert placement from bank capacity.
         ws.ensure(256);
@@ -5393,6 +5510,7 @@ private:
         const float* cur,
         unsigned rows,
         bool run_argmax,
+        const StepParams* d_step_params,
         cudaStream_t stream
     ) const {
         // Last row only: mix(blocks, cur, out_res_query) + fused rms_norm(out_norm)
@@ -5449,6 +5567,7 @@ private:
             inkling_argmax_stage1_kernel<<<256, 256, 0, stream>>>(
                 sv.logits,
                 unsigned(G::n_vocab_unpadded),
+                d_step_params,
                 sv.argmax_p_val,
                 sv.argmax_p_idx,
                 sv.argmax_p_bad
@@ -5596,7 +5715,9 @@ private:
             );
         }
 
-        run_output_head_gpu(sv, blocks, n_blocks, cur, 1u, run_argmax, stream);
+        run_output_head_gpu(
+            sv, blocks, n_blocks, cur, 1u, run_argmax, d_step_params, stream
+        );
     }
 
     // Complete 48-slot eager prefill, hybrid decode, or 1-row without logits.
@@ -5605,6 +5726,7 @@ private:
         CudaDeviceOperations& arena,
         const ScratchViews& sv,
         float* conv_base,
+        const StepParams* d_step_params,
         std::size_t rows,
         std::size_t position,
         bool need_head,
@@ -5750,7 +5872,14 @@ private:
 
         if (need_head)
             run_output_head_gpu(
-                sv, blocks, n_blocks, cur, unsigned(rows), run_argmax, stream
+                sv,
+                blocks,
+                n_blocks,
+                cur,
+                unsigned(rows),
+                run_argmax,
+                d_step_params,
+                stream
             );
     }
 };

@@ -359,6 +359,12 @@ inline std::size_t inkling_gpu_boundary_bytes(std::size_t context) {
     return swa_bytes + conv_bytes;
 }
 
+struct InklingGpuSampleParams {
+    float inv_temp = 1.0f;
+    std::uint64_t rng_seed = 0;
+    bool stochastic = false;
+};
+
 // GPU-resident Inkling 2 Mini forward executor owned by a single-GPU
 // DenseCompute when the model's packed weights + FP16 KV state fit in VRAM.
 class InklingGpuExecutor {
@@ -433,7 +439,8 @@ public:
         std::vector<float>& logits_out,
         const std::function<void(const char*, std::size_t)>& progress,
         const std::atomic_bool& cancel,
-        unsigned* argmax_out = nullptr
+        unsigned* argmax_out = nullptr,
+        const InklingGpuSampleParams* sample_params = nullptr
     ) = 0;
 };
 }  // namespace kadan

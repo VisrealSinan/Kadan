@@ -543,6 +543,19 @@ public:
                     if (sampling_.is_greedy()
                         || (parser.in_tool_json() && sampling_.has_penalties()))
                         return model_->step(input_token, true);
+                    // Penalty-free full-softmax temperature sampling (the Kadan agent
+                    // default: T=1.0, top_p=1.0, top_k=0, min_p=0.0) runs directly on
+                    // GPU inside the captured CUDA Graph (8-byte D2H result, no 800 KB
+                    // logits transfer or 200K CPU sort).
+                    if (sampling_.temperature > 0.0f && sampling_.top_p >= 1.0f
+                        && sampling_.top_k == 0 && sampling_.min_p <= 0.0f
+                        && (!sampling_.has_penalties() || parser.in_tool_json())) {
+                        rng_state = text::splitmix64(rng_state);
+                        if (const auto sampled = model_->step_sample(
+                                input_token, sampling_.temperature, rng_state
+                            ))
+                            return *sampled;
+                    }
                     auto logits = model_->step_logits(input_token);
                     if (parser.in_tool_json()) {
                         const unsigned chosen =

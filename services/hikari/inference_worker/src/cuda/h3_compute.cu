@@ -2122,7 +2122,9 @@ class Compute final : public DenseCompute {
     // Runs single-device stateful work (KV mirrors, recurrent state) on the
     // selected state device, keeping each layer's state pinned to that device.
     template <class F>
-    void run_on_state_device(const std::atomic_bool& cancel, F function) {
+    void run_on_state_device(
+        const std::atomic_bool& cancel, F function, bool sync_legacy = true
+    ) {
         std::lock_guard lock(operation_mutex_);
         require(!quarantined_.load(), "h3_cuda_cleanup_unconfirmed");
         if (cancel.load())
@@ -2153,7 +2155,8 @@ class Compute final : public DenseCompute {
                         ops.failed = &failed;
                         function(workspace, failed);
                     },
-                    &failed
+                    &failed,
+                    sync_legacy
                 )
             );
         } catch (...) {
@@ -4467,7 +4470,7 @@ public:
                 const std::atomic_bool& c,
                 std::function<void(DeviceWorkspace&, const std::atomic_bool&)> fn
             ) {
-                run_on_state_device(c, std::move(fn));
+                run_on_state_device(c, std::move(fn), false);
             };
         auto exec = std::make_unique<inkling_gpu_detail::InklingGpuRunner>(
             std::move(runner_cb), std::move(desc)

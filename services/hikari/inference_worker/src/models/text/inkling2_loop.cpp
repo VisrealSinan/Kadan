@@ -880,6 +880,29 @@ public:
         const Progress& progress,
         std::span<const ImageSpan> images
     ) override {
+        return forward_select_gpu(tokens, position, progress, images, nullptr);
+    }
+
+    std::optional<unsigned> forward_sample(
+        std::span<const unsigned> tokens,
+        std::size_t position,
+        float temperature,
+        std::uint64_t rng_seed,
+        const Progress& progress
+    ) override {
+        if (!(temperature > 0.0f) || !std::isfinite(temperature))
+            return std::nullopt;
+        InklingGpuSampleParams sp{1.0f / temperature, rng_seed, true};
+        return forward_select_gpu(tokens, position, progress, {}, &sp);
+    }
+
+    std::optional<unsigned> forward_select_gpu(
+        std::span<const unsigned> tokens,
+        std::size_t position,
+        const Progress& progress,
+        std::span<const ImageSpan> images,
+        const InklingGpuSampleParams* sample_params
+    ) {
         const std::size_t rows = tokens.size();
         need(rows > 0 && position + rows <= context_, "gguf_text_forward_range");
         if (!gpu_tried_) {
@@ -889,7 +912,8 @@ public:
         if (!gpu_)
             return std::nullopt;
         Vec cur = embed_rows(tokens, position, images);
-        weights_.check_unchanged();
+        if (rows > 1)
+            weights_.check_unchanged();
         if (position == 0) {
             gpu_->reset();
             gpu_valid_tokens_ = 0;
@@ -906,13 +930,15 @@ public:
                 cur,
                 rows,
                 position,
-                true,
+                false,
                 unused_logits,
                 progress,
                 weights_.cancel(),
-                &chosen
+                &chosen,
+                sample_params
             )) {
-            weights_.check_unchanged();
+            if (rows > 1)
+                weights_.check_unchanged();
             gpu_valid_tokens_ = position + rows;
             host_state_stale_ = true;
             return chosen;
@@ -948,7 +974,8 @@ public:
             gpu_ = try_create_gpu_executor();
         }
         if (gpu_) {
-            weights_.check_unchanged();
+            if (rows > 1)
+                weights_.check_unchanged();
             if (position == 0) {
                 gpu_->reset();
                 gpu_valid_tokens_ = 0;
@@ -963,7 +990,8 @@ public:
             if (gpu_->forward(
                     cur, rows, position, logits, gpu_logits, progress, weights_.cancel()
                 )) {
-                weights_.check_unchanged();
+                if (rows > 1)
+                    weights_.check_unchanged();
                 gpu_valid_tokens_ = position + rows;
                 host_state_stale_ = true;
                 return gpu_logits;
@@ -1110,37 +1138,50 @@ private:
         std::span<const unsigned> tokens,
         std::size_t position,
         std::span<const ImageSpan> images
-    ) const {
+    ) {
         const std::size_t rows = tokens.size();
         Vec cur(rows * n_embd);
-        std::vector<bool> is_image_row(rows, false);
-        for (const auto& img : images) {
-            need(
-                img.embeddings.size() == img.tokens * n_embd,
-                "gguf_text_image_span_shape"
-            );
-            const std::size_t img_begin = img.offset;
-            const std::size_t img_end = img.offset + img.tokens;
-            const std::size_t ov_begin = std::max(position, img_begin);
-            const std::size_t ov_end = std::min(position + rows, img_end);
-            for (std::size_t p = ov_begin; p < ov_end; ++p) {
-                const std::size_t r = p - position;
-                const std::size_t src_row = p - img_begin;
-                std::memcpy(
-                    cur.data() + r * n_embd,
-                    img.embeddings.data() + src_row * n_embd,
-                    n_embd * sizeof(float)
+        if (embed_cache_.empty())
+            embed_cache_.resize(kEmbedCacheSlots);
+        std::vector<bool> is_image_row;
+        if (!images.empty()) {
+            is_image_row.assign(rows, false);
+            for (const auto& img : images) {
+                need(
+                    img.embeddings.size() == img.tokens * n_embd,
+                    "gguf_text_image_span_shape"
                 );
-                is_image_row[r] = true;
+                const std::size_t img_begin = img.offset;
+                const std::size_t img_end = img.offset + img.tokens;
+                const std::size_t ov_begin = std::max(position, img_begin);
+                const std::size_t ov_end = std::min(position + rows, img_end);
+                for (std::size_t p = ov_begin; p < ov_end; ++p) {
+                    const std::size_t r = p - position;
+                    const std::size_t src_row = p - img_begin;
+                    std::memcpy(
+                        cur.data() + r * n_embd,
+                        img.embeddings.data() + src_row * n_embd,
+                        n_embd * sizeof(float)
+                    );
+                    is_image_row[r] = true;
+                }
             }
         }
         for (std::size_t r = 0; r < rows; ++r) {
-            if (is_image_row[r])
+            if (!is_image_row.empty() && is_image_row[r])
                 continue;
-            need(tokens[r] < n_vocab_unpadded, "gguf_text_token_range");
+            const unsigned tok = tokens[r];
+            need(tok < n_vocab_unpadded, "gguf_text_token_range");
             auto row_span = std::span(cur).subspan(r * n_embd, n_embd);
-            weights_.rows("token_embd.weight", tokens[r], row_span);
-            rms_norm(row_span, tok_norm_, rms_eps);
+            auto& entry = embed_cache_[tok & (kEmbedCacheSlots - 1u)];
+            if (entry.token == tok) {
+                std::memcpy(row_span.data(), entry.vec.data(), n_embd * sizeof(float));
+            } else {
+                weights_.rows("token_embd.weight", tok, row_span);
+                rms_norm(row_span, tok_norm_, rms_eps);
+                entry.token = tok;
+                std::memcpy(entry.vec.data(), row_span.data(), n_embd * sizeof(float));
+            }
         }
         return cur;
     }
@@ -2121,6 +2162,15 @@ private:
     std::vector<PhysLayer> layers_;
     std::vector<LoopLayer> loop_layers_;
     std::vector<InklingLayerState> slots_;
+
+    static constexpr std::size_t kEmbedCacheSlots = 4096;
+
+    struct EmbedCacheEntry {
+        unsigned token = ~0u;
+        std::array<float, n_embd> vec{};
+    };
+
+    std::vector<EmbedCacheEntry> embed_cache_;
 
     bool gpu_tried_ = false;
     bool host_state_stale_ = false;

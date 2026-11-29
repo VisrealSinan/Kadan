@@ -124,6 +124,10 @@ public:
     // Commits a single token and returns the full vocabulary logits for custom
     // sampling.
     std::vector<float> step_logits(unsigned token);
+    // Optional GPU-side penalty-free softmax(logits / temperature) sampling
+    // inside the captured decode CUDA Graph; returns nullopt if unsupported.
+    std::optional<serving::Token>
+    step_sample(unsigned token, float temperature, std::uint64_t rng_seed);
     bool eos(unsigned token) const;
     std::size_t committed_tokens() const;
     // Layer-major bounded prefill. Progress token counts commit only after all

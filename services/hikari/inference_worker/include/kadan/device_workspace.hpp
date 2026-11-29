@@ -347,13 +347,16 @@ public:
 
     std::future<void> submit_work(
         std::function<void(DeviceWorkspace&)> function,
-        std::atomic_bool* failed = nullptr
+        std::atomic_bool* failed = nullptr,
+        bool sync_after = true
     ) {
         return submit([function = std::move(function),
-                       failed](DeviceWorkspace& workspace) {
+                       failed,
+                       sync_after](DeviceWorkspace& workspace) {
             try {
                 function(workspace);
-                workspace.synchronize();
+                if (sync_after)
+                    workspace.synchronize();
             } catch (...) {
                 if (failed)
                     *failed = true;
