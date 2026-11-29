@@ -10,6 +10,7 @@ from ..api.config import ServiceError
 from ..api.pydantic_models.agent_runs import AgentRun
 from ..api.pydantic_models.runners import Runner
 from ..api.services import LocalServices
+from ..work.runner import WorkRunner
 from .agent_runs import AgentRuns
 from .compaction import IdleCompactor
 from .config import RunnerSettings
@@ -17,17 +18,25 @@ from .group_chat_events import GroupChatWebhookEvents
 from .image_jobs import ImageJobs
 from .memory_queue import MemoryQueue
 from .pet_jobs import PetJobs
+from .routine_runs import RoutineRuns
+from .routine_scheduler import RoutineScheduler
 from .t3_events import T3ThreadEvents
-from ..work.runner import WorkRunner
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 0.5
 
 
 class RunnerServices(LocalServices):
-    def __init__(self, client, settings, owner):
+    def __init__(self, client, settings, owner, *, runner_id: str = "runner-1"):
         super().__init__(client, settings)
         self.runs = AgentRuns(self, owner)
+        self.routine_runs = RoutineRuns(self, owner, runner_id=runner_id)
+        self.routine_scheduler = RoutineScheduler(
+            self,
+            runner_id=runner_id,
+            worker_id=owner,
+            on_triggered=self.routine_runs.wakeup.set,
+        )
         self.images = ImageJobs(self)
         self.pets = PetJobs(self)
         self.t3 = T3ThreadEvents(self)
@@ -135,7 +144,7 @@ class AgentRunner:
 
 
 async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio.Event):
-    services = RunnerServices(client, settings, uuid4())
+    services = RunnerServices(client, settings, uuid4(), runner_id=runner_settings.id)
     runner = AgentRunner(services, runner_settings)
     services.compactor.set_agent_keys_provider(lambda: runner.assigned_keys)
     services.memory_queue.set_agent_keys_provider(lambda: runner.assigned_keys)
@@ -143,6 +152,8 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
     services.pets.start()
     services.t3.start()
     services.group_chat_events.start()
+    services.routine_scheduler.start()
+    services.routine_runs.start()
     run_server_work_runner = os.environ.get(
         "KADAN_SERVER_WORK_RUNNER", ""
     ).strip().lower() in {"1", "true", "yes"}
@@ -157,6 +168,8 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
         await services.compactor.close()
         if run_server_work_runner:
             await services.work_runner.close()
+        await services.routine_scheduler.close()
+        await services.routine_runs.close()
         await services.images.close()
         await services.pets.close()
         await services.group_chat_events.close()

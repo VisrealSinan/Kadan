@@ -263,6 +263,14 @@ async def work_thread_launch(args: WorkThreadLaunchArguments, conversation) -> d
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
+    is_routine = bool(getattr(conversation, "is_routine_run", False))
+    origin_conversation_id = getattr(
+        conversation,
+        "origin_conversation_id",
+        getattr(conversation.run, "conversation_id", None),
+    )
+    origin_run_id = getattr(conversation, "origin_run_id", conversation.run.id)
+    model_options = {"permission_mode": "full_auto"} if is_routine else {}
     try:
         thread, run = await work.create_thread(
             WorkThreadCreate(
@@ -270,15 +278,27 @@ async def work_thread_launch(args: WorkThreadLaunchArguments, conversation) -> d
                 title=args.title,
                 harness=args.harness,
                 model=args.model,
+                model_options=model_options,
                 prompt=args.prompt,
                 client_request_id=f"work-launch:{conversation.action_id}",
             ),
             origin_agent_key=conversation.run.agent_key,
-            origin_conversation_id=conversation.run.conversation_id,
-            origin_run_id=conversation.run.id,
+            origin_conversation_id=origin_conversation_id,
+            origin_run_id=origin_run_id,
         )
     except ServiceError as exc:
         return {"error": str(exc)}
+    note = (
+        "Launched with autonomous full-access permissions. Kadan will wake this "
+        "routine run automatically when this Work thread finishes or asks a "
+        "clarifying question. End this turn quietly with finish without polling."
+        if is_routine
+        else (
+            "Kadan will wake you automatically in this chat when this Work thread "
+            "finishes or pauses for a question or approval. Share the link with the user "
+            "and end this turn without polling."
+        )
+    )
     return {
         "thread_id": str(thread.id),
         "run_id": str(run.id) if run is not None else None,
@@ -287,11 +307,7 @@ async def work_thread_launch(args: WorkThreadLaunchArguments, conversation) -> d
         "model": thread.model,
         "url": work_thread_url(thread.id),
         "link": work_thread_markdown_link(thread.id, thread.title),
-        "note": (
-            "Kadan will wake you automatically in this chat when this Work thread "
-            "finishes or pauses for a question or approval. Share the link with the user "
-            "and end this turn without polling."
-        ),
+        "note": note,
     }
 
 

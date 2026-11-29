@@ -396,8 +396,8 @@ class AgentInference:
         self.client = client
         self.hikari_url = hikari_url
 
-    @traced("kadan.agent_inference.call")
-    async def call(
+    @traced("kadan.agent_inference.call_step")
+    async def call_step(
         self,
         messages: list[BaseMessage],
         model_id: str | None,
@@ -417,7 +417,7 @@ class AgentInference:
         task_class: TaskClass | None = None,
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
         on_stream_open: Callable[[], Awaitable[None]] | None = None,
-    ) -> RunCall:
+    ) -> tuple[RunCall | None, str]:
         resolved_variant = resolve_task_weight_variant(
             task_class=task_class, weight_variant=weight_variant
         )
@@ -440,19 +440,9 @@ class AgentInference:
             on_stream_open=on_stream_open,
         ).bind_tools(tools)
         response = await model.ainvoke(messages)
+        plain_text = response.content if isinstance(response.content, str) else ""
         if not response.tool_calls:
-            if response.content.strip() and any(
-                tool.name == "send_message" for tool in tools
-            ):
-                return RunCall(
-                    command=ToolCommand(
-                        tool="send_message",
-                        arguments={"content": response.content, "end_run": True},
-                    )
-                )
-            # Not responding is allowed: an empty reply or unbound plain reply ends the run.
-            logger.info("Agent reply had no tool call: %r", response.content[:2000])
-            return RunCall(command=ToolCommand(tool="finish"))
+            return None, plain_text
         if len(response.tool_calls) != 1:
             raise ServiceError(
                 "The agent requested multiple actions in a single step.",
@@ -461,14 +451,71 @@ class AgentInference:
             )
         call = response.tool_calls[0]
         try:
-            return RunCall(
-                call_id=call["id"],
-                command=ToolCommand(tool=call["name"], arguments=call["args"]),
+            return (
+                RunCall(
+                    call_id=call["id"],
+                    command=ToolCommand(tool=call["name"], arguments=call["args"]),
+                ),
+                plain_text,
             )
         except ValidationError as error:
             raise ServiceError(
                 "The agent returned an invalid tool command.", 502, "invalid_command"
             ) from error
+
+    @traced("kadan.agent_inference.call")
+    async def call(
+        self,
+        messages: list[BaseMessage],
+        model_id: str | None,
+        conversation_key: str,
+        tools: Sequence[BaseTool],
+        *,
+        priority: Literal["interactive", "background"] = "interactive",
+        reasoning_effort: Literal["low", "medium", "high"] | None = None,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        top_k: int | None = None,
+        min_p: float | None = None,
+        repetition_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        seed: int | None = None,
+        weight_variant: WeightVariant | None = None,
+        task_class: TaskClass | None = None,
+        on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+        on_stream_open: Callable[[], Awaitable[None]] | None = None,
+    ) -> RunCall:
+        call, plain_text = await self.call_step(
+            messages,
+            model_id,
+            conversation_key,
+            tools,
+            priority=priority,
+            reasoning_effort=reasoning_effort,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            min_p=min_p,
+            repetition_penalty=repetition_penalty,
+            presence_penalty=presence_penalty,
+            seed=seed,
+            weight_variant=weight_variant,
+            task_class=task_class,
+            on_text_delta=on_text_delta,
+            on_stream_open=on_stream_open,
+        )
+        if call is not None:
+            return call
+        if plain_text.strip() and any(tool.name == "send_message" for tool in tools):
+            return RunCall(
+                command=ToolCommand(
+                    tool="send_message",
+                    arguments={"content": plain_text, "end_run": True},
+                )
+            )
+        # Not responding is allowed: an empty reply or unbound plain reply ends the run.
+        logger.info("Agent reply had no tool call: %r", plain_text[:2000])
+        return RunCall(command=ToolCommand(tool="finish"))
 
     @traced("kadan.agent_inference.complete_text")
     async def complete_text(

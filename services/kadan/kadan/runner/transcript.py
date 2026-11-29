@@ -20,10 +20,17 @@ from ..api.pydantic_models.agent_runs import (
     TranscriptEntry,
     UnrecoveredRecord,
 )
+from ..api.pydantic_models.routines import (
+    RoutineCallEntry,
+    RoutineMessageEntry,
+    RoutineObservationEntry,
+    RoutineResultEntry,
+    RoutineTranscriptEntry,
+)
 
 
-def entry_characters(item: TranscriptEntry) -> int:
-    if isinstance(item, RunMessage) and not item.attachment_ids:
+def entry_characters(item: TranscriptEntry | RoutineTranscriptEntry) -> int:
+    if isinstance(item, (RunMessage, RoutineMessageEntry)) and not item.attachment_ids:
         return len(item.content)
     if isinstance(item, (MigratedMarker, UnrecoveredRecord)):
         return 0
@@ -31,13 +38,32 @@ def entry_characters(item: TranscriptEntry) -> int:
     return len(item.model_dump_json()) + 96
 
 
-def transcript_messages(transcript: list[TranscriptEntry]) -> list[BaseMessage]:
+def transcript_messages(
+    transcript: list[TranscriptEntry] | list[RoutineTranscriptEntry],
+) -> list[BaseMessage]:
     messages: list[BaseMessage] = []
-    pending: RunCall | None = None
+    pending: RunCall | RoutineCallEntry | None = None
+    deferred_events: list[tuple[int, RoutineObservationEntry]] = []
+
+    def _emit_observation(idx: int, name: str, data: object) -> None:
+        call_id = f"observation_{idx}"
+        messages.extend(
+            (
+                AIMessage(
+                    content="", tool_calls=[{"name": name, "args": {}, "id": call_id}]
+                ),
+                ToolMessage(
+                    content=json.dumps(data, ensure_ascii=False),
+                    name=name,
+                    tool_call_id=call_id,
+                ),
+            )
+        )
+
     for index, item in enumerate(transcript):
         if isinstance(item, (MigratedMarker, UnrecoveredRecord)):
             continue
-        if isinstance(item, RunResult):
+        if isinstance(item, (RunResult, RoutineResultEntry)):
             if pending is None or pending.call_id != item.call_id:
                 raise ServiceError("The saved tool result has no matching action.", 422)
             messages.append(
@@ -48,10 +74,16 @@ def transcript_messages(transcript: list[TranscriptEntry]) -> list[BaseMessage]:
                 )
             )
             pending = None
+            for ev_index, ev_item in deferred_events:
+                _emit_observation(ev_index, ev_item.name, ev_item.data)
+            deferred_events.clear()
             continue
         if pending is not None:
+            if isinstance(item, RoutineObservationEntry) and item.role == "event":
+                deferred_events.append((index, item))
+                continue
             raise ServiceError("A saved action is missing its result.", 422)
-        if isinstance(item, RunMessage):
+        if isinstance(item, (RunMessage, RoutineMessageEntry)):
             author = {
                 "user": HumanMessage,
                 "assistant": AIMessage,
@@ -62,7 +94,7 @@ def transcript_messages(transcript: list[TranscriptEntry]) -> list[BaseMessage]:
                 continue
             name = "message_attachments"
             data = {"attachment_ids": [str(asset) for asset in item.attachment_ids]}
-        elif isinstance(item, RunCall):
+        elif isinstance(item, (RunCall, RoutineCallEntry)):
             pending = item
             messages.append(
                 AIMessage(
@@ -78,22 +110,10 @@ def transcript_messages(transcript: list[TranscriptEntry]) -> list[BaseMessage]:
             )
             continue
         else:
-            assert isinstance(item, RunObservation)
+            assert isinstance(item, (RunObservation, RoutineObservationEntry))
             name, data = item.name, item.data
         # The runner obtained this information on the agent's behalf. An atomic
         # call/result pair also represents a failed validation without retaining
         # the rejected arguments.
-        call_id = f"observation_{index}"
-        messages.extend(
-            (
-                AIMessage(
-                    content="", tool_calls=[{"name": name, "args": {}, "id": call_id}]
-                ),
-                ToolMessage(
-                    content=json.dumps(data, ensure_ascii=False),
-                    name=name,
-                    tool_call_id=call_id,
-                ),
-            )
-        )
+        _emit_observation(index, name, data)
     return messages
