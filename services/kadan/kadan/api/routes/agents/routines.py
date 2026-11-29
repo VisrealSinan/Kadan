@@ -483,7 +483,11 @@ def _translate_error(
     message = str(error)
     lowered = message.casefold()
     if error.status == 404:
-        if "agent" in lowered or resource in {"agent", "heartbeat"}:
+        if (
+            "agent namespace" in lowered
+            or ("agent" in lowered and "routine" not in lowered)
+            or resource in {"agent", "heartbeat"}
+        ):
             return ServiceError(
                 "That agent could not be found.", 404, "agent_not_found"
             )

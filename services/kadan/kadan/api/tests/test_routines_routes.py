@@ -19,6 +19,7 @@ from kadan.api.pydantic_models.routines import (
     AgentRoutineUpdate,
     OnceTimerSchedule,
 )
+from kadan.api.routes.agents.routines import _routine_bucket
 from kadan.api.routine_schedules import compute_next_run_at
 from kadan.api.server import create_app
 from kadan.api.services import LocalServices
@@ -215,7 +216,7 @@ class _FakeRoutinesTsuchi:
             parts = path.removeprefix("/api/agents/").split("/")
             agent_key = parts[0]
             if agent_key not in self.agents:
-                return httpx.Response(404, json={"detail": "Agent not found"})
+                return httpx.Response(404, json={"detail": "Agent namespace not found"})
 
             if len(parts) == 1 and method == "GET":
                 return httpx.Response(200, json=self.agents[agent_key])
@@ -296,7 +297,9 @@ class _FakeRoutinesTsuchi:
                 rid = parts[2]
                 current = self.routines.get(rid)
                 if current is None or current["agent_key"] != agent_key:
-                    return httpx.Response(404, json={"detail": "Routine not found"})
+                    return httpx.Response(
+                        404, json={"detail": "Agent routine not found"}
+                    )
 
                 if method == "GET":
                     return httpx.Response(200, json=current)
@@ -753,9 +756,28 @@ def test_update_routine_validation_and_not_found_errors():
     client = _make_client(tsuchi)
     try:
         missing_id = uuid4()
-        missing = client.get(f"/api/agents/kadan/routines/{missing_id}")
-        assert missing.status_code == 404
-        assert missing.json()["code"] == "routine_not_found"
+        # Missing routine under a valid agent -> 404 routine_not_found (even when Tsuchi says "Agent routine not found")
+        for method, body in (
+            ("GET", None),
+            ("PUT", {"title": "Updated"}),
+            ("DELETE", None),
+        ):
+            missing = client.request(
+                method, f"/api/agents/kadan/routines/{missing_id}", json=body
+            )
+            assert missing.status_code == 404
+            assert missing.json()["code"] == "routine_not_found"
+
+        # Missing routine run under a valid agent -> 404 routine_run_not_found
+        missing_run_id = uuid4()
+        for method, path in (
+            ("GET", f"/api/agents/kadan/routine-runs/{missing_run_id}"),
+            ("POST", f"/api/agents/kadan/routine-runs/{missing_run_id}/stop"),
+            ("POST", f"/api/agents/kadan/routine-runs/{missing_run_id}/acknowledge"),
+        ):
+            missing_run = client.request(method, path)
+            assert missing_run.status_code == 404
+            assert missing_run.json()["code"] == "routine_run_not_found"
 
         # Empty update payload -> 422
         empty_put = client.put(f"/api/agents/kadan/routines/{missing_id}", json={})
@@ -768,12 +790,73 @@ def test_update_routine_validation_and_not_found_errors():
         )
         assert extra_put.status_code == 422
 
-        # Unknown agent -> 404
-        unknown_agent = client.get("/api/agents/ghost/routines")
-        assert unknown_agent.status_code == 404
-        assert unknown_agent.json()["code"] == "agent_not_found"
+        # Unknown agent -> 404 agent_not_found across routine, run, and heartbeat routes
+        for method, path, body in (
+            ("GET", "/api/agents/ghost/routines", None),
+            ("GET", f"/api/agents/ghost/routines/{missing_id}", None),
+            ("PUT", f"/api/agents/ghost/routines/{missing_id}", {"title": "Edited"}),
+            ("DELETE", f"/api/agents/ghost/routines/{missing_id}", None),
+            ("GET", "/api/agents/ghost/routine-runs", None),
+            ("GET", f"/api/agents/ghost/routine-runs/{missing_run_id}", None),
+            ("GET", "/api/agents/ghost/heartbeat", None),
+        ):
+            unknown_agent = client.request(method, path, json=body)
+            assert unknown_agent.status_code == 404
+            assert unknown_agent.json()["code"] == "agent_not_found"
     finally:
         client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("tz_name", "offset_hours"),
+    [
+        ("America/New_York", -5),
+        ("-05:00", -5),
+        ("Asia/Tokyo", 9),
+        ("+09:00", 9),
+    ],
+)
+def test_routine_bucket_host_local_midnight_and_timezone_boundaries(
+    tz_name: str, offset_hours: int
+):
+    # Pick a UTC instant where host-local date differs from UTC date for one sign or the other:
+    # Local 2026-11-29 12:00:00 in the target zone.
+    offset = timedelta(hours=offset_hours)
+    now_utc = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC) - offset
+
+    # Tomorrow 23:59:59 in host local time -> still "upcoming"
+    tomorrow_last_second_utc = datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC) - offset
+    assert (
+        _routine_bucket(tomorrow_last_second_utc, now=now_utc, host_tz_name=tz_name)
+        == "upcoming"
+    )
+
+    # Day+2 00:00:00 in host local time -> crosses midnight into "later"
+    day_plus_two_midnight_utc = datetime(2026, 12, 1, 0, 0, 0, tzinfo=UTC) - offset
+    assert (
+        _routine_bucket(day_plus_two_midnight_utc, now=now_utc, host_tz_name=tz_name)
+        == "later"
+    )
+
+    # Late evening local time (23:30) where UTC is already the next day (negative offset)
+    # or early morning local time (00:30) where UTC is still the previous day (positive offset).
+    edge_now_utc = (
+        datetime(2026, 11, 29, 23, 30, 0, tzinfo=UTC) - offset
+        if offset_hours < 0
+        else datetime(2026, 11, 29, 0, 30, 0, tzinfo=UTC) - offset
+    )
+    assert (
+        _routine_bucket(
+            tomorrow_last_second_utc, now=edge_now_utc, host_tz_name=tz_name
+        )
+        == "upcoming"
+    )
+    assert (
+        _routine_bucket(
+            day_plus_two_midnight_utc, now=edge_now_utc, host_tz_name=tz_name
+        )
+        == "later"
+    )
 
 
 def test_routine_runs_list_pagination_sanitization_detail_stop_and_acknowledge():
