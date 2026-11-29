@@ -13,7 +13,6 @@ from api.routes.v1 import (
     models,
     requests,
     settings,
-    subscriptions,
     workers,
 )
 from api.routes.v1.audio import speech, transcriptions
@@ -22,8 +21,6 @@ from api.routes.v1.images import edits
 from api.routes.v1.images import generations as image_generations
 from api.routes.v1.images import requests as image_requests
 from api.services.inference import inference
-from api.services.subscription_images import image_subscriptions
-from api.services.subscription_login import logins
 from api.services.telemetry import TelemetryMiddleware
 
 
@@ -34,8 +31,6 @@ async def lifespan(app: FastAPI):
     async with AsyncExitStack() as cleanup:
         cleanup.push_async_callback(shutdown, configure("hikari-api"))
         cleanup.push_async_callback(inference.close)
-        cleanup.push_async_callback(logins.close)
-        cleanup.push_async_callback(image_subscriptions.close)
         await inference.start()
         yield
 
@@ -72,7 +67,6 @@ for router in (
     metrics.router,
     requests.router,
     settings.router,
-    subscriptions.router,
     models.router,
     model_lifecycle.router,
     workers.router,

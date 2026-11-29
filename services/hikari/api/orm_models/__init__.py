@@ -10,7 +10,6 @@ from api.orm_models.decisions import (
 from api.orm_models.media import GeneratedSpeech, ImageSet
 from api.orm_models.requests import RequestRecord
 from api.orm_models.settings import ModelSetting
-from api.orm_models.subscriptions import CapabilityProvider, Subscription
 
 __all__ = [
     "Base",
@@ -18,12 +17,10 @@ __all__ = [
     "ChoiceOption",
     "ChoiceQuestion",
     "DecisionAnswer",
-    "NoulQuestion",
-    "ScoreQuestion",
     "GeneratedSpeech",
     "ImageSet",
-    "RequestRecord",
     "ModelSetting",
-    "CapabilityProvider",
-    "Subscription",
+    "NoulQuestion",
+    "RequestRecord",
+    "ScoreQuestion",
 ]
