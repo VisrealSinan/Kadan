@@ -7,13 +7,12 @@ import re
 import secrets
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING, Protocol
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 if TYPE_CHECKING:
     from .models import RoutineSchedule
 
 _FIXED_OFFSET_RE = re.compile(r"^([+-])(\d{2}):(\d{2})$")
-_IANA_TZ_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+$")
 _TIME_OF_DAY_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _LOCAL_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?$")
 
@@ -49,13 +48,7 @@ def validate_timezone(value: str | None) -> str | None:
         ZoneInfo(stripped)
         return stripped
     except ZoneInfoNotFoundError:
-        if available_timezones():
-            raise ValueError(f"Unknown timezone: {stripped}") from None
-        # Windows hosts without the optional tzdata package still accept valid
-        # IANA area/location identifiers while rejecting arbitrary strings.
-        if not _IANA_TZ_RE.match(stripped):
-            raise ValueError(f"Unknown timezone: {stripped}") from None
-        return stripped
+        raise ValueError(f"Unknown timezone: {stripped}") from None
 
 
 def resolve_timezone(value: str | None) -> tzinfo:
@@ -72,7 +65,7 @@ def resolve_timezone(value: str | None) -> tzinfo:
     try:
         return ZoneInfo(value)
     except ZoneInfoNotFoundError:
-        return UTC
+        raise ValueError(f"Unknown timezone: {value}") from None
 
 
 def validate_local_datetime(value: str) -> str:
@@ -202,10 +195,13 @@ def compute_next_run_at(
         reference = current
         if previous_scheduled_for is not None:
             # Advance past the nominal window of the occurrence that just fired
-            # so an early-jittered run never fires twice in the same cycle.
+            # so an early-jittered run never fires twice in the same cycle,
+            # without shifting `current` forward during late catch-up.
             reference = max(
-                current, previous_scheduled_for.astimezone(UTC)
-            ) + timedelta(minutes=schedule.jitter_minutes)
+                current,
+                previous_scheduled_for.astimezone(UTC)
+                + timedelta(minutes=schedule.jitter_minutes),
+            )
         base = _next_recurring_base(schedule, reference)
         offset = random_source.randint(-jitter_seconds, jitter_seconds)
         candidate = base + timedelta(seconds=offset)

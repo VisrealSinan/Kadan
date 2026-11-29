@@ -7,14 +7,15 @@ import sqlite3
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from tsuchi.config import Settings
+from tsuchi.config import Settings, StorageError
 from tsuchi.main import create_app
 from tsuchi.models import (
+    AgentInput,
     AgentRoutineInput,
     ExportManifest,
     OnceExactSchedule,
@@ -187,28 +188,84 @@ def test_compute_next_run_at_cadences_and_fuzzy_no_double_fire():
     )
     assert next_fire == datetime(2026, 11, 30, 20, 55, tzinfo=UTC)
 
+    # Recurring fuzzy late catch-up: daily 21:00 ± 120m catching up on Day 2 at 19:30
+    # must NOT shift `now` forward by 120m and skip Day 2!
+    wide_fuzzy = RecurringFuzzySchedule(
+        cadence="daily", time_of_day="21:00", jitter_minutes=120, timezone="UTC"
+    )
+    day1_missed = datetime(2026, 11, 28, 21, 0, tzinfo=UTC)
+    day2_catchup = datetime(2026, 11, 29, 19, 30, tzinfo=UTC)
+    catchup_next = compute_next_run_at(
+        wide_fuzzy,
+        now=day2_catchup,
+        previous_scheduled_for=day1_missed,
+        rng=_FixedRng(0),
+    )
+    assert catchup_next == datetime(2026, 11, 29, 21, 0, tzinfo=UTC)
 
-def test_timezone_validation_works_without_system_tzdata(monkeypatch):
+
+def test_timezone_validation_rejects_unresolvable_iana_zones_without_silent_utc_fallback(
+    monkeypatch,
+):
     from zoneinfo import ZoneInfoNotFoundError
 
     from tsuchi import routine_schedules
+
+    # Real IANA zones resolve accurately with DST offset (not UTC).
+    assert routine_schedules.validate_timezone("America/New_York") == "America/New_York"
+    winter_ny = OnceExactSchedule(
+        local_datetime="2026-12-01T09:00", timezone="America/New_York"
+    )
+    assert compute_next_run_at(winter_ny) == datetime(2026, 12, 1, 14, 0, tzinfo=UTC)
 
     def missing_zone(key: str):
         raise ZoneInfoNotFoundError(key)
 
     monkeypatch.setattr(routine_schedules, "ZoneInfo", missing_zone)
-    monkeypatch.setattr(routine_schedules, "available_timezones", lambda: set())
 
     assert routine_schedules.validate_timezone("UTC") == "UTC"
     assert routine_schedules.validate_timezone("+05:30") == "+05:30"
-    assert routine_schedules.validate_timezone("America/New_York") == "America/New_York"
     assert routine_schedules.resolve_timezone("+05:30").utcoffset(None) == timedelta(
         hours=5, minutes=30
     )
-    assert routine_schedules.resolve_timezone("America/New_York") == UTC
 
     with pytest.raises(ValueError, match="Unknown timezone"):
+        routine_schedules.validate_timezone("America/New_York")
+    with pytest.raises(ValueError, match="Unknown timezone"):
+        routine_schedules.resolve_timezone("America/New_York")
+    with pytest.raises(ValueError, match="Unknown timezone"):
         routine_schedules.validate_timezone("NotATimezone")
+
+
+def test_dst_spring_forward_and_fall_back_schedules():
+    # Spring-forward in America/New_York: 2026-03-08 jumps from 01:59 EST (-05:00) to 03:00 EDT (-04:00).
+    # 02:30 is a non-existent wall time; scheduling must advance cleanly without crashing or looping.
+    spring_sched = RecurringFixedSchedule(
+        cadence="daily", time_of_day="02:30", timezone="America/New_York"
+    )
+    before_gap = datetime(2026, 3, 8, 6, 30, tzinfo=UTC)  # 01:30 EST
+    spring_fire = compute_next_run_at(spring_sched, now=before_gap)
+    assert spring_fire == datetime(2026, 3, 8, 7, 30, tzinfo=UTC)  # 03:30 EDT
+    next_day_after_spring = compute_next_run_at(spring_sched, now=spring_fire)
+    assert next_day_after_spring == datetime(2026, 3, 9, 6, 30, tzinfo=UTC)  # 02:30 EDT
+
+    # Fall-back in America/New_York: 2026-11-01 repeats 01:00..01:59 (01:30 EDT = 05:30 UTC, 01:30 EST = 06:30 UTC).
+    # Must fire on the first occurrence (05:30 UTC) and advance to 2026-11-02 without double-firing!
+    fall_sched = RecurringFixedSchedule(
+        cadence="daily", time_of_day="01:30", timezone="America/New_York"
+    )
+    before_ambiguous = datetime(2026, 11, 1, 5, 0, tzinfo=UTC)  # 01:00 EDT
+    first_fire = compute_next_run_at(fall_sched, now=before_ambiguous)
+    assert first_fire == datetime(2026, 11, 1, 5, 30, tzinfo=UTC)  # 01:30 EDT
+
+    after_first_fire = compute_next_run_at(fall_sched, now=first_fire)
+    assert after_first_fire == datetime(2026, 11, 2, 6, 30, tzinfo=UTC)  # 01:30 EST
+
+    # Even if checked during the repeated 01:00 EST hour (06:00 UTC), it must not double-fire on 2026-11-01!
+    during_second_hour = datetime(2026, 11, 1, 6, 0, tzinfo=UTC)  # 01:00 EST
+    assert compute_next_run_at(fall_sched, now=during_second_hour) == datetime(
+        2026, 11, 2, 6, 30, tzinfo=UTC
+    )
 
 
 # ── Routine CRUD, Optimistic Locking, Due Query, and Deletion ────────────────
@@ -884,13 +941,13 @@ def test_routine_runs_pagination_filtering_and_unread_failed_badge(client):
     assert running_page["has_more"] is False
     assert running_page["unread_failed_count"] == 2
 
-    # Bucket = settled is ordered newest-first with cursor pagination.
+    # Bucket = settled is ordered newest-first with opaque keyset cursor pagination.
     page1 = test_client.get(
         "/api/agents/alpha/routine-runs", params={"bucket": "settled", "limit": 2}
     ).json()
     assert page1["total"] == 3
     assert page1["has_more"] is True
-    assert page1["next_cursor"] == "2"
+    assert isinstance(page1["next_cursor"], str) and page1["next_cursor"]
     assert page1["unread_failed_count"] == 2
     assert [item["id"] for item in page1["items"]] == [created_ids[2], created_ids[1]]
 
@@ -1161,3 +1218,312 @@ def test_export_and_sqlite_backup_restore_preserve_routines_runs_and_heartbeat(
     # Verify JSON round-trip of exported manifest as well.
     parsed_json = json.loads(manifest.model_dump_json())
     assert ExportManifest.model_validate(parsed_json) == manifest
+
+
+# ── Review Regression Tests (Fencing, Event Race, Keyset Pagination, Early Trigger) ──
+
+
+def test_early_manual_trigger_does_not_skip_upcoming_fuzzy_cycle(client):
+    test_client, _ = client
+    _register_and_assign(test_client, [("alpha", "Alpha")])
+
+    # Schedule a recurring_fuzzy routine targeting 2 hours from now.
+    now = utc_now()
+    target_time = (now + timedelta(hours=2)).replace(second=0, microsecond=0)
+    routine = test_client.post(
+        "/api/agents/alpha/routines",
+        json={
+            "title": "Evening reminder",
+            "instructions": "Remind user in the evening.",
+            "schedule": {
+                "kind": "recurring_fuzzy",
+                "cadence": "daily",
+                "time_of_day": target_time.strftime("%H:%M"),
+                "jitter_minutes": 10,
+                "timezone": "UTC",
+            },
+            "next_run_at": target_time.isoformat(),
+        },
+    ).json()
+
+    # Manually trigger BEFORE next_run_at; the upcoming occurrence ~2h from now must NOT be skipped to tomorrow!
+    triggered = test_client.post(
+        f"/api/agents/alpha/routines/{routine['id']}/trigger",
+        json={"trigger_reason": "manual"},
+    )
+    assert triggered.status_code == 200
+    next_run_at = datetime.fromisoformat(triggered.json()["routine"]["next_run_at"])
+    assert abs((next_run_at - target_time).total_seconds()) <= 10 * 60 + 60
+
+
+def test_claim_routine_run_refuses_expired_recovery_while_sibling_lease_is_live(client):
+    test_client, data_dir = client
+    worker_id = _register_and_assign(test_client, [("alpha", "Alpha")])
+
+    routine = test_client.post(
+        "/api/agents/alpha/routines",
+        json={
+            "title": "No overlap routine",
+            "instructions": "Run safely.",
+            "schedule": {
+                "kind": "recurring_fixed",
+                "cadence": "interval",
+                "interval_minutes": 10,
+            },
+        },
+    ).json()
+
+    # Create two runs referencing the same routine_id (simulating an expired older run alongside a live run).
+    r1 = test_client.post(
+        "/api/agents/alpha/routine-runs",
+        json={
+            "source": "routine",
+            "routine_id": routine["id"],
+            "routine_title_snapshot": "No overlap routine",
+            "trigger_reason": "scheduled",
+            "instructions_snapshot": "Run 1",
+        },
+    ).json()
+    r2 = test_client.post(
+        "/api/agents/alpha/routine-runs",
+        json={
+            "source": "routine",
+            "routine_id": routine["id"],
+            "routine_title_snapshot": "No overlap routine",
+            "trigger_reason": "scheduled",
+            "instructions_snapshot": "Run 2",
+        },
+    ).json()
+
+    # Claim r1, expire its lease in SQLite, then give r2 a live lease.
+    claimed_r1 = test_client.post(
+        "/api/runners/runner-1/routine-runs/claim", json={"worker_id": worker_id}
+    ).json()
+    assert claimed_r1["id"] == r1["id"]
+
+    repo = Repository(data_dir)
+    with repo.connect(write=True) as db:
+        expired_r1 = repo._routine_run(db, "alpha", claimed_r1["id"]).model_copy(
+            update={"lease_expires_at": utc_now() - timedelta(seconds=5)}
+        )
+        repo._save_routine_run(db, expired_r1)
+        live_r2 = repo._routine_run(db, "alpha", UUID(r2["id"])).model_copy(
+            update={
+                "status": "running",
+                "runner_id": "runner-1",
+                "worker_id": UUID(worker_id),
+                "lease_expires_at": utc_now() + timedelta(minutes=2),
+                "started_at": utc_now(),
+                "version": 2,
+            }
+        )
+        repo._save_routine_run(db, live_r2)
+
+    # While r2 holds a live lease for the same routine_id, claim_routine_run must NOT reclaim expired r1!
+    attempt = test_client.post(
+        "/api/runners/runner-1/routine-runs/claim", json={"worker_id": worker_id}
+    )
+    assert attempt.status_code == 200
+    assert attempt.json() is None
+
+    # Once r2 completes, expired r1 becomes claimable cleanly.
+    done_r2 = test_client.put(
+        f"/api/agents/alpha/routine-runs/{r2['id']}",
+        json={
+            "status": "completed",
+            "worker_id": worker_id,
+            "expected_version": 2,
+        },
+    )
+    assert done_r2.status_code == 200
+    reclaimed_r1 = test_client.post(
+        "/api/runners/runner-1/routine-runs/claim", json={"worker_id": worker_id}
+    )
+    assert reclaimed_r1.status_code == 200
+    assert reclaimed_r1.json()["id"] == r1["id"]
+
+
+def test_completing_running_routine_with_unconsumed_event_requeues_instead_of_stranding(
+    client,
+):
+    test_client, _ = client
+    worker_id = _register_and_assign(test_client, [("alpha", "Alpha")])
+
+    created = test_client.post(
+        "/api/agents/alpha/routine-runs",
+        json={
+            "source": "routine",
+            "routine_title_snapshot": "Async handoff",
+            "trigger_reason": "scheduled",
+            "instructions_snapshot": "Launch work thread and monitor.",
+        },
+    ).json()
+    run_id = created["id"]
+
+    claimed = test_client.post(
+        "/api/runners/runner-1/routine-runs/claim", json={"worker_id": worker_id}
+    ).json()
+    assert claimed["status"] == "running"
+
+    # Follow-up event arrives while the run is actively running.
+    ev_resp = test_client.post(
+        f"/api/agents/alpha/routine-runs/{run_id}/events",
+        json={
+            "idempotency_key": "mid-run-event",
+            "kind": "work",
+            "content": "Work thread asked a clarifying question.",
+        },
+    )
+    assert ev_resp.status_code == 200
+    after_ev = ev_resp.json()
+    assert after_ev["status"] == "running"
+    event_id = after_ev["events"][0]["id"]
+
+    # Active worker reloads latest version and finishes its current turn WITHOUT consuming event_id.
+    # Instead of stranding the event in `completed`, Tsuchi must re-queue the run immediately!
+    requeued = test_client.put(
+        f"/api/agents/alpha/routine-runs/{run_id}",
+        json={
+            "status": "completed",
+            "worker_id": worker_id,
+            "expected_version": after_ev["version"],
+        },
+    )
+    assert requeued.status_code == 200
+    requeued_body = requeued.json()
+    assert requeued_body["status"] == "queued"
+    assert requeued_body["worker_id"] is None
+    assert requeued_body["runner_id"] is None
+    assert requeued_body["lease_expires_at"] is None
+    assert requeued_body["finished_at"] is None
+    assert requeued_body["events"][0]["consumed_at"] is None
+
+    # Runner claims the re-queued run, consumes event_id, and now completes cleanly!
+    reclaimed = test_client.post(
+        "/api/runners/runner-1/routine-runs/claim", json={"worker_id": worker_id}
+    ).json()
+    assert reclaimed["id"] == run_id
+    final = test_client.put(
+        f"/api/agents/alpha/routine-runs/{run_id}",
+        json={
+            "status": "completed",
+            "worker_id": worker_id,
+            "consume_event_ids": [event_id],
+            "expected_version": reclaimed["version"],
+        },
+    ).json()
+    assert final["status"] == "completed"
+    assert final["finished_at"] is not None
+    assert final["events"][0]["consumed_at"] is not None
+
+
+def test_routine_runs_keyset_pagination_is_stable_under_concurrent_writes_and_rejects_bad_bounds(
+    client,
+):
+    test_client, _ = client
+    worker_id = _register_and_assign(test_client, [("alpha", "Alpha")])
+
+    def _complete_run(label: str) -> str:
+        r = test_client.post(
+            "/api/agents/alpha/routine-runs",
+            json={
+                "source": "heartbeat",
+                "routine_title_snapshot": label,
+                "trigger_reason": "heartbeat:test",
+                "instructions_snapshot": label,
+            },
+        ).json()
+        c = test_client.post(
+            "/api/runners/runner-1/routine-runs/claim", json={"worker_id": worker_id}
+        ).json()
+        assert c["id"] == r["id"]
+        test_client.put(
+            f"/api/agents/alpha/routine-runs/{r['id']}",
+            json={
+                "status": "completed",
+                "worker_id": worker_id,
+                "expected_version": c["version"],
+            },
+        )
+        return r["id"]
+
+    ids = [_complete_run(f"Run {i}") for i in range(4)]
+
+    # Page 1 returns newest two: [ids[3], ids[2]].
+    p1 = test_client.get(
+        "/api/agents/alpha/routine-runs", params={"bucket": "settled", "limit": 2}
+    ).json()
+    assert [item["id"] for item in p1["items"]] == [ids[3], ids[2]]
+    assert p1["has_more"] is True
+    cursor = p1["next_cursor"]
+
+    # Concurrently settle a brand-new run at the top of Settled before fetching Page 2!
+    newest_id = _complete_run("Run 4 concurrent")
+    assert newest_id not in ids
+
+    # Keyset cursor returns [ids[1], ids[0]] with ZERO duplicates and ZERO skipped items!
+    p2 = test_client.get(
+        "/api/agents/alpha/routine-runs",
+        params={"bucket": "settled", "limit": 2, "cursor": cursor},
+    ).json()
+    assert [item["id"] for item in p2["items"]] == [ids[1], ids[0]]
+    assert p2["has_more"] is False
+    assert p2["next_cursor"] is None
+    assert p2["total"] == 5
+
+    # Wrong-direction cursor (settled DESC cursor passed to running ASC bucket) -> 422.
+    wrong_dir = test_client.get(
+        "/api/agents/alpha/routine-runs",
+        params={"bucket": "running", "cursor": cursor},
+    )
+    assert wrong_dir.status_code == 422
+
+    # Combining cursor with non-zero offset -> 422.
+    both = test_client.get(
+        "/api/agents/alpha/routine-runs",
+        params={"bucket": "settled", "cursor": cursor, "offset": 2},
+    )
+    assert both.status_code == 422
+
+    # Oversized offset values return 422 instead of SQLite OverflowError (500).
+    for bad_offset in (1_000_001, 10**20):
+        resp = test_client.get(
+            "/api/agents/alpha/routine-runs", params={"offset": bad_offset}
+        )
+        assert resp.status_code == 422
+
+
+def test_assigned_runner_worker_check_parses_datetime_with_non_utc_offset(
+    tmp_path: Path,
+):
+    repo = Repository(tmp_path)
+    repo.initialize()
+    repo.create_agent(AgentInput(key="alpha", name="Alpha"))
+    worker_id = uuid4()
+    repo.register_runner("runner-1", worker_id)
+    repo.assign_runner("runner-1", worker_id)
+
+    # Store lease_expires_at using a +02:00 offset that is still in the future (lexicographically
+    # different from UTC string, verifying true parsed datetime comparison).
+    future_plus_two = (utc_now() + timedelta(minutes=5)).astimezone(UTC) + timedelta(
+        hours=2
+    )
+    iso_plus_two = future_plus_two.strftime("%Y-%m-%dT%H:%M:%S+02:00")
+    with repo.connect(write=True) as db:
+        db.execute(
+            "UPDATE runners SET lease_expires_at = ? WHERE runner_id = ?",
+            (iso_plus_two, "runner-1"),
+        )
+        assert repo._assigned_runner_for_worker(db, "alpha", worker_id) == "runner-1"
+
+        # Now store an expired timestamp formatted with -05:00 offset (even if wall clock differs).
+        past_minus_five = (utc_now() - timedelta(minutes=5)).astimezone(
+            UTC
+        ) - timedelta(hours=5)
+        iso_minus_five = past_minus_five.strftime("%Y-%m-%dT%H:%M:%S-05:00")
+        db.execute(
+            "UPDATE runners SET lease_expires_at = ? WHERE runner_id = ?",
+            (iso_minus_five, "runner-1"),
+        )
+        with pytest.raises(StorageError, match="not owned"):
+            repo._assigned_runner_for_worker(db, "alpha", worker_id)

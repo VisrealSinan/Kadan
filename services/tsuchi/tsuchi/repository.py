@@ -1,4 +1,6 @@
+import base64
 import hmac
+import json
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -704,7 +706,7 @@ class Repository:
             "WHERE a.agent_key = ? AND r.worker_id = ?",
             (key, str(worker_id)),
         ).fetchone()
-        if row is None or row[1] <= utc_now().isoformat():
+        if row is None or datetime.fromisoformat(row[1]).astimezone(UTC) <= utc_now():
             raise StorageError(
                 "Routine run is not owned by this assigned runner worker", 409
             )
@@ -6153,7 +6155,9 @@ class Repository:
             next_time = request.next_run_at or compute_next_run_at(
                 routine.schedule,
                 now=now,
-                previous_scheduled_for=routine.next_run_at,
+                previous_scheduled_for=(
+                    routine.next_run_at if routine.next_run_at <= now else None
+                ),
             )
             updated_routine = routine.model_copy(
                 update={
@@ -6235,6 +6239,60 @@ class Repository:
             self._agent(db, key)
             return self._routine_run(db, key, run_id)
 
+    MAX_ROUTINE_RUN_OFFSET = 1_000_000
+
+    @staticmethod
+    def _encode_routine_run_cursor(
+        run: RoutineRun, *, direction: Literal["asc", "desc"]
+    ) -> str:
+        payload: dict[str, str] = {
+            "d": direction,
+            "c": iso_utc(run.created_at),
+            "i": str(run.id),
+        }
+        if direction == "desc":
+            payload["s"] = iso_utc(run.finished_at or run.created_at)
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _decode_routine_run_cursor(
+        cursor: str, *, expected_direction: Literal["asc", "desc"]
+    ) -> tuple[str, ...]:
+        if not cursor or len(cursor) > 512:
+            raise StorageError("Invalid pagination cursor", 422)
+        try:
+            padding = "=" * (-len(cursor) % 4)
+            payload = json.loads(
+                base64.urlsafe_b64decode((cursor + padding).encode("ascii")).decode(
+                    "utf-8"
+                )
+            )
+        except (ValueError, UnicodeDecodeError) as error:
+            raise StorageError("Invalid pagination cursor", 422) from error
+        if not isinstance(payload, dict) or payload.get("d") != expected_direction:
+            raise StorageError("Invalid pagination cursor", 422)
+        try:
+            created_raw = payload["c"]
+            run_id_raw = payload["i"]
+            if not isinstance(created_raw, str) or not isinstance(run_id_raw, str):
+                raise ValueError("Invalid cursor field types")
+            created_dt = _require_aware(datetime.fromisoformat(created_raw), "cursor")
+            assert created_dt is not None
+            run_id = str(UUID(run_id_raw))
+            if expected_direction == "asc":
+                if set(payload) != {"d", "c", "i"}:
+                    raise ValueError("Unexpected cursor fields")
+                return (iso_utc(created_dt), run_id)
+            sort_raw = payload["s"]
+            if not isinstance(sort_raw, str) or set(payload) != {"d", "s", "c", "i"}:
+                raise ValueError("Invalid cursor fields")
+            sort_dt = _require_aware(datetime.fromisoformat(sort_raw), "cursor")
+            assert sort_dt is not None
+            return (iso_utc(sort_dt), iso_utc(created_dt), run_id)
+        except (KeyError, ValueError, TypeError) as error:
+            raise StorageError("Invalid pagination cursor", 422) from error
+
     def list_routine_runs(
         self,
         key: str,
@@ -6248,14 +6306,21 @@ class Repository:
         offset: int = 0,
         cursor: str | None = None,
     ) -> RoutineRunPage:
-        effective_offset = offset
-        if cursor is not None:
-            try:
-                effective_offset = int(cursor)
-            except ValueError as error:
-                raise StorageError("Invalid pagination cursor", 422) from error
-            if effective_offset < 0:
-                raise StorageError("Invalid pagination cursor", 422)
+        if limit < 1 or limit > 200:
+            raise StorageError("Limit must be between 1 and 200", 422)
+        if offset < 0 or offset > self.MAX_ROUTINE_RUN_OFFSET:
+            raise StorageError(
+                f"Offset must be between 0 and {self.MAX_ROUTINE_RUN_OFFSET}", 422
+            )
+        if cursor is not None and offset > 0:
+            raise StorageError("Specify cursor or offset, not both", 422)
+
+        direction: Literal["asc", "desc"] = "asc" if bucket == "running" else "desc"
+        cursor_key = (
+            self._decode_routine_run_cursor(cursor, expected_direction=direction)
+            if cursor is not None
+            else None
+        )
 
         with self.connect() as db:
             self._agent(db, key)
@@ -6284,7 +6349,7 @@ class Repository:
             where_sql = " AND ".join(clauses)
             order_sql = (
                 "created_at ASC, id ASC"
-                if bucket == "running"
+                if direction == "asc"
                 else "COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC"
             )
 
@@ -6306,7 +6371,27 @@ class Repository:
                     or (item.error is not None and needle in item.error.casefold())
                 ]
                 total = len(matched)
-                page_slice = matched[effective_offset : effective_offset + limit + 1]
+                if cursor_key is not None:
+                    if direction == "asc":
+                        page_source = [
+                            item
+                            for item in matched
+                            if (iso_utc(item.created_at), str(item.id)) > cursor_key
+                        ]
+                    else:
+                        page_source = [
+                            item
+                            for item in matched
+                            if (
+                                iso_utc(item.finished_at or item.created_at),
+                                iso_utc(item.created_at),
+                                str(item.id),
+                            )
+                            < cursor_key
+                        ]
+                    page_slice = page_source[: limit + 1]
+                else:
+                    page_slice = matched[offset : offset + limit + 1]
                 has_more = len(page_slice) > limit
                 items = page_slice[:limit]
             else:
@@ -6314,15 +6399,36 @@ class Repository:
                     f"SELECT count(*) FROM agent_routine_runs WHERE {where_sql}",
                     params,
                 ).fetchone()[0]
-                rows = db.execute(
-                    f"SELECT data FROM agent_routine_runs WHERE {where_sql} "
-                    f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
-                    [*params, limit + 1, effective_offset],
-                ).fetchall()
+                page_clauses = list(clauses)
+                page_params = list(params)
+                if cursor_key is not None:
+                    if direction == "asc":
+                        page_clauses.append("(created_at, id) > (?, ?)")
+                    else:
+                        page_clauses.append(
+                            "(COALESCE(finished_at, created_at), created_at, id) < (?, ?, ?)"
+                        )
+                    page_params.extend(cursor_key)
+                    page_where = " AND ".join(page_clauses)
+                    rows = db.execute(
+                        f"SELECT data FROM agent_routine_runs WHERE {page_where} "
+                        f"ORDER BY {order_sql} LIMIT ?",
+                        [*page_params, limit + 1],
+                    ).fetchall()
+                else:
+                    rows = db.execute(
+                        f"SELECT data FROM agent_routine_runs WHERE {where_sql} "
+                        f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                        [*params, limit + 1, offset],
+                    ).fetchall()
                 has_more = len(rows) > limit
                 items = [RoutineRun.model_validate_json(row[0]) for row in rows[:limit]]
 
-            next_cursor = str(effective_offset + limit) if has_more else None
+            next_cursor = (
+                self._encode_routine_run_cursor(items[-1], direction=direction)
+                if has_more and items
+                else None
+            )
             return RoutineRunPage(
                 items=items,
                 total=total,
@@ -6368,6 +6474,11 @@ class Repository:
 
             candidate: RoutineRun | None = None
             for item in active_runs:
+                if (
+                    item.routine_id is not None
+                    and (item.agent_key, item.routine_id) in live_routine_ids
+                ):
+                    continue
                 if item.status == "running":
                     if (
                         item.lease_expires_at is not None
@@ -6375,11 +6486,6 @@ class Repository:
                     ):
                         candidate = item
                         break
-                    continue
-                if (
-                    item.routine_id is not None
-                    and (item.agent_key, item.routine_id) in live_routine_ids
-                ):
                     continue
                 candidate = item
                 break
@@ -6480,11 +6586,20 @@ class Repository:
             next_error = (
                 value.error if "error" in value.model_fields_set else current.error
             )
-            is_running = value.status == "running"
+            has_unconsumed_events = any(
+                event.consumed_at is None for event in next_events
+            )
+            effective_status = (
+                "queued"
+                if value.status == "completed" and has_unconsumed_events
+                else value.status
+            )
+            is_running = effective_status == "running"
+            is_terminal = effective_status in {"completed", "failed", "cancelled"}
             updated = RoutineRun.model_validate(
                 {
                     **current.model_dump(),
-                    "status": value.status,
+                    "status": effective_status,
                     "transcript": next_transcript,
                     "events": next_events,
                     "error": next_error,
@@ -6492,7 +6607,7 @@ class Repository:
                     "worker_id": value.worker_id if is_running else None,
                     "lease_expires_at": value.lease_expires_at if is_running else None,
                     "started_at": current.started_at or (now if is_running else None),
-                    "finished_at": None if is_running else now,
+                    "finished_at": now if is_terminal else None,
                     "version": current.version + 1,
                     "updated_at": now,
                 }

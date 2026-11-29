@@ -1288,7 +1288,7 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
         source: RoutineRunSource | None = None,
         q: str = "",
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
-        offset: Annotated[int, Query(ge=0)] = 0,
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
         cursor: str | None = None,
     ):
         return repository.list_routine_runs(
