@@ -28,7 +28,7 @@ Generates and edits images with FLUX.2 Klein 4B Distilled (`flux.2-klein-4b`, Ap
 ## Memory
 
 - **Minimum:** 4 GiB RAM, the engine's own floor, and 2.4 GiB VRAM.
-- **Preferred:** checkpoint size plus those floors.
+- **Preferred:** twice the checkpoint size plus the 4 GiB RAM floor (so the half-headroom host weight cache can hold the full checkpoint), and checkpoint size plus the 2.4 GiB VRAM floor.
 - **Several GPUs:** each GPU it uses needs its own 2.4 GiB floor.
 
 ## Scheduling

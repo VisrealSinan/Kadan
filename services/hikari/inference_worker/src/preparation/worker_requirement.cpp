@@ -92,10 +92,19 @@ Json worker_requirement(
             device_headroom
         );
     case Workload::image:
+        // The host weight cache uses at most half the RAM left after request
+        // and staging envelopes (image_weight_cache_bytes), so preferring
+        // 2 * weights + floor lets machines with ample RAM cache the entire
+        // checkpoint without raising the 4 GiB admission floor.
+        preparation_check(
+            weights <= (std::numeric_limits<Bytes>::max() - image_host_floor) / 2
+                && weights <= std::numeric_limits<Bytes>::max() - device_headroom,
+            "Image weight inventory overflows its memory requirement"
+        );
         return footprint(
             model,
             image_host_floor,
-            weights + image_host_floor,
+            2 * weights + image_host_floor,
             device_headroom,
             weights + device_headroom,
             device_headroom
