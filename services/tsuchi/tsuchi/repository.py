@@ -1,4 +1,6 @@
+import base64
 import hmac
+import json
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -16,8 +18,13 @@ from .models import (
     DEFAULT_GROUP_CHAT_ROOM_ID,
     Activity,
     Agent,
+    AgentHeartbeatState,
+    AgentHeartbeatStateUpdate,
     AgentInput,
     AgentRename,
+    AgentRoutine,
+    AgentRoutineInput,
+    AgentRoutineUpdate,
     AgentRun,
     AgentRunState,
     Asset,
@@ -62,6 +69,7 @@ from .models import (
     McpServerInput,
     McpServerUpdate,
     Message,
+    OnceTimerSchedule,
     OwnedPersonaUpdate,
     OwnerAuthRecord,
     OwnerPasswordUpdate,
@@ -84,6 +92,19 @@ from .models import (
     ResourceKind,
     ResourceRecord,
     ResourceVersion,
+    RoutineObservationEntry,
+    RoutineRun,
+    RoutineRunBucket,
+    RoutineRunClaim,
+    RoutineRunCreate,
+    RoutineRunEvent,
+    RoutineRunEventInput,
+    RoutineRunPage,
+    RoutineRunSource,
+    RoutineRunStatus,
+    RoutineRunUpdate,
+    RoutineTriggerInput,
+    RoutineTriggerResult,
     RunEvent,
     Runner,
     Stats,
@@ -112,12 +133,14 @@ from .models import (
     WorkThreadInput,
     WorkThreadOrganize,
     WorkThreadUpdate,
+    _require_aware,
     pet_step_order,
     resource_adapter,
     resource_input_adapter,
     utc_now,
 )
 from .owner_passwords import hash_password, verify_password
+from .routine_schedules import compute_next_run_at, iso_utc
 from .transcript_migration import upgrade_transcripts
 
 
@@ -430,6 +453,44 @@ class Repository:
                     updated_at TEXT NOT NULL,
                     data TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS agent_routines (
+                    id TEXT PRIMARY KEY,
+                    agent_key TEXT NOT NULL REFERENCES agents(key),
+                    next_run_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS agent_routines_agent_next
+                    ON agent_routines(agent_key, next_run_at, id);
+                CREATE INDEX IF NOT EXISTS agent_routines_next
+                    ON agent_routines(next_run_at, id);
+                CREATE TABLE IF NOT EXISTS agent_routine_runs (
+                    id TEXT PRIMARY KEY,
+                    agent_key TEXT NOT NULL REFERENCES agents(key),
+                    source TEXT NOT NULL,
+                    routine_id TEXT,
+                    idempotency_key TEXT,
+                    status TEXT NOT NULL,
+                    error_seen_at TEXT,
+                    created_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    updated_at TEXT NOT NULL,
+                    data TEXT NOT NULL,
+                    UNIQUE(agent_key, idempotency_key)
+                );
+                CREATE INDEX IF NOT EXISTS agent_routine_runs_agent_status
+                    ON agent_routine_runs(agent_key, status, created_at, id);
+                CREATE INDEX IF NOT EXISTS agent_routine_runs_agent_routine
+                    ON agent_routine_runs(agent_key, routine_id, created_at);
+                CREATE INDEX IF NOT EXISTS agent_routine_runs_agent_settled
+                    ON agent_routine_runs(agent_key, finished_at, created_at, id);
+                CREATE INDEX IF NOT EXISTS agent_routine_runs_unread_failed
+                    ON agent_routine_runs(agent_key, status, error_seen_at);
+                CREATE TABLE IF NOT EXISTS agent_heartbeat_state (
+                    agent_key TEXT PRIMARY KEY REFERENCES agents(key),
+                    updated_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                );
             """)
             # Serialize the additive migration for existing storage volumes.
             db.execute("BEGIN IMMEDIATE")
@@ -490,6 +551,7 @@ class Repository:
             ]
 
     def _expire_agent_runs(self, db: sqlite3.Connection, key: str) -> None:
+        now = utc_now()
         for row in db.execute(
             "SELECT data FROM agent_runs WHERE agent_key = ? AND status = 'running'",
             (key,),
@@ -499,9 +561,24 @@ class Repository:
                 db,
                 run.model_copy(
                     update={
-                        "lease_expires_at": utc_now(),
+                        "lease_expires_at": now,
                         "version": run.version + 1,
-                        "updated_at": utc_now(),
+                        "updated_at": now,
+                    }
+                ),
+            )
+        for row in db.execute(
+            "SELECT data FROM agent_routine_runs WHERE agent_key = ? AND status = 'running'",
+            (key,),
+        ).fetchall():
+            routine_run = RoutineRun.model_validate_json(row[0])
+            self._save_routine_run(
+                db,
+                routine_run.model_copy(
+                    update={
+                        "lease_expires_at": now,
+                        "version": routine_run.version + 1,
+                        "updated_at": now,
                     }
                 ),
             )
@@ -618,6 +695,22 @@ class Repository:
             raise StorageError(
                 "Agent run is not owned by this assigned runner worker", 409
             )
+
+    @staticmethod
+    def _assigned_runner_for_worker(
+        db: sqlite3.Connection, key: str, worker_id: UUID
+    ) -> str:
+        row = db.execute(
+            "SELECT a.runner_id, r.lease_expires_at FROM runner_assignments a "
+            "JOIN runners r USING (runner_id) "
+            "WHERE a.agent_key = ? AND r.worker_id = ?",
+            (key, str(worker_id)),
+        ).fetchone()
+        if row is None or datetime.fromisoformat(row[1]).astimezone(UTC) <= utc_now():
+            raise StorageError(
+                "Routine run is not owned by this assigned runner worker", 409
+            )
+        return row[0]
 
     @staticmethod
     def _run(db: sqlite3.Connection, key: str, run_id: UUID) -> AgentRun:
@@ -1411,6 +1504,9 @@ class Repository:
             )
             db.execute("DELETE FROM image_jobs WHERE agent_key = ?", (key,))
             db.execute("DELETE FROM agent_runs WHERE agent_key = ?", (key,))
+            db.execute("DELETE FROM agent_routine_runs WHERE agent_key = ?", (key,))
+            db.execute("DELETE FROM agent_routines WHERE agent_key = ?", (key,))
+            db.execute("DELETE FROM agent_heartbeat_state WHERE agent_key = ?", (key,))
             db.execute("DELETE FROM pet_jobs WHERE agent_key = ?", (key,))
             db.execute(
                 "DELETE FROM t3_thread_watches WHERE json_extract(data, '$.origin_agent_key') = ?",
@@ -2767,6 +2863,21 @@ class Repository:
                     (key,),
                 )
             ],
+            agent_routines=[
+                AgentRoutine.model_validate_json(row[0])
+                for row in db.execute(
+                    "SELECT data FROM agent_routines WHERE agent_key = ? ORDER BY next_run_at, id",
+                    (key,),
+                )
+            ],
+            agent_routine_runs=[
+                RoutineRun.model_validate_json(row[0])
+                for row in db.execute(
+                    "SELECT data FROM agent_routine_runs WHERE agent_key = ? ORDER BY created_at, id",
+                    (key,),
+                )
+            ],
+            heartbeat_state=self._heartbeat_row(db, key),
         )
 
     def list_mcp_servers(self) -> list[McpServer]:
@@ -5679,5 +5790,998 @@ class Repository:
                     updated_at = excluded.updated_at,
                     data = excluded.data""",
                 (now.isoformat(), updated.model_dump_json()),
+            )
+            return updated
+
+    # ── Agent Routines, Routine Runs, and Heartbeat State ────────────────────
+
+    @staticmethod
+    def _routine(db: sqlite3.Connection, key: str, routine_id: UUID) -> AgentRoutine:
+        row = db.execute(
+            "SELECT data FROM agent_routines WHERE agent_key = ? AND id = ?",
+            (key, str(routine_id)),
+        ).fetchone()
+        if row is None:
+            raise StorageError("Agent routine not found", 404)
+        return AgentRoutine.model_validate_json(row[0])
+
+    @staticmethod
+    def _save_routine(db: sqlite3.Connection, routine: AgentRoutine) -> None:
+        db.execute(
+            """INSERT INTO agent_routines (id, agent_key, next_run_at, updated_at, data)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                next_run_at = excluded.next_run_at,
+                updated_at = excluded.updated_at,
+                data = excluded.data""",
+            (
+                str(routine.id),
+                routine.agent_key,
+                iso_utc(routine.next_run_at),
+                iso_utc(routine.updated_at),
+                routine.model_dump_json(),
+            ),
+        )
+
+    @staticmethod
+    def _routine_run(db: sqlite3.Connection, key: str, run_id: UUID) -> RoutineRun:
+        row = db.execute(
+            "SELECT data FROM agent_routine_runs WHERE agent_key = ? AND id = ?",
+            (key, str(run_id)),
+        ).fetchone()
+        if row is None:
+            raise StorageError("Routine run not found", 404)
+        return RoutineRun.model_validate_json(row[0])
+
+    @staticmethod
+    def _save_routine_run(db: sqlite3.Connection, run: RoutineRun) -> None:
+        db.execute(
+            """INSERT INTO agent_routine_runs (
+                id, agent_key, source, routine_id, idempotency_key, status,
+                error_seen_at, created_at, finished_at, updated_at, data
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                error_seen_at = excluded.error_seen_at,
+                finished_at = excluded.finished_at,
+                updated_at = excluded.updated_at,
+                data = excluded.data""",
+            (
+                str(run.id),
+                run.agent_key,
+                run.source,
+                str(run.routine_id) if run.routine_id is not None else None,
+                run.idempotency_key,
+                run.status,
+                iso_utc(run.error_seen_at) if run.error_seen_at is not None else None,
+                iso_utc(run.created_at),
+                iso_utc(run.finished_at) if run.finished_at is not None else None,
+                iso_utc(run.updated_at),
+                run.model_dump_json(),
+            ),
+        )
+
+    def _owned_routine_run(
+        self, db: sqlite3.Connection, run: RoutineRun, worker_id: UUID
+    ) -> str:
+        runner_id = self._assigned_runner_for_worker(db, run.agent_key, worker_id)
+        if (
+            run.status != "running"
+            or run.worker_id != worker_id
+            or run.runner_id != runner_id
+            or run.lease_expires_at is None
+            or run.lease_expires_at <= utc_now()
+        ):
+            raise StorageError("Routine run lease is not owned by this worker", 409)
+        return runner_id
+
+    @staticmethod
+    def _heartbeat_row(db: sqlite3.Connection, key: str) -> AgentHeartbeatState | None:
+        row = db.execute(
+            "SELECT data FROM agent_heartbeat_state WHERE agent_key = ?", (key,)
+        ).fetchone()
+        if row is None:
+            return None
+        return AgentHeartbeatState.model_validate_json(row[0])
+
+    @staticmethod
+    def _normalize_due_before(due_before: datetime | None) -> datetime | None:
+        if due_before is None:
+            return None
+        try:
+            return _require_aware(due_before, "due_before")
+        except ValueError as error:
+            raise StorageError(str(error), 422) from error
+
+    def list_routines(
+        self,
+        key: str,
+        *,
+        due_before: datetime | None = None,
+        query: str = "",
+    ) -> list[AgentRoutine]:
+        cutoff = self._normalize_due_before(due_before)
+        with self.connect() as db:
+            self._agent(db, key)
+            clauses = ["agent_key = ?"]
+            params: list[object] = [key]
+            if cutoff is not None:
+                clauses.append("next_run_at <= ?")
+                params.append(iso_utc(cutoff))
+            rows = db.execute(
+                f"SELECT data FROM agent_routines WHERE {' AND '.join(clauses)} "
+                "ORDER BY next_run_at ASC, id ASC",
+                params,
+            ).fetchall()
+            routines = [AgentRoutine.model_validate_json(row[0]) for row in rows]
+            needle = query.strip().casefold()
+            if needle:
+                routines = [
+                    item
+                    for item in routines
+                    if needle in item.title.casefold()
+                    or needle in item.instructions.casefold()
+                ]
+            return routines
+
+    def list_runner_due_routines(
+        self, runner_id: str, *, due_before: datetime | None = None
+    ) -> list[AgentRoutine]:
+        cutoff = self._normalize_due_before(due_before) or utc_now()
+        with self.connect() as db:
+            self._runner(db, runner_id)
+            rows = db.execute(
+                "SELECT r.data FROM agent_routines r "
+                "JOIN runner_assignments a ON a.agent_key = r.agent_key "
+                "WHERE a.runner_id = ? AND r.next_run_at <= ? "
+                "ORDER BY r.next_run_at ASC, r.id ASC",
+                (runner_id, iso_utc(cutoff)),
+            ).fetchall()
+            return [AgentRoutine.model_validate_json(row[0]) for row in rows]
+
+    def get_routine(self, key: str, routine_id: UUID) -> AgentRoutine:
+        with self.connect() as db:
+            self._agent(db, key)
+            return self._routine(db, key, routine_id)
+
+    @traced("kadan.storage.create_routine")
+    def create_routine(self, key: str, value: AgentRoutineInput) -> AgentRoutine:
+        with self.connect(write=True) as db:
+            self._agent(db, key)
+            routine_id = value.id or uuid4()
+            if db.execute(
+                "SELECT 1 FROM agent_routines WHERE id = ?", (str(routine_id),)
+            ).fetchone():
+                raise StorageError("This routine ID is already in use", 409)
+            now = utc_now()
+            schedule = value.schedule
+            next_run_at = value.next_run_at or compute_next_run_at(schedule, now=now)
+            if isinstance(schedule, OnceTimerSchedule) and schedule.run_at is None:
+                schedule = schedule.model_copy(update={"run_at": next_run_at})
+            routine = AgentRoutine(
+                id=routine_id,
+                agent_key=key,
+                title=value.title,
+                instructions=value.instructions,
+                schedule=schedule,
+                only_when_idle=value.only_when_idle,
+                next_run_at=next_run_at,
+                last_run_at=None,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            self._save_routine(db, routine)
+            return routine
+
+    @traced("kadan.storage.update_routine")
+    def update_routine(
+        self, key: str, routine_id: UUID, value: AgentRoutineUpdate
+    ) -> AgentRoutine:
+        with self.connect(write=True) as db:
+            self._agent(db, key)
+            current = self._routine(db, key, routine_id)
+            self._check_version(current, value.expected_version)
+            now = utc_now()
+            schedule = value.schedule
+            if isinstance(schedule, OnceTimerSchedule) and schedule.run_at is None:
+                if (
+                    isinstance(current.schedule, OnceTimerSchedule)
+                    and current.schedule.duration_seconds == schedule.duration_seconds
+                    and value.next_run_at is None
+                ):
+                    schedule = schedule.model_copy(
+                        update={
+                            "run_at": current.schedule.run_at or current.next_run_at
+                        }
+                    )
+                else:
+                    target = value.next_run_at or compute_next_run_at(schedule, now=now)
+                    schedule = schedule.model_copy(update={"run_at": target})
+            if value.next_run_at is not None:
+                next_run_at = value.next_run_at
+            elif schedule != current.schedule:
+                next_run_at = compute_next_run_at(schedule, now=now)
+            else:
+                next_run_at = current.next_run_at
+            updated = current.model_copy(
+                update={
+                    "title": value.title,
+                    "instructions": value.instructions,
+                    "schedule": schedule,
+                    "only_when_idle": value.only_when_idle,
+                    "next_run_at": next_run_at,
+                    "version": current.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine(db, updated)
+            return updated
+
+    @traced("kadan.storage.delete_routine")
+    def delete_routine(
+        self,
+        key: str,
+        routine_id: UUID,
+        *,
+        expected_version: int | None = None,
+    ) -> None:
+        with self.connect(write=True) as db:
+            self._agent(db, key)
+            current = self._routine(db, key, routine_id)
+            if expected_version is not None:
+                self._check_version(current, expected_version)
+            db.execute(
+                "DELETE FROM agent_routines WHERE agent_key = ? AND id = ?",
+                (key, str(routine_id)),
+            )
+
+    @traced("kadan.storage.trigger_routine")
+    def trigger_routine(
+        self,
+        key: str,
+        routine_id: UUID,
+        value: RoutineTriggerInput | None = None,
+    ) -> RoutineTriggerResult:
+        request = value or RoutineTriggerInput()
+        with self.connect(write=True) as db:
+            self._agent(db, key)
+            if request.idempotency_key is not None:
+                existing_row = db.execute(
+                    "SELECT data FROM agent_routine_runs "
+                    "WHERE agent_key = ? AND idempotency_key = ?",
+                    (key, request.idempotency_key),
+                ).fetchone()
+                if existing_row is not None:
+                    existing_run = RoutineRun.model_validate_json(existing_row[0])
+                    if (
+                        existing_run.source != "routine"
+                        or existing_run.routine_id != routine_id
+                    ):
+                        raise StorageError(
+                            "This idempotency key is already in use", 409
+                        )
+                    routine_row = db.execute(
+                        "SELECT data FROM agent_routines WHERE agent_key = ? AND id = ?",
+                        (key, str(routine_id)),
+                    ).fetchone()
+                    maybe_routine = (
+                        AgentRoutine.model_validate_json(routine_row[0])
+                        if routine_row is not None
+                        else None
+                    )
+                    return RoutineTriggerResult(
+                        triggered=True, routine=maybe_routine, run=existing_run
+                    )
+
+            routine = self._routine(db, key, routine_id)
+            if request.expected_version is not None:
+                self._check_version(routine, request.expected_version)
+
+            now = utc_now()
+            if request.only_if_due and routine.next_run_at > now:
+                return RoutineTriggerResult(
+                    triggered=False,
+                    skipped_reason="not_due",
+                    routine=routine,
+                    run=None,
+                )
+
+            active_row = db.execute(
+                "SELECT data FROM agent_routine_runs "
+                "WHERE agent_key = ? AND routine_id = ? AND status IN ('queued', 'running') "
+                "ORDER BY created_at ASC, id ASC LIMIT 1",
+                (key, str(routine_id)),
+            ).fetchone()
+            if active_row is not None:
+                active_run = RoutineRun.model_validate_json(active_row[0])
+                updated_routine = routine
+                if (
+                    request.advance_on_skip
+                    and routine.schedule.kind in {"recurring_fixed", "recurring_fuzzy"}
+                    and routine.next_run_at <= now
+                ):
+                    next_time = request.next_run_at or compute_next_run_at(
+                        routine.schedule,
+                        now=now,
+                        previous_scheduled_for=routine.next_run_at,
+                    )
+                    updated_routine = routine.model_copy(
+                        update={
+                            "next_run_at": next_time,
+                            "version": routine.version + 1,
+                            "updated_at": now,
+                        }
+                    )
+                    self._save_routine(db, updated_routine)
+                return RoutineTriggerResult(
+                    triggered=False,
+                    skipped_reason="already_running",
+                    routine=updated_routine,
+                    run=active_run,
+                )
+
+            run_id = request.run_id or uuid4()
+            if db.execute(
+                "SELECT 1 FROM agent_routine_runs WHERE id = ?", (str(run_id),)
+            ).fetchone():
+                raise StorageError("This routine run ID is already in use", 409)
+
+            run = RoutineRun(
+                id=run_id,
+                trace_parent=carrier().get("traceparent"),
+                agent_key=key,
+                source="routine",
+                routine_id=routine.id,
+                idempotency_key=request.idempotency_key,
+                routine_title_snapshot=routine.title,
+                trigger_reason=request.trigger_reason,
+                scheduled_for=request.scheduled_for or routine.next_run_at,
+                instructions_snapshot=routine.instructions,
+                status="queued",
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            self._save_routine_run(db, run)
+
+            if routine.schedule.kind in {"once_exact", "once_timer"}:
+                db.execute(
+                    "DELETE FROM agent_routines WHERE agent_key = ? AND id = ?",
+                    (key, str(routine.id)),
+                )
+                return RoutineTriggerResult(triggered=True, routine=None, run=run)
+
+            next_time = request.next_run_at or compute_next_run_at(
+                routine.schedule,
+                now=now,
+                previous_scheduled_for=(
+                    routine.next_run_at if routine.next_run_at <= now else None
+                ),
+            )
+            updated_routine = routine.model_copy(
+                update={
+                    "next_run_at": next_time,
+                    "last_run_at": now,
+                    "version": routine.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine(db, updated_routine)
+            return RoutineTriggerResult(
+                triggered=True, routine=updated_routine, run=run
+            )
+
+    @traced("kadan.storage.create_routine_run")
+    def create_routine_run(self, key: str, value: RoutineRunCreate) -> RoutineRun:
+        with self.connect(write=True) as db:
+            self._agent(db, key)
+            if value.idempotency_key is not None:
+                row = db.execute(
+                    "SELECT data FROM agent_routine_runs "
+                    "WHERE agent_key = ? AND idempotency_key = ?",
+                    (key, value.idempotency_key),
+                ).fetchone()
+                if row is not None:
+                    existing = RoutineRun.model_validate_json(row[0])
+                    if (
+                        existing.source == value.source
+                        and existing.routine_id == value.routine_id
+                        and existing.routine_title_snapshot
+                        == value.routine_title_snapshot
+                        and existing.trigger_reason == value.trigger_reason
+                        and existing.instructions_snapshot
+                        == value.instructions_snapshot
+                    ):
+                        return existing
+                    raise StorageError("This idempotency key is already in use", 409)
+
+            run_id = value.id or uuid4()
+            existing_id_row = db.execute(
+                "SELECT data FROM agent_routine_runs WHERE id = ?", (str(run_id),)
+            ).fetchone()
+            if existing_id_row is not None:
+                existing = RoutineRun.model_validate_json(existing_id_row[0])
+                if (
+                    existing.agent_key == key
+                    and existing.source == value.source
+                    and existing.routine_id == value.routine_id
+                    and existing.routine_title_snapshot == value.routine_title_snapshot
+                    and existing.trigger_reason == value.trigger_reason
+                    and existing.instructions_snapshot == value.instructions_snapshot
+                    and existing.idempotency_key == value.idempotency_key
+                ):
+                    return existing
+                raise StorageError("This routine run ID is already in use", 409)
+
+            now = utc_now()
+            run = RoutineRun(
+                id=run_id,
+                trace_parent=carrier().get("traceparent"),
+                agent_key=key,
+                source=value.source,
+                routine_id=value.routine_id,
+                idempotency_key=value.idempotency_key,
+                routine_title_snapshot=value.routine_title_snapshot,
+                trigger_reason=value.trigger_reason,
+                scheduled_for=value.scheduled_for,
+                instructions_snapshot=value.instructions_snapshot,
+                status="queued",
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            self._save_routine_run(db, run)
+            return run
+
+    def get_routine_run(self, key: str, run_id: UUID) -> RoutineRun:
+        with self.connect() as db:
+            self._agent(db, key)
+            return self._routine_run(db, key, run_id)
+
+    MAX_ROUTINE_RUN_OFFSET = 1_000_000
+
+    @staticmethod
+    def _encode_routine_run_cursor(
+        run: RoutineRun, *, direction: Literal["asc", "desc"]
+    ) -> str:
+        payload: dict[str, str] = {
+            "d": direction,
+            "c": iso_utc(run.created_at),
+            "i": str(run.id),
+        }
+        if direction == "desc":
+            payload["s"] = iso_utc(run.finished_at or run.created_at)
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _decode_routine_run_cursor(
+        cursor: str, *, expected_direction: Literal["asc", "desc"]
+    ) -> tuple[str, ...]:
+        if not cursor or len(cursor) > 512:
+            raise StorageError("Invalid pagination cursor", 422)
+        try:
+            padding = "=" * (-len(cursor) % 4)
+            payload = json.loads(
+                base64.urlsafe_b64decode((cursor + padding).encode("ascii")).decode(
+                    "utf-8"
+                )
+            )
+        except (ValueError, UnicodeDecodeError) as error:
+            raise StorageError("Invalid pagination cursor", 422) from error
+        if not isinstance(payload, dict) or payload.get("d") != expected_direction:
+            raise StorageError("Invalid pagination cursor", 422)
+        try:
+            created_raw = payload["c"]
+            run_id_raw = payload["i"]
+            if not isinstance(created_raw, str) or not isinstance(run_id_raw, str):
+                raise ValueError("Invalid cursor field types")
+            created_dt = _require_aware(datetime.fromisoformat(created_raw), "cursor")
+            assert created_dt is not None
+            run_id = str(UUID(run_id_raw))
+            if expected_direction == "asc":
+                if set(payload) != {"d", "c", "i"}:
+                    raise ValueError("Unexpected cursor fields")
+                return (iso_utc(created_dt), run_id)
+            sort_raw = payload["s"]
+            if not isinstance(sort_raw, str) or set(payload) != {"d", "s", "c", "i"}:
+                raise ValueError("Invalid cursor fields")
+            sort_dt = _require_aware(datetime.fromisoformat(sort_raw), "cursor")
+            assert sort_dt is not None
+            return (iso_utc(sort_dt), iso_utc(created_dt), run_id)
+        except (KeyError, ValueError, TypeError) as error:
+            raise StorageError("Invalid pagination cursor", 422) from error
+
+    def list_routine_runs(
+        self,
+        key: str,
+        *,
+        bucket: RoutineRunBucket | None = None,
+        routine_id: UUID | None = None,
+        status: RoutineRunStatus | None = None,
+        source: RoutineRunSource | None = None,
+        query: str = "",
+        limit: int = 50,
+        offset: int = 0,
+        cursor: str | None = None,
+    ) -> RoutineRunPage:
+        if limit < 1 or limit > 200:
+            raise StorageError("Limit must be between 1 and 200", 422)
+        if offset < 0 or offset > self.MAX_ROUTINE_RUN_OFFSET:
+            raise StorageError(
+                f"Offset must be between 0 and {self.MAX_ROUTINE_RUN_OFFSET}", 422
+            )
+        if cursor is not None and offset > 0:
+            raise StorageError("Specify cursor or offset, not both", 422)
+
+        direction: Literal["asc", "desc"] = "asc" if bucket == "running" else "desc"
+        cursor_key = (
+            self._decode_routine_run_cursor(cursor, expected_direction=direction)
+            if cursor is not None
+            else None
+        )
+
+        with self.connect() as db:
+            self._agent(db, key)
+            unread_failed_count = db.execute(
+                "SELECT count(*) FROM agent_routine_runs "
+                "WHERE agent_key = ? AND status = 'failed' AND error_seen_at IS NULL",
+                (key,),
+            ).fetchone()[0]
+
+            clauses = ["agent_key = ?"]
+            params: list[object] = [key]
+            if bucket == "running":
+                clauses.append("status IN ('queued', 'running')")
+            elif bucket == "settled":
+                clauses.append("status IN ('completed', 'failed', 'cancelled')")
+            if routine_id is not None:
+                clauses.append("routine_id = ?")
+                params.append(str(routine_id))
+            if status is not None:
+                clauses.append("status = ?")
+                params.append(status)
+            if source is not None:
+                clauses.append("source = ?")
+                params.append(source)
+
+            where_sql = " AND ".join(clauses)
+            order_sql = (
+                "created_at ASC, id ASC"
+                if direction == "asc"
+                else "COALESCE(finished_at, created_at) DESC, created_at DESC, id DESC"
+            )
+
+            needle = query.strip().casefold()
+            if needle:
+                all_rows = [
+                    RoutineRun.model_validate_json(row[0])
+                    for row in db.execute(
+                        f"SELECT data FROM agent_routine_runs WHERE {where_sql} ORDER BY {order_sql}",
+                        params,
+                    ).fetchall()
+                ]
+                matched = [
+                    item
+                    for item in all_rows
+                    if needle in item.routine_title_snapshot.casefold()
+                    or needle in item.instructions_snapshot.casefold()
+                    or needle in item.trigger_reason.casefold()
+                    or (item.error is not None and needle in item.error.casefold())
+                ]
+                total = len(matched)
+                if cursor_key is not None:
+                    if direction == "asc":
+                        page_source = [
+                            item
+                            for item in matched
+                            if (iso_utc(item.created_at), str(item.id)) > cursor_key
+                        ]
+                    else:
+                        page_source = [
+                            item
+                            for item in matched
+                            if (
+                                iso_utc(item.finished_at or item.created_at),
+                                iso_utc(item.created_at),
+                                str(item.id),
+                            )
+                            < cursor_key
+                        ]
+                    page_slice = page_source[: limit + 1]
+                else:
+                    page_slice = matched[offset : offset + limit + 1]
+                has_more = len(page_slice) > limit
+                items = page_slice[:limit]
+            else:
+                total = db.execute(
+                    f"SELECT count(*) FROM agent_routine_runs WHERE {where_sql}",
+                    params,
+                ).fetchone()[0]
+                page_clauses = list(clauses)
+                page_params = list(params)
+                if cursor_key is not None:
+                    if direction == "asc":
+                        page_clauses.append("(created_at, id) > (?, ?)")
+                    else:
+                        page_clauses.append(
+                            "(COALESCE(finished_at, created_at), created_at, id) < (?, ?, ?)"
+                        )
+                    page_params.extend(cursor_key)
+                    page_where = " AND ".join(page_clauses)
+                    rows = db.execute(
+                        f"SELECT data FROM agent_routine_runs WHERE {page_where} "
+                        f"ORDER BY {order_sql} LIMIT ?",
+                        [*page_params, limit + 1],
+                    ).fetchall()
+                else:
+                    rows = db.execute(
+                        f"SELECT data FROM agent_routine_runs WHERE {where_sql} "
+                        f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                        [*params, limit + 1, offset],
+                    ).fetchall()
+                has_more = len(rows) > limit
+                items = [RoutineRun.model_validate_json(row[0]) for row in rows[:limit]]
+
+            next_cursor = (
+                self._encode_routine_run_cursor(items[-1], direction=direction)
+                if has_more and items
+                else None
+            )
+            return RoutineRunPage(
+                items=items,
+                total=total,
+                has_more=has_more,
+                next_cursor=next_cursor,
+                unread_failed_count=unread_failed_count,
+            )
+
+    @traced("kadan.storage.claim_routine_run")
+    def claim_routine_run(
+        self, runner_id: str, value: RoutineRunClaim
+    ) -> RoutineRun | None:
+        with self.connect(write=True) as db:
+            runner = self._runner(db, runner_id)
+            now = utc_now()
+            if runner.worker_id != value.worker_id or runner.lease_expires_at <= now:
+                raise StorageError("Runner ownership changed", 409)
+            if value.agent_key is not None:
+                if value.agent_key not in runner.agent_keys:
+                    raise StorageError("Agent is not assigned to this runner", 409)
+                target_keys = [value.agent_key]
+            else:
+                target_keys = list(runner.agent_keys)
+            if not target_keys:
+                return None
+
+            placeholders = ", ".join("?" for _ in target_keys)
+            rows = db.execute(
+                f"SELECT data FROM agent_routine_runs "
+                f"WHERE agent_key IN ({placeholders}) AND status IN ('queued', 'running') "
+                "ORDER BY created_at ASC, id ASC",
+                target_keys,
+            ).fetchall()
+            active_runs = [RoutineRun.model_validate_json(row[0]) for row in rows]
+            live_routine_ids = {
+                (item.agent_key, item.routine_id)
+                for item in active_runs
+                if item.status == "running"
+                and item.routine_id is not None
+                and item.lease_expires_at is not None
+                and item.lease_expires_at > now
+            }
+
+            candidate: RoutineRun | None = None
+            for item in active_runs:
+                if (
+                    item.routine_id is not None
+                    and (item.agent_key, item.routine_id) in live_routine_ids
+                ):
+                    continue
+                if item.status == "running":
+                    if (
+                        item.lease_expires_at is not None
+                        and item.lease_expires_at <= now
+                    ):
+                        candidate = item
+                        break
+                    continue
+                candidate = item
+                break
+
+            if candidate is None:
+                return None
+
+            claimed = candidate.model_copy(
+                update={
+                    "status": "running",
+                    "runner_id": runner_id,
+                    "worker_id": value.worker_id,
+                    "lease_expires_at": now + timedelta(seconds=value.lease_seconds),
+                    "started_at": candidate.started_at or now,
+                    "finished_at": None,
+                    "version": candidate.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine_run(db, claimed)
+            return claimed
+
+    @traced("kadan.storage.update_routine_run")
+    def update_routine_run(
+        self, key: str, run_id: UUID, value: RoutineRunUpdate
+    ) -> RoutineRun:
+        with self.connect(write=True) as db:
+            current = self._routine_run(db, key, run_id)
+            runner_id = self._assigned_runner_for_worker(db, key, value.worker_id)
+            self._check_version(current, value.expected_version)
+
+            if value.transcript is not None:
+                if value.transcript[: len(current.transcript)] != current.transcript:
+                    raise StorageError("Persisted routine transcript is immutable", 409)
+                next_transcript = value.transcript
+            elif value.append_transcript:
+                next_transcript = [*current.transcript, *value.append_transcript]
+                if len(next_transcript) > 2000:
+                    raise StorageError(
+                        "Routine transcript cannot exceed 2000 entries", 422
+                    )
+            else:
+                next_transcript = current.transcript
+
+            now = utc_now()
+            if current.status in {"completed", "failed", "cancelled"}:
+                raise StorageError("Routine run is already finished", 409)
+
+            claiming = current.status == "queued" or (
+                current.status == "running"
+                and (
+                    current.lease_expires_at is None or current.lease_expires_at <= now
+                )
+            )
+            if claiming:
+                if value.status != "running":
+                    raise StorageError("Claim the routine run before updating it", 409)
+                if (
+                    current.status == "running"
+                    and next_transcript != current.transcript
+                ):
+                    raise StorageError(
+                        "Recovering a routine run cannot change its transcript", 409
+                    )
+            else:
+                self._owned_routine_run(db, current, value.worker_id)
+                if value.status not in {"running", "completed", "failed", "cancelled"}:
+                    raise StorageError("Invalid routine run state transition", 409)
+
+            if value.status == "running":
+                assert value.lease_expires_at is not None
+                if not now < value.lease_expires_at <= now + timedelta(minutes=5):
+                    raise StorageError(
+                        "Routine run lease must expire within five minutes", 409
+                    )
+                if current.routine_id is not None:
+                    for row in db.execute(
+                        "SELECT data FROM agent_routine_runs "
+                        "WHERE agent_key = ? AND routine_id = ? AND status = 'running' AND id != ?",
+                        (key, str(current.routine_id), str(run_id)),
+                    ):
+                        other = RoutineRun.model_validate_json(row[0])
+                        if (
+                            other.lease_expires_at is not None
+                            and other.lease_expires_at > now
+                        ):
+                            raise StorageError(
+                                "Another active run already owns this routine", 409
+                            )
+
+            consumed_ids = set(value.consume_event_ids)
+            next_events = [
+                event.model_copy(update={"consumed_at": now})
+                if event.id in consumed_ids and event.consumed_at is None
+                else event
+                for event in current.events
+            ]
+            next_error = (
+                value.error if "error" in value.model_fields_set else current.error
+            )
+            has_unconsumed_events = any(
+                event.consumed_at is None for event in next_events
+            )
+            effective_status = (
+                "queued"
+                if value.status == "completed" and has_unconsumed_events
+                else value.status
+            )
+            is_running = effective_status == "running"
+            is_terminal = effective_status in {"completed", "failed", "cancelled"}
+            updated = RoutineRun.model_validate(
+                {
+                    **current.model_dump(),
+                    "status": effective_status,
+                    "transcript": next_transcript,
+                    "events": next_events,
+                    "error": next_error,
+                    "runner_id": runner_id if is_running else None,
+                    "worker_id": value.worker_id if is_running else None,
+                    "lease_expires_at": value.lease_expires_at if is_running else None,
+                    "started_at": current.started_at or (now if is_running else None),
+                    "finished_at": now if is_terminal else None,
+                    "version": current.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine_run(db, updated)
+            return updated
+
+    @traced("kadan.storage.record_routine_run_primary_chat_delivery")
+    def record_routine_run_primary_chat_delivery(
+        self, key: str, run_id: UUID, worker_id: UUID, message_id: UUID
+    ) -> RoutineRun:
+        with self.connect(write=True) as db:
+            run = self._routine_run(db, key, run_id)
+            if message_id in run.primary_chat_message_ids:
+                return run
+            self._owned_routine_run(db, run, worker_id)
+            now = utc_now()
+            updated = run.model_copy(
+                update={
+                    "posted_to_primary_chat": True,
+                    "primary_chat_message_ids": [
+                        *run.primary_chat_message_ids,
+                        message_id,
+                    ],
+                    "version": run.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine_run(db, updated)
+            return updated
+
+    @traced("kadan.storage.stop_routine_run")
+    def stop_routine_run(self, key: str, run_id: UUID) -> RoutineRun:
+        with self.connect(write=True) as db:
+            current = self._routine_run(db, key, run_id)
+            if current.status in {"completed", "failed", "cancelled"}:
+                return current
+            now = utc_now()
+            updated = current.model_copy(
+                update={
+                    "status": "cancelled",
+                    "runner_id": None,
+                    "worker_id": None,
+                    "lease_expires_at": None,
+                    "finished_at": now,
+                    "version": current.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine_run(db, updated)
+            return updated
+
+    @traced("kadan.storage.acknowledge_routine_run_error")
+    def acknowledge_routine_run_error(self, key: str, run_id: UUID) -> RoutineRun:
+        with self.connect(write=True) as db:
+            current = self._routine_run(db, key, run_id)
+            if current.status != "failed":
+                raise StorageError("Only failed routine runs can be acknowledged", 409)
+            if current.error_seen_at is not None:
+                return current
+            now = utc_now()
+            updated = current.model_copy(
+                update={
+                    "error_seen_at": now,
+                    "version": current.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine_run(db, updated)
+            return updated
+
+    @traced("kadan.storage.enqueue_routine_run_event")
+    def enqueue_routine_run_event(
+        self, key: str, run_id: UUID, value: RoutineRunEventInput
+    ) -> RoutineRun:
+        with self.connect(write=True) as db:
+            current = self._routine_run(db, key, run_id)
+            for existing in current.events:
+                matches_id = value.id is not None and existing.id == value.id
+                matches_key = (
+                    value.idempotency_key is not None
+                    and existing.idempotency_key == value.idempotency_key
+                )
+                if matches_id or matches_key:
+                    if (
+                        existing.kind == value.kind
+                        and existing.content == value.content
+                        and existing.data == value.data
+                    ):
+                        return current
+                    raise StorageError(
+                        "This routine event ID or idempotency key is already in use",
+                        409,
+                    )
+
+            if current.status in {"cancelled", "failed"}:
+                raise StorageError(
+                    "Cannot queue a follow-up event on a cancelled or failed routine run",
+                    409,
+                )
+            if len(current.events) >= 200:
+                raise StorageError("Routine run event limit reached", 409)
+            if len(current.transcript) >= 2000:
+                raise StorageError("Routine transcript cannot exceed 2000 entries", 409)
+
+            now = utc_now()
+            event = RoutineRunEvent(
+                id=value.id or uuid4(),
+                idempotency_key=value.idempotency_key,
+                kind=value.kind,
+                content=value.content,
+                data=value.data,
+                created_at=now,
+                consumed_at=None,
+            )
+            entry = RoutineObservationEntry(
+                role="event",
+                name=f"{event.kind}_event",
+                data={
+                    "event_id": str(event.id),
+                    "content": event.content,
+                    "data": event.data,
+                },
+                created_at=now,
+            )
+            waking = current.status == "completed"
+            updated = current.model_copy(
+                update={
+                    "status": "queued" if waking else current.status,
+                    "runner_id": None if waking else current.runner_id,
+                    "worker_id": None if waking else current.worker_id,
+                    "lease_expires_at": None if waking else current.lease_expires_at,
+                    "finished_at": None if waking else current.finished_at,
+                    "events": [*current.events, event],
+                    "transcript": [*current.transcript, entry],
+                    "version": current.version + 1,
+                    "updated_at": now,
+                }
+            )
+            self._save_routine_run(db, updated)
+            return updated
+
+    def get_heartbeat_state(self, key: str) -> AgentHeartbeatState:
+        with self.connect() as db:
+            self._agent(db, key)
+            return self._heartbeat_row(db, key) or AgentHeartbeatState(agent_key=key)
+
+    @traced("kadan.storage.update_heartbeat_state")
+    def update_heartbeat_state(
+        self, key: str, value: AgentHeartbeatStateUpdate
+    ) -> AgentHeartbeatState:
+        with self.connect(write=True) as db:
+            self._agent(db, key)
+            current = self._heartbeat_row(db, key) or AgentHeartbeatState(agent_key=key)
+            now = utc_now()
+            updates: dict[str, object] = {
+                "updated_at": now,
+                "pulsing": False,
+                "pulse_until": None,
+            }
+            for field in (
+                "last_heartbeat_at",
+                "last_wake_at",
+                "last_decision_reason",
+            ):
+                if field in value.model_fields_set:
+                    updates[field] = getattr(value, field)
+            updated = current.model_copy(update=updates)
+            db.execute(
+                """INSERT INTO agent_heartbeat_state (agent_key, updated_at, data)
+                VALUES (?, ?, ?)
+                ON CONFLICT(agent_key) DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    data = excluded.data""",
+                (key, iso_utc(now), updated.model_dump_json()),
             )
             return updated
