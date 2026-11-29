@@ -8,6 +8,7 @@ from . import (
     history,
     memory,
     persona,
+    routines,
     updates,
     work,
     workspace,
@@ -19,7 +20,12 @@ CONVERSATION_TOOLS: list[StructuredTool] = [
     *history.TOOLS,
     *updates.TOOLS,
     *work.TOOLS,
+    *routines.SHARED_TOOLS,
 ]
+ROUTINE_SHARED_TOOLS: list[StructuredTool] = routines.SHARED_TOOLS
+ROUTINE_SHARED_TOOLS_BY_NAME = {tool.name: tool for tool in ROUTINE_SHARED_TOOLS}
+ROUTINE_ONLY_TOOLS: list[StructuredTool] = routines.ROUTINE_ONLY_TOOLS
+ROUTINE_ONLY_TOOLS_BY_NAME = {tool.name: tool for tool in ROUTINE_ONLY_TOOLS}
 GROUP_CHAT_TOOLS: list[StructuredTool] = group_chat.TOOLS
 GROUP_CHAT_TOOLS_BY_NAME = {tool.name: tool for tool in GROUP_CHAT_TOOLS}
 MEMORY_TOOLS: list[StructuredTool] = memory.TOOLS

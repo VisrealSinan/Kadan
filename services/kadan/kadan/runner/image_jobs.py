@@ -64,6 +64,7 @@ class ImageJobs:
         self.wakeup = asyncio.Event()
         self.lock = asyncio.Lock()
         self.runner: asyncio.Task | None = None
+        self.routine_tasks: dict[UUID, asyncio.Task[None]] = {}
         self.stopping = False
 
     def start(self) -> None:
@@ -77,6 +78,151 @@ class ImageJobs:
             self.runner.cancel()
             await asyncio.gather(self.runner, return_exceptions=True)
             self.runner = None
+        for task in list(self.routine_tasks.values()):
+            task.cancel()
+        if self.routine_tasks:
+            await asyncio.gather(*self.routine_tasks.values(), return_exceptions=True)
+            self.routine_tasks.clear()
+
+    def submit_routine_image(
+        self,
+        *,
+        agent_key: str,
+        routine_run_id: UUID,
+        job_id: UUID,
+        prompt: str,
+    ) -> UUID:
+        """Start an async image generation whose completion/failure wakes a routine run."""
+        asset_id = uuid5(job_id, "image")
+        existing = self.routine_tasks.get(job_id)
+        if existing is not None and not existing.done():
+            return asset_id
+        task = asyncio.create_task(
+            self._run_routine_image(
+                agent_key=agent_key,
+                routine_run_id=routine_run_id,
+                job_id=job_id,
+                asset_id=asset_id,
+                prompt=prompt,
+            ),
+            name=f"routine-image-{job_id}",
+        )
+        self.routine_tasks[job_id] = task
+        task.add_done_callback(lambda _: self.routine_tasks.pop(job_id, None))
+        return asset_id
+
+    async def _run_routine_image(
+        self,
+        *,
+        agent_key: str,
+        routine_run_id: UUID,
+        job_id: UUID,
+        asset_id: UUID,
+        prompt: str,
+    ) -> None:
+        request_id = uuid5(job_id, "request")
+        payload: dict[str, Any]
+        try:
+            response = await self.services.client.post(
+                self.services.settings.hikari_url + "/v1/images/generations",
+                json={"prompt": prompt, "count": 1, "aspect": "1:1"},
+                headers={"x-kadan-request-id": str(request_id)},
+                timeout=httpx.Timeout(None, connect=3),
+            )
+            if not response.is_success:
+                try:
+                    detail = response.json().get("detail")
+                except (ValueError, AttributeError):
+                    detail = None
+                message = (
+                    f"Hikari image generation failed (HTTP {response.status_code}): {detail}"
+                    if isinstance(detail, str) and detail.strip()
+                    else f"Hikari image generation failed (HTTP {response.status_code})."
+                )
+                raise ServiceError(message, 502, "image_generation_failed")
+            result = GeneratedImage.model_validate(response.json()["image"])
+            if len(result.images_base64[0]) > (MAX_IMAGE_BYTES + 2) // 3 * 4:
+                raise ServiceError(
+                    "Generated image is too large.", 502, "invalid_image"
+                )
+            raw = base64.b64decode(result.images_base64[0], validate=True)
+            validate_png(raw)
+            value = await self.services.json_request(
+                "Tsuchi",
+                "POST",
+                f"/api/agents/{agent_key}/assets",
+                files={"file": ("generated-image.png", raw, "image/png")},
+                data={
+                    "title": "Generated image",
+                    "tags": json.dumps(
+                        [
+                            "generated-image",
+                            str(job_id),
+                            f"routine-run:{routine_run_id}",
+                        ]
+                    ),
+                    "asset_id": str(asset_id),
+                },
+            )
+            asset = ImageAsset.model_validate(value)
+            if (
+                asset.id != asset_id
+                or asset.agent_key != agent_key
+                or asset.deleted_at
+                or asset.sha256 != hashlib.sha256(raw).hexdigest()
+            ):
+                raise ServiceError(
+                    "Tsuchi did not confirm the saved image.",
+                    502,
+                    "invalid_image_asset",
+                )
+            payload = {
+                "job_id": str(job_id),
+                "status": "completed",
+                "asset_id": str(asset_id),
+                "prompt": prompt,
+                "error": None,
+            }
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - routine must always receive a terminal image event.
+            logger.warning(
+                "Routine image job %s failed for routine_run=%s: %s",
+                job_id,
+                routine_run_id,
+                exc,
+            )
+            payload = {
+                "job_id": str(job_id),
+                "status": "failed",
+                "asset_id": None,
+                "prompt": prompt,
+                "error": str(exc)[:2000],
+            }
+
+        try:
+            await self.services.json_request(
+                "Tsuchi",
+                "POST",
+                f"/api/agents/{agent_key}/routine-runs/{routine_run_id}/events",
+                json={
+                    "id": str(uuid5(job_id, "image-event")),
+                    "idempotency_key": f"image:{job_id}",
+                    "kind": "image",
+                    "content": json.dumps(payload, ensure_ascii=False),
+                    "data": payload,
+                },
+            )
+            routine_runs = getattr(self.services, "routine_runs", None)
+            if routine_runs is not None and hasattr(routine_runs, "wakeup"):
+                routine_runs.wakeup.set()
+        except ServiceError as error:
+            logger.info(
+                "Routine image event for job=%s routine_run=%s dropped: %s",
+                job_id,
+                routine_run_id,
+                error,
+            )
 
     async def get(self, key: str, job_id: UUID) -> ImageJob:
         job = ImageJob.model_validate(

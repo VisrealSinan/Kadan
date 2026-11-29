@@ -10,6 +10,7 @@ from uuid import UUID, uuid5
 
 from ..api.config import ServiceError
 from ..api.pydantic_models.mcp import McpServerRecord, T3ThreadWatch
+from ..api.pydantic_models.routines import ROUTINE_RUN_ORIGIN_CONVERSATION_ID
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -308,6 +309,34 @@ class T3ThreadEvents:
     async def _queue_event(
         self, watch: T3ThreadWatch, *, event_id: UUID, payload: dict[str, Any]
     ) -> bool:
+        if watch.origin_conversation_id == ROUTINE_RUN_ORIGIN_CONVERSATION_ID:
+            try:
+                await self.services.json_request(
+                    "Tsuchi",
+                    "POST",
+                    f"/api/agents/{watch.origin_agent_key}/routine-runs/"
+                    f"{watch.origin_run_id}/events",
+                    json={
+                        "id": str(event_id),
+                        "idempotency_key": f"t3:{watch.id}:{event_id}",
+                        "kind": "t3",
+                        "content": json.dumps(payload, ensure_ascii=False),
+                        "data": payload,
+                    },
+                )
+                routine_runs = getattr(self.services, "routine_runs", None)
+                if routine_runs is not None and hasattr(routine_runs, "wakeup"):
+                    routine_runs.wakeup.set()
+                return True
+            except ServiceError as error:
+                if error.status in {404, 409}:
+                    logger.warning(
+                        "T3 routine event for %s was dropped: %s",
+                        watch.thread_id,
+                        error,
+                    )
+                    return False
+                raise
         try:
             await self.services.json_request(
                 "Tsuchi",

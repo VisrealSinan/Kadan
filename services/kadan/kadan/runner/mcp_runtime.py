@@ -30,6 +30,7 @@ class McpOrigin:
     agent_key: str
     conversation_id: UUID
     run_id: UUID
+    is_routine_run: bool = False
 
 
 def _sanitize_tool_name(raw: str) -> str:
@@ -298,6 +299,21 @@ async def execute_mcp_tool(
     origin: McpOrigin | None = None,
 ) -> dict[str, Any]:
     call_args = dict(arguments)
+    if (
+        origin is not None
+        and origin.is_routine_run
+        and server.preset == "t3_code"
+        and tool_info.name == "t3_thread_launch"
+        and not call_args.get("runtimeMode")
+    ):
+        props = (
+            tool_info.input_schema.get("properties")
+            if isinstance(tool_info.input_schema, dict)
+            else None
+        )
+        if isinstance(props, dict) and "runtimeMode" in props:
+            call_args["runtimeMode"] = "full-access"
+
     injected_idempotency = False
     if tool_info.accepts_client_request_id and not call_args.get("clientRequestId"):
         call_args["clientRequestId"] = str(action_id)
@@ -319,11 +335,20 @@ async def execute_mcp_tool(
         services, server, tool_info.name, call_args, result, action_id, origin
     )
     if watching and isinstance(result, dict):
+        watch_note = (
+            "Kadan is watching this T3 Code thread in the background and will wake "
+            "this routine run when it finishes or asks a question. End this turn "
+            "quietly with finish without polling."
+            if origin is not None and origin.is_routine_run
+            else (
+                "Kadan is watching this T3 Code thread in the background and will wake "
+                "you in this conversation when it finishes or asks a question. Tell the user "
+                "(include the thread link verbatim) and end this turn without polling."
+            )
+        )
         result = {
             **result,
             "background_watch": True,
-            "note": "Kadan is watching this T3 Code thread in the background and will wake "
-            "you in this conversation when it finishes or asks a question. Tell the user "
-            "(include the thread link verbatim) and end this turn without polling.",
+            "note": watch_note,
         }
     return _truncate_result(result)

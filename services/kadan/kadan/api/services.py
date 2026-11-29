@@ -25,6 +25,7 @@ from .remote_access_client import RemoteAccessClient
 from .routes.agents.conversations.notes import NoteInput
 from .routes.agents.memories import MemoryUpdate
 from .routes.status import InferenceState, ServiceState, Status
+from .routines_client import RoutinesClient
 from .run_client import RunClient
 from .space_client import SpaceClient
 from .update_client import UpdateClient
@@ -100,6 +101,7 @@ class LocalServices:
         self.space = SpaceClient(self)
         self.updates = UpdateClient(self)
         self.work = WorkClient(self)
+        self.routines = RoutinesClient(self)
         self._bootstrap_lock = asyncio.Lock()
 
     async def json_request(

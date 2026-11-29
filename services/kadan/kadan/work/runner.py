@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4, uuid5
 
 from ..api.config import ServiceError
+from ..api.pydantic_models.routines import ROUTINE_RUN_ORIGIN_CONVERSATION_ID
 from ..api.pydantic_models.work import (
     WorkProject,
     WorkRun,
@@ -307,6 +308,39 @@ class WorkRunner:
             "thread_link": work_thread_markdown_link(thread.id, thread.title),
             "harness": thread.harness,
         }
+        if thread.origin_conversation_id == ROUTINE_RUN_ORIGIN_CONVERSATION_ID:
+            try:
+                await self.services.json_request(
+                    "Tsuchi",
+                    "POST",
+                    f"/api/agents/{thread.origin_agent_key}/routine-runs/"
+                    f"{thread.origin_run_id}/events",
+                    json={
+                        "id": str(event_id),
+                        "idempotency_key": f"work:{thread.id}:{event_id}",
+                        "kind": "work",
+                        "content": json.dumps(enriched, ensure_ascii=False),
+                        "data": enriched,
+                    },
+                )
+                routine_runs = getattr(self.services, "routine_runs", None)
+                if routine_runs is not None and hasattr(routine_runs, "wakeup"):
+                    routine_runs.wakeup.set()
+                return True
+            except ServiceError as error:
+                if error.status in {404, 409}:
+                    logger.info(
+                        "Work routine wakeup for thread %s dropped: %s",
+                        thread.id,
+                        error,
+                    )
+                    return False
+                logger.warning(
+                    "Could not deliver Work routine wakeup for thread %s: %s",
+                    thread.id,
+                    error,
+                )
+                return False
         try:
             await self.services.json_request(
                 "Tsuchi",

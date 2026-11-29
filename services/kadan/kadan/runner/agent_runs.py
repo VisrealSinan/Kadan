@@ -88,6 +88,7 @@ from .tools import (
     GROUP_CHAT_TOOLS_BY_NAME,
     MEMORY_TOOLS,
     PERSONA_TOOLS,
+    ROUTINE_SHARED_TOOLS_BY_NAME,
     TOOLS_BY_NAME,
 )
 from .tools.conversation import GenerateImageArguments, SendMessageArguments
@@ -1836,7 +1837,8 @@ class AgentRuns(RunClient):
         mcp_servers: list[McpServerRecord] | None = None,
     ) -> list[StructuredTool]:
         if is_group_chat_run(run):
-            base = [tool for tool in ALL_TOOLS if tool.name != "send_message"] + list(
+            excluded = {"send_message", *ROUTINE_SHARED_TOOLS_BY_NAME}
+            base = [tool for tool in ALL_TOOLS if tool.name not in excluded] + list(
                 GROUP_CHAT_TOOLS
             )
         else:
