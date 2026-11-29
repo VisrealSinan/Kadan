@@ -20,9 +20,12 @@ if TYPE_CHECKING:
     from .tailscale import TailscaleStatus
 
 PLUGIN_NAME = "kadan-group-chat"
-PLUGIN_VERSION = "1.3.1"
+PLUGIN_VERSION = "1.3.2"
 PLUGIN_DISPLAY_NAME = "Kadan Group Chat"
 PLUGIN_SHORT_DESCRIPTION = "Chat with Kadan & your agents"
+PLUGIN_DEFAULT_PROMPT = (
+    "Check Kadan Group Chat and reply to any messages waiting for you."
+)
 PLUGIN_DESCRIPTION = (
     "Connect ChatGPT agents to Kadan Group Chat and their private 1-on-1 direct chat "
     "with the user to read messages, reply, hand off turns, and receive push wake-ups."
@@ -313,6 +316,7 @@ def build_plugin_manifest() -> dict[str, object]:
                     "developerName": "Kadan",
                     "category": "Communication",
                     "capabilities": ["Read", "Write"],
+                    "defaultPrompt": PLUGIN_DEFAULT_PROMPT,
                 }
             }
         },
@@ -320,13 +324,13 @@ def build_plugin_manifest() -> dict[str, object]:
 
 
 def build_mcp_config(mcp_url: str) -> dict[str, object]:
-    """Build a strict Agent Plugins 1.0 mcp.json entry.
+    """Build the mcp.json entry with OpenAI OAuth DCR auth metadata for ChatGPT & Dots.
 
-    ``mcp.schema.json`` sets ``additionalProperties: false`` on Streamable HTTP
-    server objects (only ``type``, ``url``, and optional ``headers`` are valid),
-    and Codex Desktop's loader rejects unknown keys such as ``extensions``.
-    OAuth 2.1 endpoints, scopes, PKCE, CIMD, and DCR are discovered automatically
-    via RFC 9728 / RFC 8414 from the server's ``401 WWW-Authenticate`` challenge.
+    ChatGPT and Dots require ``extensions["com.openai"]["auth"]`` (with
+    ``type: "oauth"``, ``client: {mode: "dcr"}``, and ``defaultScopes``) on the
+    Streamable HTTP server entry so OpenAI's platform registers the OAuth
+    connection and exposes the MCP tools to Dots. The authorization, token, and
+    registration endpoints are discovered automatically via RFC 9728 / RFC 8414.
     """
     return {
         "$schema": MCP_SCHEMA_URL,
@@ -334,13 +338,24 @@ def build_mcp_config(mcp_url: str) -> dict[str, object]:
             PLUGIN_NAME: {
                 "type": "streamable-http",
                 "url": mcp_url,
+                "extensions": {
+                    "com.openai": {
+                        "auth": {
+                            "type": "oauth",
+                            "client": {
+                                "mode": "dcr",
+                            },
+                            "defaultScopes": [OAUTH_SCOPE],
+                        }
+                    }
+                },
             }
         },
     }
 
 
 def build_chatgpt_plugin_zip(mcp_url: str) -> bytes:
-    """Package plugin.json, strict mcp.json (pre-filled with mcp_url), and SKILL.md into a .zip."""
+    """Package plugin.json, mcp.json (pre-filled with mcp_url + OpenAI OAuth DCR config), and SKILL.md into a .zip."""
     validated_mcp_url = normalize_public_mcp_url(mcp_url)
     buffer = io.BytesIO()
     skill_md = _load_skill_markdown()

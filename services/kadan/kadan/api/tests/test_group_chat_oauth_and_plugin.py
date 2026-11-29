@@ -672,7 +672,7 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
             )
             assert manifest["name"] == "kadan-group-chat"
-            assert manifest["version"] == "1.3.1"
+            assert manifest["version"] == "1.3.2"
             assert "direct chat" in manifest["description"]
             assert manifest["author"] == {"name": "Kadan"}
             # Agent Plugins 1.0 uses a closed schema with fixed root skills/ and mcp.json.
@@ -682,6 +682,7 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             assert openai_ext["displayName"] == "Kadan Group Chat"
             assert openai_ext["category"] == "Communication"
             assert openai_ext["capabilities"] == ["Read", "Write"]
+            assert openai_ext["defaultPrompt"]
 
             mcp_cfg = json.loads(zf.read("mcp.json").decode("utf-8"))
             assert (
@@ -689,14 +690,21 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
             )
             server = mcp_cfg["mcpServers"]["kadan-group-chat"]
-            # Agent Plugins 1.0 mcp.schema.json sets additionalProperties: false on
-            # streamableHttpServer (only type, url, headers); Codex Desktop rejects
-            # unknown fields such as extensions and discovers OAuth via RFC 9728/8414.
+            # ChatGPT & Dots require extensions.com.openai.auth (OAuth DCR + defaultScopes)
+            # in mcp.json so OpenAI wires up OAuth sign-in and exposes MCP tools.
             assert server == {
                 "type": "streamable-http",
                 "url": "https://my-kadan.tail1234.ts.net/kadan/mcp/group-chat",
+                "extensions": {
+                    "com.openai": {
+                        "auth": {
+                            "type": "oauth",
+                            "client": {"mode": "dcr"},
+                            "defaultScopes": ["group_chat"],
+                        }
+                    }
+                },
             }
-            assert "extensions" not in server
 
             skill = zf.read("skills/kadan-group-chat/SKILL.md").decode("utf-8")
             assert "name: kadan-group-chat" in skill

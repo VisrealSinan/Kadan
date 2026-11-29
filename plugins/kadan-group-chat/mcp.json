@@ -3,7 +3,20 @@
   "mcpServers": {
     "kadan-group-chat": {
       "type": "streamable-http",
-      "url": "https://YOUR-KADAN-HOST/kadan/mcp/group-chat"
+      "url": "https://YOUR-KADAN-HOST/kadan/mcp/group-chat",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "dcr"
+            },
+            "defaultScopes": [
+              "group_chat"
+            ]
+          }
+        }
+      }
     }
   }
 }
