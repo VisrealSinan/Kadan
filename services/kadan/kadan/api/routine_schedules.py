@@ -219,6 +219,11 @@ def resolve_timezone(value: str | None) -> tzinfo:
         raise ValueError(f"Unknown timezone: {value}") from None
 
 
+def host_local_timezone() -> tzinfo:
+    """Resolve the host's local tzinfo object."""
+    return resolve_timezone(local_timezone_name())
+
+
 def validate_local_datetime(value: str) -> str:
     stripped = value.strip()
     if not _LOCAL_DATETIME_RE.match(stripped):

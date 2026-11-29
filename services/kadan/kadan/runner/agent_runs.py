@@ -715,6 +715,7 @@ class AgentRuns(RunClient):
                 return
             raise
         self._preempt_memory_queue()
+        self._preempt_heartbeat()
         now = datetime.now(UTC)
         queue_wait = max(0.0, (now - run.created_at).total_seconds())
         logger.info(
@@ -1981,6 +1982,11 @@ class AgentRuns(RunClient):
         memory_queue = getattr(self.services, "memory_queue", None)
         if memory_queue is not None and hasattr(memory_queue, "preempt"):
             memory_queue.preempt()
+
+    def _preempt_heartbeat(self) -> None:
+        heartbeat = getattr(self.services, "heartbeat", None)
+        if heartbeat is not None and hasattr(heartbeat, "preempt"):
+            heartbeat.preempt()
 
     async def save_result(
         self, run: AgentRun, name: str, result: dict, end_run: bool

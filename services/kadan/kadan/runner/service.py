@@ -15,6 +15,7 @@ from .agent_runs import AgentRuns
 from .compaction import IdleCompactor
 from .config import RunnerSettings
 from .group_chat_events import GroupChatWebhookEvents
+from .heartbeat import AgentHeartbeat
 from .image_jobs import ImageJobs
 from .memory_queue import MemoryQueue
 from .pet_jobs import PetJobs
@@ -36,6 +37,10 @@ class RunnerServices(LocalServices):
             runner_id=runner_id,
             worker_id=owner,
             on_triggered=self.routine_runs.wakeup.set,
+        )
+        self.heartbeat = AgentHeartbeat(
+            self,
+            on_wake=self.routine_runs.wakeup.set,
         )
         self.images = ImageJobs(self)
         self.pets = PetJobs(self)
@@ -88,6 +93,9 @@ class AgentRunner:
             memory_queue = getattr(self.services, "memory_queue", None)
             if memory_queue is not None:
                 memory_queue.preempt()
+            heartbeat = getattr(self.services, "heartbeat", None)
+            if heartbeat is not None:
+                heartbeat.preempt()
         by_id = {run.id: run for run in runs}
         for key, (run, task) in list(self.work.items()):
             current = by_id.get(run.id)
@@ -148,12 +156,14 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
     runner = AgentRunner(services, runner_settings)
     services.compactor.set_agent_keys_provider(lambda: runner.assigned_keys)
     services.memory_queue.set_agent_keys_provider(lambda: runner.assigned_keys)
+    services.heartbeat.set_agent_keys_provider(lambda: runner.assigned_keys)
     services.images.start()
     services.pets.start()
     services.t3.start()
     services.group_chat_events.start()
     services.routine_scheduler.start()
     services.routine_runs.start()
+    services.heartbeat.start()
     run_server_work_runner = os.environ.get(
         "KADAN_SERVER_WORK_RUNNER", ""
     ).strip().lower() in {"1", "true", "yes"}
@@ -166,6 +176,7 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
     finally:
         await services.memory_queue.close()
         await services.compactor.close()
+        await services.heartbeat.close()
         if run_server_work_runner:
             await services.work_runner.close()
         await services.routine_scheduler.close()
