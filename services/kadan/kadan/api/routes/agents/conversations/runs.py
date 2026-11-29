@@ -1,8 +1,9 @@
 import asyncio
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from ....config import ServiceError
 from ....pydantic_models.agent_runs import AgentRun, ImageJob
@@ -27,6 +28,9 @@ class ConversationRuns(BaseModel):
     images: list[ImageJobSummary]
     conversation: Resource
     agent_name: str | None = None
+    heartbeat_pulsing: bool = False
+    last_heartbeat_at: datetime | None = None
+    unread_failed_routine_runs: int = Field(default=0, ge=0)
 
 
 @router.post("/api/agents/{key}/conversations/{conversation_id}/runs", status_code=202)
@@ -55,7 +59,36 @@ async def conversation_runs(
             return None
         return agent.name
 
-    runs, images, conversation, agent_name = await asyncio.gather(
+    async def read_heartbeat() -> tuple[bool, datetime | None]:
+        routines = getattr(services, "routines", None)
+        if routines is None or not hasattr(routines, "get_heartbeat_state"):
+            return False, None
+        try:
+            state = await routines.get_heartbeat_state(key)
+        except (ServiceError, ValidationError):
+            return False, None
+        return bool(state.pulsing), state.last_heartbeat_at
+
+    async def read_unread_failed_routine_runs() -> int:
+        routines = getattr(services, "routines", None)
+        if routines is None or not hasattr(routines, "list_routine_runs"):
+            return 0
+        try:
+            page = await routines.list_routine_runs(
+                key, bucket="settled", status="failed", limit=1
+            )
+        except (ServiceError, ValidationError):
+            return 0
+        return max(0, int(page.unread_failed_count))
+
+    (
+        runs,
+        images,
+        conversation,
+        agent_name,
+        (heartbeat_pulsing, last_heartbeat_at),
+        unread_failed_routine_runs,
+    ) = await asyncio.gather(
         services.json_request(
             "Tsuchi", "GET", f"/api/agents/{key}/resources/{conversation_id}/runs"
         ),
@@ -64,6 +97,8 @@ async def conversation_runs(
         ),
         services.resource_of_kinds(key, conversation_id, (ResourceKind.CONVERSATION,)),
         read_agent_name(),
+        read_heartbeat(),
+        read_unread_failed_routine_runs(),
     )
     if not isinstance(runs, list) or not isinstance(images, list):
         raise ServiceError(
@@ -86,6 +121,9 @@ async def conversation_runs(
         images=[ImageJobSummary.model_validate(image) for image in image_records],
         conversation=conversation,
         agent_name=agent_name,
+        heartbeat_pulsing=heartbeat_pulsing,
+        last_heartbeat_at=last_heartbeat_at,
+        unread_failed_routine_runs=unread_failed_routine_runs,
     )
 
 

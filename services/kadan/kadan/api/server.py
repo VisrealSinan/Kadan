@@ -35,6 +35,7 @@ from .routes.agents import (
     memories,
     pets,
     resources,
+    routines,
     workspace,
 )
 from .routes.agents.assets import content
@@ -108,6 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         transcriptions.router,
         agents.router,
         resources.router,
+        routines.router,
         workspace.router,
         memories.router,
         conversations.router,
