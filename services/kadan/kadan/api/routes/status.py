@@ -3,7 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from ..pydantic_models.inference import DownloadState
+from ..pydantic_models.inference import DownloadState, InferenceStage
 
 router = APIRouter()
 
@@ -25,6 +25,8 @@ class InferenceState(BaseModel):
         Literal["unloaded", "loading", "ready", "offloaded", "unloading", "error"]
         | None
     ) = None
+    # Observed active language inference stage from Hikari metrics; null when idle or unknown.
+    inference_stage: InferenceStage | None = None
     # True when a same-precision abliterated Inkling checkpoint is downloaded for hot-swap.
     abliterated_available: bool = False
 

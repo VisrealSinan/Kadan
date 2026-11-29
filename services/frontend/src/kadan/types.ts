@@ -97,6 +97,8 @@ export interface Status {
     download_state?: "not_downloaded" | "downloading" | "cancelling" | "cancelled" | "failed" | "complete" | null;
     /** Whether the selected language model is resident in Hikari; null when unknown. */
     model_state?: "unloaded" | "loading" | "ready" | "offloaded" | "unloading" | "error" | null;
+    /** Active language inference stage reported by Hikari; null when idle or unknown. */
+    inference_stage?: "reading" | "responding" | null;
   };
 }
 export interface AgentRun {

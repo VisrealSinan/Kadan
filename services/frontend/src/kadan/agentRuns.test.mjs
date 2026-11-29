@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, responseProgress, visibleImageJobs } from "./agentRuns.ts";
+import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns.ts";
 
 test("failed responses are never shown as chat outcomes; stopped responses remain historical after newer work", () => {
   const conversation = { id: "chat", messages: [] };
@@ -55,6 +55,76 @@ test("loading clears without treating a resident model as proof of prompt proces
     assert.equal(responseProgress(runs, { state: "ready", model_state }), "Waiting for response…");
   }
   assert.equal(responseProgress(runs, { state: "unavailable", model_state: "loading" }), "Waiting for response…");
+});
+
+test("Reading… is shown only while a running response reports an active reading stage", () => {
+  const running = [{ status: "running" }];
+  assert.equal(
+    responseProgress(running, { state: "ready", model_state: "ready", inference_stage: "reading" }),
+    "Reading…",
+  );
+  assert.equal(
+    responseProgress(running, { state: "ready", model_state: "ready", inference_stage: "responding" }),
+    "Waiting for response…",
+  );
+  assert.equal(
+    responseProgress(running, { state: "ready", model_state: "loading", inference_stage: "reading" }),
+    "Getting the chat model ready…",
+  );
+  assert.equal(
+    responseProgress([{ status: "queued" }], { state: "ready", model_state: "ready", inference_stage: "reading" }),
+    "Response queued…",
+  );
+  assert.equal(
+    responseProgress(running, { state: "unavailable", model_state: "ready", inference_stage: "reading" }),
+    "Waiting for response…",
+  );
+});
+
+test("message receipt transitions from Sending… to Delivered to Read only when the message's run starts or completes", () => {
+  const outgoing = { id: "u1", role: "user" };
+  const saved = { id: "u1", role: "user" };
+  const readyHikari = { state: "ready", model_state: "ready" };
+
+  assert.equal(messageReceipt("chat", [], -1, null, [], readyHikari), null);
+  assert.equal(messageReceipt("chat", [outgoing], 0, outgoing, [], readyHikari), "Sending…");
+  assert.equal(messageReceipt("chat", [saved], 0, null, [], readyHikari), "Delivered");
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "queued" }], readyHikari),
+    "Delivered",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running" }], { state: "ready", model_state: "loading" }),
+    "Delivered",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running" }], { state: "model_required", download_state: "downloading" }),
+    "Delivered",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "running" }], readyHikari),
+    "Read",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "completed" }], readyHikari),
+    "Read",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "cancelled" }], readyHikari),
+    "Delivered",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "u1", status: "failed" }], readyHikari),
+    "Delivered",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "other", trigger_message_id: "u1", status: "completed" }], readyHikari),
+    "Delivered",
+  );
+  assert.equal(
+    messageReceipt("chat", [saved], 0, null, [{ conversation_id: "chat", trigger_message_id: "older", status: "completed" }], readyHikari),
+    "Delivered",
+  );
 });
 
 test("a completed image stays pending delivery until its message is saved", () => {

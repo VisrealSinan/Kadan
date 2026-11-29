@@ -10,7 +10,7 @@ import { useAgentPet } from "./PetContext";
 import { agentPath, api } from "./api";
 import type { PetState } from "./pet";
 import type { AgentRun, Asset, ImageJob, Message, Resource, RunSnapshot, Status } from "./types";
-import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, responseProgress, visibleImageJobs } from "./agentRuns";
+import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns";
 import { randomUuid } from "./uuid";
 import { ChatAttachments } from "./attachments";
 import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPending, queueSend, readPending, type PendingMessage } from "./outbox";
@@ -187,12 +187,7 @@ export default function Chat({
   const hidden = items.length - visible.length;
   let lastUser = visible.length - 1;
   while (lastUser >= 0 && visible[lastUser].role !== "user") lastUser--;
-  const receipt =
-    lastUser < 0
-      ? null
-      : visible[lastUser] === outgoing
-        ? "Sending…"
-        : "Delivered";
+  const receipt = messageReceipt(chain.id, visible, lastUser, outgoing, runs, status?.hikari);
 
   useLayoutEffect(() => {
     followLatest.current = true;
@@ -599,7 +594,7 @@ export default function Chat({
                   )}
                 </article>
                 {index === lastUser && receipt && (
-                  <p className="receipt" aria-live="polite">
+                  <p className="receipt" data-state={receipt === "Read" ? "read" : undefined} aria-live="polite">
                     {receipt}
                   </p>
                 )}

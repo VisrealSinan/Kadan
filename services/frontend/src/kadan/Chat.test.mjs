@@ -14,8 +14,8 @@ const chain = { id: "conversation", version: 1, messages: [] };
 const message = (id, role, content) => ({
   id, role, content, created_at: "2026-10-23T10:00:00Z", resource_ids: [], attachment_ids: [], sources: [],
 });
-const run = (id, status, error = null) => ({
-  id, status, error, conversation_id: chain.id, created_at: "2026-10-23T10:00:00Z",
+const run = (id, status, error = null, trigger_message_id = null) => ({
+  id, status, error, trigger_message_id, conversation_id: chain.id, created_at: "2026-10-23T10:00:00Z",
 });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -259,7 +259,7 @@ test("replacing the conversation hides its old outcomes while the new poll waits
 for (const generate of [true, false]) {
   test(`${generate ? "queued message B" : "saved note"} stays Delivered when an older response A arrives later`, async () => {
     const first = message("first", "user", "Question A");
-    const view = await chat([run("A", "running")], { ...chain, messages: [first] });
+    const view = await chat([run("A", "running", null, first.id)], { ...chain, messages: [first] });
     const finishSend = view.holdSend();
     const content = generate ? "    Question B\n" : "    A note for later\n";
     view.composer().onChange(content);
@@ -272,12 +272,12 @@ for (const generate of [true, false]) {
     assert.equal("references" in view.requests.at(-1).body, false);
     assert.equal("persona_id" in view.requests.at(-1).body, false);
     const saved = { ...chain, version: 2, messages: [first, message("sent-message", "user", content)] };
-    const queued = run("B", "queued");
+    const queued = run("B", "queued", null, "sent-message");
     finishSend(generate ? { run: queued, conversation: saved } : saved);
     await settle();
     view.render();
     assert.deepEqual(view.receipts(), ["Delivered"]);
-    await view.poll(generate ? [run("A", "completed"), queued] : [run("A", "completed")], {
+    await view.poll(generate ? [run("A", "completed", null, first.id), queued] : [run("A", "completed", null, first.id)], {
       ...saved, version: 3, messages: [...saved.messages, message("reply-A", "assistant", "Reply to question A")],
     });
     assert.deepEqual(view.receipts(), ["Delivered"]);
@@ -285,14 +285,16 @@ for (const generate of [true, false]) {
   });
 }
 
-test("confirmed messages are Delivered before and after a normal reply", async () => {
+test("confirmed messages transition from Delivered to Read when their run starts or completes", async () => {
   const question = message("question", "user", "A saved question");
-  const view = await chat([run("answer", "queued")], { ...chain, messages: [question] });
+  const view = await chat([run("answer", "queued", null, question.id)], { ...chain, messages: [question] });
   assert.deepEqual(view.receipts(), ["Delivered"]);
-  await view.poll([run("answer", "completed")], {
+  await view.poll([run("answer", "running", null, question.id)], { ...chain, version: 1, messages: [question] });
+  assert.deepEqual(view.receipts(), ["Read"]);
+  await view.poll([run("answer", "completed", null, question.id)], {
     ...chain, version: 2, messages: [question, message("reply", "assistant", "An answer")],
   });
-  assert.deepEqual(view.receipts(), ["Delivered"]);
+  assert.deepEqual(view.receipts(), ["Read"]);
 });
 
 test("assistant-only history has no user delivery receipt", async () => {

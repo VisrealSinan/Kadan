@@ -1,4 +1,6 @@
-import type { AgentRun, Asset, ImageJob, Resource, Status } from "./types.ts";
+import type { AgentRun, Asset, ImageJob, Message, Resource, Status } from "./types.ts";
+
+export type MessageReceipt = "Sending…" | "Delivered" | "Read";
 
 export const activeRun = (run: AgentRun) => run.status === "queued" || run.status === "running";
 export const cancellableImage = (job: ImageJob) => job.status === "queued" || job.status === "running";
@@ -11,6 +13,33 @@ export function currentResponseOutcome(conversation: Resource, runs: AgentRun[])
   return latest;
 }
 
+export function messageReceipt(
+  conversationId: string,
+  visible: Message[],
+  lastUserIndex: number,
+  outgoing: Message | null,
+  runs: AgentRun[],
+  hikari: Status["hikari"] | undefined,
+): MessageReceipt | null {
+  if (lastUserIndex < 0) return null;
+  const lastUser = visible[lastUserIndex];
+  if (!lastUser) return null;
+  if (lastUser === outgoing) return "Sending…";
+
+  const waitingForModel =
+    (hikari?.state === "model_required" && hikari.download_state === "downloading") ||
+    (hikari?.state === "ready" && hikari.model_state === "loading");
+
+  const readByRun = runs.some((run) => {
+    if (run.conversation_id !== conversationId) return false;
+    if (run.trigger_message_id !== lastUser.id) return false;
+    if (run.status === "completed") return true;
+    return run.status === "running" && !waitingForModel;
+  });
+
+  return readByRun ? "Read" : "Delivered";
+}
+
 export function responseProgress(runs: AgentRun[], hikari: Status["hikari"] | undefined): string | null {
   if (!runs.some(activeRun)) return null;
   if (hikari?.state === "model_required" && hikari.download_state === "downloading")
@@ -18,6 +47,8 @@ export function responseProgress(runs: AgentRun[], hikari: Status["hikari"] | un
   if (!runs.some((run) => run.status === "running")) return "Response queued…";
   if (hikari?.state === "ready" && hikari.model_state === "loading")
     return "Getting the chat model ready…";
+  if (hikari?.state === "ready" && hikari.inference_stage === "reading")
+    return "Reading…";
   return "Waiting for response…";
 }
 
