@@ -604,7 +604,7 @@ def test_memory_queue_gate_yes_extracts_memories_updates_persona_and_preserves_s
     )
 
 
-def test_memory_queue_skips_active_runs_and_uses_fallback_for_subscriptions(tmp_path):
+def test_memory_queue_skips_active_runs_and_uses_local_decisions_when_idle(tmp_path):
     instructions = tmp_path / "AGENT.md"
     instructions.write_text("Base instructions.")
     base = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
@@ -623,11 +623,11 @@ def test_memory_queue_skips_active_runs_and_uses_fallback_for_subscriptions(tmp_
     assert asyncio.run(queue.poll_once()) == 0
     fake_inf.evaluate_decisions.assert_not_awaited()
 
-    # Once idle with subscription language provider (model_id=None), passes use_local_decisions=False.
+    # Once idle, calls Hikari's local /v1/decisions directly without fallback flags.
     boundary.active_runs = []
-    boundary.status = SimpleNamespace(state="ready", model_id=None, context_limit=32768)
     assert asyncio.run(queue.poll_once()) == 1
-    assert fake_inf.evaluate_decisions.await_args.kwargs["use_local_decisions"] is False
+    fake_inf.evaluate_decisions.assert_awaited_once()
+    assert fake_inf.evaluate_decisions.await_args.kwargs == {}
 
 
 def test_memory_queue_idle_debounce_waits_for_idle_delay_before_extracting(tmp_path):

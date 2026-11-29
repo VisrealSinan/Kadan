@@ -992,7 +992,7 @@ def test_generated_image_rejects_unbounded_capacity_hint(capacity):
         )
 
 
-def test_initial_pet_artwork_explicitly_uses_local_generation():
+def test_initial_pet_artwork_uses_local_generation_without_provider_override():
     async def run():
         services = Storage()
         services.client.post = AsyncMock(
@@ -1008,7 +1008,9 @@ def test_initial_pet_artwork_explicitly_uses_local_generation():
             )
         )
         await PetJobs(services).image(uuid4(), "fox", None, IMAGE_MODEL)
-        assert services.client.post.call_args.kwargs["json"]["provider"] == "local"
+        payload = services.client.post.call_args.kwargs["json"]
+        assert payload["model_id"] == IMAGE_MODEL
+        assert "provider" not in payload
 
     asyncio.run(run())
 
