@@ -176,6 +176,7 @@ class GroupChatRoomSnapshot(BaseModel):
     has_more: bool = False
     turn_cap_reached: bool = False
     mcp_url: str
+    public_url: str | None = None
 
 
 class GroupChatCreateExternalParticipantRequest(BaseModel):

@@ -73,6 +73,8 @@ from .models import (
     PetManifest,
     PetReferenceMode,
     PetState,
+    RemoteAccessSettings,
+    RemoteAccessSettingsUpdate,
     RequestReference,
     Resource,
     ResourceInput,
@@ -1165,5 +1167,15 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     @router.delete("/owner-auth/sessions", response_model=OwnerSessionsRevoked)
     def revoke_all_owner_sessions(except_session_id: UUID | None = None):
         return repository.revoke_all_owner_sessions(except_session_id=except_session_id)
+
+    # ── Remote Access Settings ───────────────────────────────────────────────
+
+    @router.get("/remote-access", response_model=RemoteAccessSettings)
+    def get_remote_access_settings():
+        return repository.get_remote_access_settings()
+
+    @router.put("/remote-access", response_model=RemoteAccessSettings)
+    def update_remote_access_settings(value: RemoteAccessSettingsUpdate):
+        return repository.update_remote_access_settings(value)
 
     return router

@@ -567,3 +567,11 @@ def test_path_normalization_blocks_double_slash_and_traversal_bypasses():
         assert (
             client.get("/kadan/mcp/group-chat/extra", headers=funnel).status_code == 404
         )
+        # Guided Tailscale remote-access management routes are never reachable over Funnel.
+        for method, path in (
+            ("GET", "/kadan/api/remote-access/status"),
+            ("POST", "/kadan/api/remote-access/tailscale/login"),
+            ("POST", "/kadan/api/remote-access/tailscale/sharing"),
+        ):
+            assert client.request(method, path, headers=funnel).status_code == 404
+            assert client.request(method, path, headers=remote).status_code == 401

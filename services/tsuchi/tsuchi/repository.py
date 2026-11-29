@@ -76,6 +76,8 @@ from .models import (
     PetRejection,
     PetState,
     ReferenceSnapshot,
+    RemoteAccessSettings,
+    RemoteAccessSettingsUpdate,
     RequestReference,
     Resource,
     ResourceInput,
@@ -416,6 +418,11 @@ class Repository:
                 );
                 CREATE INDEX IF NOT EXISTS owner_sessions_active
                     ON owner_sessions(revoked_at, expires_at);
+                CREATE TABLE IF NOT EXISTS remote_access_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    updated_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                );
             """)
             # Serialize the additive migration for existing storage volumes.
             db.execute("BEGIN IMMEDIATE")
@@ -5562,3 +5569,81 @@ class Repository:
                     (now,),
                 )
             return OwnerSessionsRevoked(revoked=max(0, cursor.rowcount))
+
+    # ── Remote Access Settings ───────────────────────────────────────────────
+
+    def get_remote_access_settings(self) -> RemoteAccessSettings:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT data FROM remote_access_settings WHERE id = 1"
+            ).fetchone()
+            return (
+                RemoteAccessSettings.model_validate_json(row[0])
+                if row
+                else RemoteAccessSettings()
+            )
+
+    def update_remote_access_settings(
+        self, value: RemoteAccessSettingsUpdate
+    ) -> RemoteAccessSettings:
+        with self.connect(write=True) as db:
+            row = db.execute(
+                "SELECT data FROM remote_access_settings WHERE id = 1"
+            ).fetchone()
+            current = (
+                RemoteAccessSettings.model_validate_json(row[0])
+                if row
+                else RemoteAccessSettings()
+            )
+            now = utc_now()
+            updated = current.model_copy(
+                update={
+                    "public_url": (
+                        None
+                        if value.clear_public_url
+                        else (
+                            value.public_url
+                            if value.public_url is not None
+                            else current.public_url
+                        )
+                    ),
+                    "tailnet_url": (
+                        None
+                        if value.clear_tailnet_url
+                        else (
+                            value.tailnet_url
+                            if value.tailnet_url is not None
+                            else current.tailnet_url
+                        )
+                    ),
+                    "provider": (
+                        None
+                        if value.clear_provider
+                        else (
+                            value.provider
+                            if value.provider is not None
+                            else current.provider
+                        )
+                    ),
+                    "tailscale_serve_enabled": (
+                        value.tailscale_serve_enabled
+                        if value.tailscale_serve_enabled is not None
+                        else current.tailscale_serve_enabled
+                    ),
+                    "tailscale_funnel_enabled": (
+                        value.tailscale_funnel_enabled
+                        if value.tailscale_funnel_enabled is not None
+                        else current.tailscale_funnel_enabled
+                    ),
+                    "updated_at": now,
+                }
+            )
+            db.execute(
+                """INSERT INTO remote_access_settings (id, updated_at, data)
+                VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    data = excluded.data""",
+                (now.isoformat(), updated.model_dump_json()),
+            )
+            return updated

@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from pydantic import (
@@ -1840,3 +1841,77 @@ class OwnerSessionResolve(Model):
 
 class OwnerSessionsRevoked(Model):
     revoked: int = Field(ge=0)
+
+
+# ── Remote Access Settings ────────────────────────────────────────────────────
+
+RemoteAccessProvider = Literal["tailscale", "manual"]
+
+
+def _normalize_https_base_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    parsed = urlsplit(stripped)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("Remote access address must be an https:// URL")
+    if parsed.username or parsed.password:
+        raise ValueError("Remote access address cannot include credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Remote access address cannot include query or fragment")
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("Remote access address has an invalid port") from error
+    host = parsed.hostname.lower().rstrip(".")
+    if not host:
+        raise ValueError("Remote access address must include a host name")
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and port != 443:
+        netloc = f"{netloc}:{port}"
+    path = parsed.path.rstrip("/")
+    return f"https://{netloc}{path}"
+
+
+class RemoteAccessSettings(Model):
+    """Persisted remote-access HTTPS endpoints and Tailscale state."""
+
+    public_url: str | None = Field(default=None, max_length=2000)
+    tailnet_url: str | None = Field(default=None, max_length=2000)
+    provider: RemoteAccessProvider | None = None
+    tailscale_serve_enabled: bool = False
+    tailscale_funnel_enabled: bool = False
+    updated_at: datetime | None = None
+
+    @field_validator("public_url", "tailnet_url")
+    @classmethod
+    def valid_remote_url(cls, value: str | None) -> str | None:
+        return _normalize_https_base_url(value)
+
+
+class RemoteAccessSettingsUpdate(Model):
+    public_url: str | None = Field(default=None, max_length=2000)
+    clear_public_url: bool = False
+    tailnet_url: str | None = Field(default=None, max_length=2000)
+    clear_tailnet_url: bool = False
+    provider: RemoteAccessProvider | None = None
+    clear_provider: bool = False
+    tailscale_serve_enabled: bool | None = None
+    tailscale_funnel_enabled: bool | None = None
+
+    @field_validator("public_url", "tailnet_url")
+    @classmethod
+    def valid_remote_url(cls, value: str | None) -> str | None:
+        return _normalize_https_base_url(value)
+
+    @model_validator(mode="after")
+    def validate_clear_flags(self) -> Self:
+        if self.public_url is not None and self.clear_public_url:
+            raise ValueError("Set public_url or clear_public_url, not both")
+        if self.tailnet_url is not None and self.clear_tailnet_url:
+            raise ValueError("Set tailnet_url or clear_tailnet_url, not both")
+        if self.provider is not None and self.clear_provider:
+            raise ValueError("Set provider or clear_provider, not both")
+        return self

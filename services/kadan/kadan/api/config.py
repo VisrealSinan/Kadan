@@ -19,8 +19,18 @@ class Settings(BaseSettings):
     server_control_token: str | None = None
     local_auth_token: str | None = None
     session_cookie: str | None = None
+    server_port: int | None = None
     update_repo: str = "ghalrym/Kadan"
     update_api_url: str | None = None
+
+    @field_validator("server_port")
+    @classmethod
+    def valid_server_port(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        if not 1 <= value <= 65535:
+            raise ValueError("Server port must be between 1 and 65535")
+        return value
 
     @field_validator("tsuchi_url", "hikari_url")
     @classmethod

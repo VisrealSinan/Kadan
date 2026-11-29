@@ -22,6 +22,7 @@ from .routes import (
     health,
     mcp,
     profile,
+    remote_access,
     runners,
     status,
     transcriptions,
@@ -40,6 +41,7 @@ from .routes.agents.assets import content
 from .routes.agents.conversations import notes, results, runs
 from .routes.agents.space import folders, items, pages, slides, trash
 from .services import LocalServices
+from .tailscale import TailscaleManager
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -60,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers=default_headers,
         ) as client:
             app.state.services = LocalServices(client, config)
+            app.state.tailscale_manager = TailscaleManager()
             app.state.group_chat_rate_limiter = GroupChatRateLimiter()
             app.state.owner_login_rate_limiter = OwnerLoginRateLimiter()
             app.state.group_chat_oauth_register_limiter = PublicEndpointRateLimiter(
@@ -77,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 yield
             finally:
+                await app.state.tailscale_manager.close()
                 await shutdown(provider)
 
     app = FastAPI(title="Kadan", version="0.1.0", lifespan=lifespan)
@@ -91,6 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for router in (
         health.router,
         auth.router,
+        remote_access.router,
         runners.router,
         status.router,
         updates.router,

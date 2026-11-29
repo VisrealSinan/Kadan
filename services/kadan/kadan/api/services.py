@@ -20,6 +20,7 @@ from .pydantic_models.inference import (
     HikariSubscriptions,
 )
 from .pydantic_models.resources import Agent, Memory, Message, Resource, ResourceKind
+from .remote_access_client import RemoteAccessClient
 from .routes.agents.conversations.notes import NoteInput
 from .routes.agents.memories import MemoryUpdate
 from .routes.status import InferenceState, ServiceState, Status
@@ -93,6 +94,7 @@ class LocalServices:
         self.mcp = McpClient(self)
         self.group_chat = GroupChatClient(self)
         self.owner_auth = OwnerAuthClient(self)
+        self.remote_access = RemoteAccessClient(self)
         self.conversations = ConversationClient(self)
         self.space = SpaceClient(self)
         self.updates = UpdateClient(self)

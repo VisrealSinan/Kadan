@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Laptop, LogOut, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
+import TailscaleSetupSection from "./TailscaleSetupSection";
 import {
   changeOwnerPassword,
   deleteOwnerPassword,
@@ -34,6 +35,7 @@ export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [revokeOthers, setRevokeOthers] = useState(true);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const setupPasswordInputRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -250,6 +252,7 @@ export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
             <label className="remote-access-field">
               <span>New owner password</span>
               <input
+                ref={setupPasswordInputRef}
                 type="password"
                 autoComplete="new-password"
                 minLength={8}
@@ -499,6 +502,18 @@ export default function RemoteAccessSettings({ variant = "kadan" }: Props) {
             </div>
           )}
         </div>
+      )}
+      {status && (
+        <TailscaleSetupSection
+          ownerPasswordConfigured={status.configured}
+          onFocusPasswordSetup={() => {
+            setupPasswordInputRef.current?.scrollIntoView({
+              behavior: "smooth",
+              block: "center",
+            });
+            setupPasswordInputRef.current?.focus();
+          }}
+        />
       )}
     </section>
   );

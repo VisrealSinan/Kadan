@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
@@ -40,6 +41,30 @@ async def _user_display_name(services) -> str:
     return profile.display_name
 
 
+async def _saved_public_url(services) -> str | None:
+    remote_access = getattr(services, "remote_access", None)
+    if remote_access is None:
+        return None
+    try:
+        saved = await remote_access.get_settings()
+    except ServiceError:
+        return None
+    raw = saved.get("public_url") if isinstance(saved, dict) else None
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def _is_local_url(url: str) -> bool:
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme.lower() != "https" or host in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "testserver",
+    }
+
+
 @router.get("/chatgpt-plugin.zip")
 async def download_chatgpt_plugin_zip(
     request: Request,
@@ -51,7 +76,18 @@ async def download_chatgpt_plugin_zip(
             public_url, mount_prefix=_request_mount_prefix(request)
         )
     else:
-        mcp_url = _group_chat_mcp_url(request)
+        default_mcp_url = _group_chat_mcp_url(request)
+        saved_url = (
+            await _saved_public_url(request.app.state.services)
+            if _is_local_url(default_mcp_url)
+            else None
+        )
+        if saved_url:
+            mcp_url = normalize_public_mcp_url(
+                saved_url, mount_prefix=_request_mount_prefix(request)
+            )
+        else:
+            mcp_url = default_mcp_url
     archive = build_chatgpt_plugin_zip(mcp_url)
     return Response(
         content=archive,
@@ -77,6 +113,7 @@ async def get_group_chat_snapshot(
     page = await services.group_chat.list_messages(
         room.id, after_seq=after_seq, before_seq=before_seq, limit=limit
     )
+    saved_public = await _saved_public_url(services)
     return GroupChatRoomSnapshot(
         room=page.room,
         participants=participants,
@@ -86,6 +123,7 @@ async def get_group_chat_snapshot(
         turn_cap_reached=page.room.consecutive_agent_turns
         >= page.room.max_consecutive_agent_turns,
         mcp_url=_group_chat_mcp_url(request),
+        public_url=saved_public,
     )
 
 

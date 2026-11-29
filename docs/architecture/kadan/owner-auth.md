@@ -1,6 +1,6 @@
 # Owner authentication for remote access
 
-See [Security and remote access](../../user-expectations/security.md) for the user-facing expectations.
+See [Security and remote access](../../user-expectations/security.md) for the user-facing expectations, and [Guided Tailscale and Funnel setup](tailscale.md) for how Kadan manages Tailscale Serve and Funnel on the host computer.
 
 ## Trust boundary (local vs remote)
 

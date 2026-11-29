@@ -67,6 +67,7 @@ export interface GroupChatSnapshot {
   has_more: boolean;
   turn_cap_reached: boolean;
   mcp_url: string;
+  public_url?: string | null;
 }
 
 /** The private chat with one external agent, as listed in the sidebar. */

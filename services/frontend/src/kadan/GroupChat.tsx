@@ -537,11 +537,14 @@ export default function GroupChat({
     }
   }
 
+  const savedPublicUrl = snapshot?.public_url?.trim() || "";
+  const effectivePublicUrlInput = publicUrlInput.trim() || savedPublicUrl;
   const effectiveMcpUrl = snapshot?.mcp_url
-    ? resolvePluginMcpUrl(snapshot.mcp_url, publicUrlInput)
+    ? resolvePluginMcpUrl(snapshot.mcp_url, effectivePublicUrlInput)
     : "";
   const needsPublicUrl = !!snapshot?.mcp_url && isLocalMcpUrl(snapshot.mcp_url);
-  const chatgptPluginHref = pluginDownloadHref(needsPublicUrl ? publicUrlInput : "");
+  const usingSavedPublicUrl = needsPublicUrl && !publicUrlInput.trim() && !!savedPublicUrl;
+  const chatgptPluginHref = pluginDownloadHref(needsPublicUrl ? effectivePublicUrlInput : "");
 
   function updatePublicUrlInput(next: string) {
     setPublicUrlInput(next);
@@ -1237,14 +1240,22 @@ export default function GroupChat({
                 {needsPublicUrl && (
                   <label className="gc-field">
                     <span className="field-hint">
-                      Public HTTPS address (required for ChatGPT)
+                      {usingSavedPublicUrl
+                        ? "Public HTTPS address (detected automatically from Remote access)"
+                        : "Public HTTPS address (required for ChatGPT)"}
                     </span>
                     <input
                       type="url"
                       value={publicUrlInput}
                       onChange={(e) => updatePublicUrlInput(e.target.value)}
-                      placeholder="https://kadan.example.com"
+                      placeholder={savedPublicUrl || "https://kadan.example.com"}
                     />
+                    {!effectivePublicUrlInput && (
+                      <span className="field-hint">
+                        Turn on Public link for external apps under Settings → Remote access to
+                        fill this in automatically.
+                      </span>
+                    )}
                   </label>
                 )}
                 <a

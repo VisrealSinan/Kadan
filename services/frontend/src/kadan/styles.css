@@ -5884,3 +5884,145 @@ dialog.persona-modal {
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+.tailscale-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.tailscale-setup h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.tailscale-address-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ok) 32%, var(--line));
+  background: color-mix(in srgb, var(--ok) 6%, var(--raised));
+}
+.tailscale-address-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tailscale-activation-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--raised));
+}
+.tailscale-activation-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+.tailscale-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tailscale-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--raised) 40%, transparent);
+}
+.tailscale-step.is-done {
+  border-color: color-mix(in srgb, var(--ok) 25%, var(--line));
+}
+.tailscale-step.is-current {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--raised));
+}
+.tailscale-step.is-warning {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 8%, var(--raised));
+}
+.tailscale-step-marker {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--raised);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  margin-top: 1px;
+}
+.tailscale-step.is-done .tailscale-step-marker {
+  color: var(--ok);
+  border-color: transparent;
+  background: transparent;
+}
+.tailscale-step.is-current .tailscale-step-marker {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+}
+.tailscale-step.is-warning .tailscale-step-marker {
+  color: var(--warn);
+  border-color: transparent;
+  background: transparent;
+}
+.tailscale-step-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tailscale-step-title {
+  font-size: 14px;
+  color: var(--text);
+}
+.tailscale-step-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tailscale-mode-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tailscale-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+}
+.tailscale-mode-card.is-active {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
+  background: color-mix(in srgb, var(--ok) 6%, var(--bg));
+}
+.tailscale-mode-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
