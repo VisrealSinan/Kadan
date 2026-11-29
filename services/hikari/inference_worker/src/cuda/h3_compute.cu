@@ -8,6 +8,7 @@
 #include <future>
 #include <limits>
 #include <map>
+#include <mma.h>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -1167,6 +1168,7 @@ public:
         std::size_t capacity = 0, valid = 0, width = 0;
         Handle reservation = 0;
         bool fp16 = false;
+        std::size_t row_bytes = 0;
     };
 
     std::map<std::uint64_t, KvMirror> mirrors;
@@ -1322,13 +1324,18 @@ public:
         std::size_t positions,
         std::size_t width,
         bool use_fp16 = false,
-        std::size_t max_positions = 0
+        std::size_t max_positions = 0,
+        std::size_t row_bytes_override = 0
     ) {
+        const std::size_t elem_bytes = use_fp16 ? sizeof(__half) : sizeof(float);
+        const std::size_t row_bytes =
+            row_bytes_override ? row_bytes_override : (width * elem_bytes);
         auto& m = mirrors[layer];
-        if (m.width != width || m.fp16 != use_fp16) {
+        if (m.width != width || m.fp16 != use_fp16 || m.row_bytes != row_bytes) {
             release_mirror(m);
             m.width = width;
             m.fp16 = use_fp16;
+            m.row_bytes = row_bytes;
         }
         if (m.capacity >= positions)
             return &m;
@@ -1338,25 +1345,21 @@ public:
                 cap = std::max(positions, max_positions);
             return cap;
         };
-        auto capacity =
-            clamp_cap(std::max<std::size_t>({aligned_pos, 2 * m.capacity, 256}));
-        const std::size_t elem_bytes = use_fp16 ? sizeof(__half) : sizeof(float);
+        const std::size_t grow_cap =
+            m.capacity >= 4096 ? (m.capacity + 2048) : (2 * m.capacity);
+        auto capacity = clamp_cap(std::max<std::size_t>({aligned_pos, grow_cap, 256}));
         float* data = nullptr;
         Handle reservation = 0;
-        if (!admit_state(Bytes(2) * capacity * width * elem_bytes, data, reservation)) {
+        if (!admit_state(Bytes(2) * capacity * row_bytes, data, reservation)) {
             // Fall back to smaller growth steps before giving up when VRAM is tight.
             const std::size_t step_cap =
                 clamp_cap(std::max<std::size_t>(aligned_pos, m.capacity + 1024));
             if (step_cap < capacity
-                && admit_state(
-                    Bytes(2) * step_cap * width * elem_bytes, data, reservation
-                )) {
+                && admit_state(Bytes(2) * step_cap * row_bytes, data, reservation)) {
                 capacity = step_cap;
             } else if (
                 positions < capacity
-                && admit_state(
-                    Bytes(2) * positions * width * elem_bytes, data, reservation
-                )
+                && admit_state(Bytes(2) * positions * row_bytes, data, reservation)
             ) {
                 capacity = positions;
             } else {
@@ -1369,23 +1372,20 @@ public:
             const auto* src_bytes = reinterpret_cast<const std::byte*>(m.data);
             checked(
                 cuda_trace::copy(
-                    dst_bytes,
-                    src_bytes,
-                    valid * width * elem_bytes,
-                    cudaMemcpyDeviceToDevice
+                    dst_bytes, src_bytes, valid * row_bytes, cudaMemcpyDeviceToDevice
                 )
             );
             checked(
                 cuda_trace::copy(
-                    dst_bytes + capacity * width * elem_bytes,
-                    src_bytes + m.capacity * width * elem_bytes,
-                    valid * width * elem_bytes,
+                    dst_bytes + capacity * row_bytes,
+                    src_bytes + m.capacity * row_bytes,
+                    valid * row_bytes,
                     cudaMemcpyDeviceToDevice
                 )
             );
         }
         release_mirror(m);
-        m = {data, capacity, valid, width, reservation, use_fp16};
+        m = {data, capacity, valid, width, reservation, use_fp16, row_bytes};
         return &m;
     }
 
@@ -2065,10 +2065,15 @@ class Compute final : public DenseCompute {
                         const auto& ops =
                             static_cast<CudaDeviceOperations&>(workspace.operations());
                         state[devices_[i] + 1] += workspace.retained_bytes();
-                        for (const auto& [layer, mirror] : ops.mirrors)
+                        for (const auto& [layer, mirror] : ops.mirrors) {
+                            const std::size_t rbytes =
+                                mirror.row_bytes ? mirror.row_bytes
+                                                 : (mirror.width
+                                                    * (mirror.fp16 ? sizeof(__half)
+                                                                   : sizeof(float)));
                             state[devices_[i] + 1] +=
-                                Bytes(2) * mirror.capacity * mirror.width
-                                * (mirror.fp16 ? sizeof(__half) : sizeof(float));
+                                Bytes(2) * mirror.capacity * rbytes;
+                        }
                         for (const auto& [layer, recurrent] : ops.recurrent)
                             state[devices_[i] + 1] += recurrent.floats * sizeof(float);
                         for (const auto& [layer, rel] : ops.rel_biases)

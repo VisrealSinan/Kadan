@@ -2335,16 +2335,17 @@ std::size_t inkling2_loop_state_bytes(std::size_t context) {
 
 std::size_t
 inkling2_loop_device_state_bytes(std::size_t context, bool include_boundaries) {
-    // Mirrored KV caches stay in FP16 (2 bytes/value); short-conv state,
-    // relative-position bias tables and small resident layer params stay F32.
-    // Includes 2 bounded GPU boundary snapshots (40 FP16 SWA windows + 48 conv
-    // states each) on the full-resident path for zero-reupload prefix rewind;
-    // hybrid mode skips boundary snapshots to maximize resident expert layers.
+    // Mirrored GPU KV caches use Q8_0 (1088 B/row per K/V half, ~47% smaller
+    // than FP16); short-conv state, relative-position bias tables and small
+    // resident layer params stay F32. Includes 2 bounded GPU boundary snapshots
+    // (40 Q8_0 SWA windows + 48 conv states each) on the full-resident path for
+    // zero-reupload prefix rewind; hybrid mode skips boundary snapshots to
+    // maximize resident expert layers.
     std::size_t total = 0;
     for (std::size_t s = 0; s < n_slots; ++s) {
         const std::size_t cap =
             is_swa_phys(slot_phys(s)) ? 2 * slot_kv_capacity(s, context) : context;
-        total += 2 * cap * n_embd_k_gqa * sizeof(std::uint16_t);
+        total += 2 * cap * InklingGeometry::kv_q8_row_bytes;
         total += n_conv_hist * n_conv_channels * sizeof(float);
     }
     if (include_boundaries)

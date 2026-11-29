@@ -33,10 +33,56 @@ constexpr float kSituBeta = 4.0f;
 constexpr float kSituLinearBeta = 25.0f;
 constexpr float kFinalSoftcap = 30.0f;
 
-constexpr std::size_t kAttnPartialBytes = 32ULL * 1024 * 1024;
+constexpr std::size_t kAttnPartialBytes = 8ULL * 1024 * 1024;
 constexpr std::size_t kBlasWorkspaceBytes = 8ULL * 1024 * 1024;
 constexpr std::size_t kRoutingMetaBytes = 2ULL * 1024 * 1024;
 constexpr unsigned kMaxOutputChunks = 64;
+constexpr unsigned kDecodeSwaSplits = 8u;
+constexpr unsigned kDecodeFullSplits = 32u;
+
+// GPU Q8_0 <-> FP16 KV mirror conversion kernels for fast sync_to_host / sync_from_host
+// (eliminates ~1s single-threaded host conversion on 4K+ context checkpoint restores).
+// Grid: n_rows blocks, Block: 256 threads (8 warps).
+__global__ void inkling_kv_q8_to_fp16_kernel(
+    const unsigned char* __restrict__ src_q8, __half* __restrict__ dst_fp16
+) {
+    const unsigned row = blockIdx.x;
+    const unsigned char* row_p = src_q8 + std::size_t(row) * G::kv_q8_row_bytes;
+    const auto* qs = reinterpret_cast<const signed char*>(row_p);
+    const auto* sc = reinterpret_cast<const __half*>(row_p + G::kv_q8_scales_offset);
+    __half* out = dst_fp16 + std::size_t(row) * G::n_embd_k_gqa;
+    for (unsigned d = threadIdx.x; d < G::n_embd_k_gqa; d += 256u) {
+        const float scale = __half2float(sc[d >> 5]);
+        out[d] = __float2half_rn(scale * float(qs[d]));
+    }
+}
+
+__global__ void inkling_kv_fp16_to_q8_kernel(
+    const __half* __restrict__ src_fp16, unsigned char* __restrict__ dst_q8
+) {
+    const unsigned row = blockIdx.x;
+    const unsigned warp = threadIdx.x >> 5;  // 0..7
+    const unsigned lane = threadIdx.x & 31u;
+    const __half* in = src_fp16 + std::size_t(row) * G::n_embd_k_gqa;
+    unsigned char* row_p = dst_q8 + std::size_t(row) * G::kv_q8_row_bytes;
+    auto* qs = reinterpret_cast<signed char*>(row_p);
+    auto* sc = reinterpret_cast<__half*>(row_p + G::kv_q8_scales_offset);
+    for (unsigned b = warp; b < G::n_kv_q8_blocks; b += 8u) {
+        const unsigned d = b * 32u + lane;
+        const float val = __half2float(in[d]);
+        float amax = fabsf(val);
+#pragma unroll
+        for (unsigned off = 16; off; off >>= 1)
+            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+        const float scale = amax > 0.0f ? (amax * (1.0f / 127.0f)) : 0.0f;
+        const float inv_s = amax > 0.0f ? (127.0f / amax) : 0.0f;
+        int qv = __float2int_rn(val * inv_s);
+        qv = max(-127, min(127, qv));
+        qs[d] = static_cast<signed char>(qv);
+        if (lane == 0u)
+            sc[b] = __float2half_rn(scale);
+    }
+}
 
 enum WeightKind : int {
     kWKindF32 = 0,
@@ -1078,12 +1124,12 @@ __global__ void inkling_shortconv_commit_kernel(
     hist[2] = n2;
 }
 
-// Fused Q/R/K clip + V head RMSNorm + full-attn tau + FP16 KV mirror store.
-// Grid: dim3(rows, 64), Block: 128 threads.
+// Fused Q/R/K clip + V head RMSNorm + full-attn tau + Q8_0 KV mirror store.
+// Grid: dim3(rows, 64), Block: 128 threads (4 warps = 4 Q8_0 blocks of 32 dims).
 //   blockIdx.y in [0..23]:  Q head clip (+ *tau if !is_swa)
 //   blockIdx.y in [24..47]: R head clip (+ *tau if !is_swa)
-//   blockIdx.y in [48..55]: K head clip + store FP16 to kv_keys
-//   blockIdx.y in [56..63]: V head RMSNorm + store FP16 to kv_vals
+//   blockIdx.y in [48..55]: K head clip + quantize Q8_0 to kv_keys
+//   blockIdx.y in [56..63]: V head RMSNorm + quantize Q8_0 to kv_vals
 __global__ void inkling_qkvr_prep_kv_store_kernel(
     float* __restrict__ q,
     float* __restrict__ r_cur,
@@ -1091,8 +1137,8 @@ __global__ void inkling_qkvr_prep_kv_store_kernel(
     const float* __restrict__ v,
     const float* __restrict__ q_clip,
     const float* __restrict__ rel_clip,
-    __half* __restrict__ kv_keys,
-    __half* __restrict__ kv_vals,
+    unsigned char* __restrict__ kv_keys,
+    unsigned char* __restrict__ kv_vals,
     const StepParams* __restrict__ step_params,
     unsigned base_position,
     unsigned ring_cap,
@@ -1131,38 +1177,57 @@ __global__ void inkling_qkvr_prep_kv_store_kernel(
             const float factor = (norm > kRelClip ? (kRelClip / norm) : 1.0f) * tau;
             ptr[d] = val * factor;
         }
-    } else if (task < 56u) {
-        const unsigned kh = task - 48u;
-        const float* src = k + (std::size_t(row) * G::n_kv_heads + kh) * G::head_dim;
-        const float val = src[d];
-        const float sum_sq = block_sum_128(val * val, s_red);
-        const float norm = sqrtf(sum_sq);
-        const float factor = norm > kQkClip ? (kQkClip / norm) : 1.0f;
-        const unsigned slot_k =
-            ring_mask ? (pos & ring_mask) : (ring_cap ? (pos % ring_cap) : pos);
-        kv_keys[(std::size_t(slot_k) * G::n_kv_heads + kh) * G::head_dim + d] =
-            __float2half_rn(val * factor);
     } else {
-        const unsigned kh = task - 56u;
-        const float* src = v + (std::size_t(row) * G::n_kv_heads + kh) * G::head_dim;
-        const float val = src[d];
-        const float sum_sq = block_sum_128(val * val, s_red);
-        const float inv = rsqrtf(sum_sq * (1.0f / float(G::head_dim)) + kRmsEps);
+        const bool is_k = task < 56u;
+        const unsigned kh = is_k ? (task - 48u) : (task - 56u);
+        const float* src =
+            (is_k ? k : v) + (std::size_t(row) * G::n_kv_heads + kh) * G::head_dim;
+        const float raw = src[d];
+        const float sum_sq = block_sum_128(raw * raw, s_red);
+        float val;
+        if (is_k) {
+            const float norm = sqrtf(sum_sq);
+            const float factor = norm > kQkClip ? (kQkClip / norm) : 1.0f;
+            val = raw * factor;
+        } else {
+            const float inv = rsqrtf(sum_sq * (1.0f / float(G::head_dim)) + kRmsEps);
+            val = raw * inv;
+        }
+        // Warp-local 32-element Q8_0 quantization (zero extra barriers).
+        float amax = fabsf(val);
+#pragma unroll
+        for (unsigned off = 16; off; off >>= 1)
+            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+        const float scale = amax > 0.0f ? (amax * (1.0f / 127.0f)) : 0.0f;
+        const float inv_s = amax > 0.0f ? (127.0f / amax) : 0.0f;
+        int qv = __float2int_rn(val * inv_s);
+        qv = max(-127, min(127, qv));
+
         const unsigned slot_k =
             ring_mask ? (pos & ring_mask) : (ring_cap ? (pos % ring_cap) : pos);
-        kv_vals[(std::size_t(slot_k) * G::n_kv_heads + kh) * G::head_dim + d] =
-            __float2half_rn(val * inv);
+        unsigned char* dst_row =
+            (is_k ? kv_keys : kv_vals) + std::size_t(slot_k) * G::kv_q8_row_bytes;
+        reinterpret_cast<signed char*>(dst_row)[kh * G::head_dim + d] =
+            static_cast<signed char>(qv);
+        if ((d & 31u) == 0u) {
+            reinterpret_cast<__half*>(
+                dst_row + G::kv_q8_scales_offset
+            )[kh * 4u + (d >> 5)] = __float2half_rn(scale);
+        }
     }
 }
 
-// FP16 KV Inkling attention stage 1 (supports dynamic device `step_params` for CUDA
-// Graph).
-__global__ void inkling_res_attention_kernel(
+// GQA-grouped vectorized Q8_0 decode attention stage 1 with fixed adaptive split-K.
+// Grid: dim3(n_kv_heads=8, num_splits, rows), Block: 128 threads (4 warps).
+// Reads each KV head ONCE for all 3 grouped Q heads (3x fewer KV HBM reads),
+// uses 128-byte coalesced int32x32 Q8_0 loads, zero __syncthreads() in KV loop,
+// and dynamically partitions visible tokens across fixed num_splits (infinite ctx!).
+__global__ void inkling_decode_attention_q8_kernel(
     const float* __restrict__ q,
     const float* __restrict__ rel_q,
     const float* __restrict__ rel_bias,
-    const __half* __restrict__ keys,
-    const __half* __restrict__ values,
+    const unsigned char* __restrict__ keys,
+    const unsigned char* __restrict__ values,
     float* __restrict__ partial,
     const StepParams* __restrict__ step_params,
     unsigned base_position,
@@ -1171,112 +1236,183 @@ __global__ void inkling_res_attention_kernel(
     unsigned ring_mask,
     float scale
 ) {
-    constexpr unsigned threads = 256u;
-    constexpr unsigned warps = threads / 32u;
-    constexpr unsigned seg_len = 256u;
-    constexpr unsigned dim = G::head_dim;
-    __shared__ float query[dim], rel_query[G::n_rel], scores[warps], s_acc[dim];
-    const unsigned row = blockIdx.x, head = blockIdx.y, segment = blockIdx.z;
+    constexpr unsigned GQA = G::n_heads / G::n_kv_heads;  // 3
+    constexpr unsigned dim = G::head_dim;                 // 128
+    constexpr unsigned warps = 4u;
+
+    const unsigned kv = blockIdx.x;
+    const unsigned split = blockIdx.y;
+    const unsigned row = blockIdx.z;
+    const unsigned num_splits = gridDim.y;
+    const unsigned lane = threadIdx.x & 31u;
+    const unsigned warp = threadIdx.x >> 5;
+
     const unsigned position = step_params ? step_params->position : base_position;
     const unsigned pos_q = position + row;
     const unsigned pos_k_min =
         (window && pos_q + 1u > window) ? (pos_q + 1u - window) : 0u;
     const unsigned visible = pos_q - pos_k_min + 1u;
-    const unsigned begin = segment * seg_len;
-    float* out =
-        partial
-        + ((std::size_t(row) * G::n_heads + head) * gridDim.z + segment) * (dim + 2u);
+
+    const unsigned per_split = max(32u, (visible + num_splits - 1u) / num_splits);
+    const unsigned begin = split * per_split;
     if (begin >= visible) {
-        if (threadIdx.x == 0u) {
+        if (threadIdx.x < GQA) {
+            const unsigned head = kv * GQA + threadIdx.x;
+            float* out = partial
+                         + ((std::size_t(row) * G::n_heads + head) * num_splits + split)
+                               * (dim + 2u);
             out[0] = -INFINITY;
             out[1] = 0.0f;
         }
         return;
     }
-    const unsigned end = min(visible, begin + seg_len);
-    const unsigned lane = threadIdx.x & 31u, warp = threadIdx.x >> 5;
-    const unsigned val_half = threadIdx.x >> 7;  // 0 (threads 0..127) or 1 (128..255)
-    const unsigned val_d = threadIdx.x & 127u;
-    const unsigned kv = head / (G::n_heads / G::n_kv_heads);
-    const std::size_t width = G::n_embd_k_gqa;
-    if (threadIdx.x < dim)
-        query[threadIdx.x] =
-            q[(std::size_t(row) * G::n_heads + head) * dim + threadIdx.x];
-    if (threadIdx.x < G::n_rel)
-        rel_query[threadIdx.x] =
-            rel_q[(std::size_t(row) * G::n_heads + head) * G::n_rel + threadIdx.x];
+    const unsigned end = min(visible, begin + per_split);
+
+    __shared__ float s_rel_q[GQA][G::n_rel];
+    __shared__ float s_wm[GQA][warps];
+    __shared__ float s_wl[GQA][warps];
+    __shared__ float s_wacc[GQA][warps][dim];
+
+    if (threadIdx.x < GQA * G::n_rel) {
+        const unsigned g = threadIdx.x / G::n_rel;
+        const unsigned r_i = threadIdx.x % G::n_rel;
+        const unsigned head = kv * GQA + g;
+        s_rel_q[g][r_i] =
+            rel_q[(std::size_t(row) * G::n_heads + head) * G::n_rel + r_i];
+    }
     __syncthreads();
 
-    float maximum = -INFINITY, total = 0.0f, acc = 0.0f;
-    for (unsigned first = begin; first < end; first += warps) {
-        const unsigned t = first + warp;
-        if (t < end) {
-            const unsigned pos_k = pos_k_min + t;
-            const unsigned slot_k = ring_mask ? (pos_k & ring_mask)
-                                              : (ring_cap ? (pos_k % ring_cap) : pos_k);
-            const __half* key =
-                keys + std::size_t(slot_k) * width + std::size_t(kv) * dim;
-            float dot = 0.0f;
+    // Each lane holds 4 contiguous dims [lane*4 .. lane*4+3] in Q8 block (lane >> 3).
+    float4 qv[GQA];
+    float m[GQA];
+    float l[GQA];
+    float4 acc[GQA];
 #pragma unroll
-            for (unsigned d = lane; d < dim; d += 32u)
-                dot = fmaf(query[d], __half2float(key[d]), dot);
+    for (unsigned g = 0; g < GQA; ++g) {
+        const unsigned head = kv * GQA + g;
+        const float4 raw_q = reinterpret_cast<const float4*>(
+            q + (std::size_t(row) * G::n_heads + head) * dim
+        )[lane];
+        qv[g] = make_float4(
+            raw_q.x * scale, raw_q.y * scale, raw_q.z * scale, raw_q.w * scale
+        );
+        m[g] = -INFINITY;
+        l[g] = 0.0f;
+        acc[g] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    const unsigned blk = lane >> 3;  // 0..3
+    const std::size_t kv_off = std::size_t(kv) * dim;
+    const std::size_t sc_off = std::size_t(kv) * 4u + blk;
+
+    for (unsigned t = begin + warp; t < end; t += warps) {
+        const unsigned pos_k = pos_k_min + t;
+        const unsigned slot_k =
+            ring_mask ? (pos_k & ring_mask) : (ring_cap ? (pos_k % ring_cap) : pos_k);
+        const unsigned char* k_row = keys + std::size_t(slot_k) * G::kv_q8_row_bytes;
+        const int32_t k_pack = reinterpret_cast<const int32_t*>(k_row + kv_off)[lane];
+        const float ks = __half2float(
+            reinterpret_cast<const __half*>(k_row + G::kv_q8_scales_offset)[sc_off]
+        );
+        const float k0 = float(static_cast<signed char>(k_pack & 0xff)) * ks;
+        const float k1 = float(static_cast<signed char>((k_pack >> 8) & 0xff)) * ks;
+        const float k2 = float(static_cast<signed char>((k_pack >> 16) & 0xff)) * ks;
+        const float k3 = float(static_cast<signed char>((k_pack >> 24) & 0xff)) * ks;
+
+        float score[GQA];
+#pragma unroll
+        for (unsigned g = 0; g < GQA; ++g) {
+            float dot =
+                fmaf(qv[g].x, k0, fmaf(qv[g].y, k1, fmaf(qv[g].z, k2, qv[g].w * k3)));
 #pragma unroll
             for (unsigned off = 16; off; off >>= 1)
-                dot += __shfl_down_sync(0xffffffffu, dot, off);
-            const unsigned dist = pos_q - pos_k;
-            float rel_dot = 0.0f;
-            if (dist < G::n_rel_extent) {
-                rel_dot = lane < G::n_rel
-                              ? rel_query[lane]
-                                    * rel_bias[std::size_t(dist) * G::n_rel + lane]
-                              : 0.0f;
+                dot += __shfl_xor_sync(0xffffffffu, dot, off);
+            score[g] = dot;
+        }
+
+        const unsigned dist = pos_q - pos_k;
+        if (dist < G::n_rel_extent) {
+            const float rb =
+                lane < G::n_rel ? rel_bias[std::size_t(dist) * G::n_rel + lane] : 0.0f;
+#pragma unroll
+            for (unsigned g = 0; g < GQA; ++g) {
+                float rd = lane < G::n_rel ? s_rel_q[g][lane] * rb : 0.0f;
 #pragma unroll
                 for (unsigned off = 8; off; off >>= 1)
-                    rel_dot += __shfl_down_sync(0xffffffffu, rel_dot, off);
+                    rd += __shfl_xor_sync(0xffffffffu, rd, off);
+                score[g] += __shfl_sync(0xffffffffu, rd, 0);
             }
-            if (lane == 0u)
-                scores[warp] = fmaf(dot, scale, rel_dot);
-        } else if (lane == 0u) {
-            scores[warp] = -INFINITY;
         }
-        __syncthreads();
-        float tile = maximum;
+
+        const unsigned char* v_row = values + std::size_t(slot_k) * G::kv_q8_row_bytes;
+        const int32_t v_pack = reinterpret_cast<const int32_t*>(v_row + kv_off)[lane];
+        const float vs = __half2float(
+            reinterpret_cast<const __half*>(v_row + G::kv_q8_scales_offset)[sc_off]
+        );
+        const float v0 = float(static_cast<signed char>(v_pack & 0xff)) * vs;
+        const float v1 = float(static_cast<signed char>((v_pack >> 8) & 0xff)) * vs;
+        const float v2 = float(static_cast<signed char>((v_pack >> 16) & 0xff)) * vs;
+        const float v3 = float(static_cast<signed char>((v_pack >> 24) & 0xff)) * vs;
+
+#pragma unroll
+        for (unsigned g = 0; g < GQA; ++g) {
+            const float new_m = fmaxf(m[g], score[g]);
+            const float corr = isfinite(m[g]) ? expf(m[g] - new_m) : 0.0f;
+            const float p = expf(score[g] - new_m);
+            m[g] = new_m;
+            l[g] = l[g] * corr + p;
+            acc[g].x = fmaf(p, v0, acc[g].x * corr);
+            acc[g].y = fmaf(p, v1, acc[g].y * corr);
+            acc[g].z = fmaf(p, v2, acc[g].z * corr);
+            acc[g].w = fmaf(p, v3, acc[g].w * corr);
+        }
+    }
+
+    // Store each warp's partial (m, l, acc[128]) and merge across 4 warps.
+#pragma unroll
+    for (unsigned g = 0; g < GQA; ++g) {
+        if (lane == 0u) {
+            s_wm[g][warp] = m[g];
+            s_wl[g][warp] = l[g];
+        }
+        reinterpret_cast<float4*>(s_wacc[g][warp])[lane] = acc[g];
+    }
+    __syncthreads();
+
+    const unsigned d = threadIdx.x;  // 0..127
+#pragma unroll
+    for (unsigned g = 0; g < GQA; ++g) {
+        float mg = -INFINITY;
 #pragma unroll
         for (unsigned w = 0; w < warps; ++w)
-            tile = fmaxf(tile, scores[w]);
-        const float corr = isfinite(maximum) ? expf(maximum - tile) : 0.0f;
-        total *= corr;
-        acc *= corr;
-        if (threadIdx.x == 0u) {
-            for (unsigned w = 0; w < warps && first + w < end; ++w)
-                total += expf(scores[w] - tile);
+            if (s_wl[g][w] > 0.0f)
+                mg = fmaxf(mg, s_wm[g][w]);
+        float lg = 0.0f;
+        float og = 0.0f;
+        if (isfinite(mg)) {
+#pragma unroll
+            for (unsigned w = 0; w < warps; ++w) {
+                if (s_wl[g][w] > 0.0f) {
+                    const float sc = expf(s_wm[g][w] - mg);
+                    lg += s_wl[g][w] * sc;
+                    og = fmaf(s_wacc[g][w][d], sc, og);
+                }
+            }
         }
-        // Both 128-thread halves accumulate even/odd keys in parallel (2x value
-        // bandwidth!).
-        for (unsigned w = val_half; w < warps && first + w < end; w += 2u) {
-            const float p = expf(scores[w] - tile);
-            const unsigned pos_k = pos_k_min + first + w;
-            const unsigned slot_k = ring_mask ? (pos_k & ring_mask)
-                                              : (ring_cap ? (pos_k % ring_cap) : pos_k);
-            const __half* value =
-                values + std::size_t(slot_k) * width + std::size_t(kv) * dim;
-            acc = fmaf(p, __half2float(value[val_d]), acc);
+        const unsigned head = kv * GQA + g;
+        float* out = partial
+                     + ((std::size_t(row) * G::n_heads + head) * num_splits + split)
+                           * (dim + 2u);
+        if (d == 0u) {
+            out[0] = mg;
+            out[1] = lg;
         }
-        maximum = tile;
-        __syncthreads();
+        out[2u + d] = og;
     }
-    if (val_half == 1u)
-        s_acc[val_d] = acc;
-    __syncthreads();
-    if (threadIdx.x == 0u) {
-        out[0] = maximum;
-        out[1] = total;
-    }
-    if (val_half == 0u)
-        out[2u + val_d] = acc + s_acc[val_d];
 }
 
-// Stage 2 combine + virtual sink + fused sigmoid output gate!
+// Stage 2 combine + virtual sink + fused sigmoid output gate (matches adaptive
+// split-K).
 __global__ void inkling_res_attention_combine_gated_kernel(
     const float* __restrict__ partial,
     const float* __restrict__ sinks,
@@ -1293,7 +1429,9 @@ __global__ void inkling_res_attention_combine_gated_kernel(
     const unsigned position = step_params ? step_params->position : base_position;
     const unsigned pos_q = position + row;
     const unsigned visible = (window && pos_q + 1u > window) ? window : (pos_q + 1u);
-    const unsigned active_segs = min(max_segments, (visible + 255u) / 256u);
+    const unsigned per_split = max(32u, (visible + max_segments - 1u) / max_segments);
+    const unsigned active_segs =
+        min(max_segments, (visible + per_split - 1u) / per_split);
 
     const float* in =
         partial + (std::size_t(row) * G::n_heads + head) * max_segments * (dim + 2u);
@@ -1316,6 +1454,309 @@ __global__ void inkling_res_attention_combine_gated_kernel(
     const float g = gate[idx];
     const float sig = 1.0f / (1.0f + expf(-g));
     out[idx] = (sum / total) * sig;
+}
+
+// Single-pass Tiled FlashAttention-2 Tensor Core Prefill (Q8_0 KV, GQA-grouped,
+// causal + SWA tile skipping, relative position bias, fused virtual sink + sigmoid
+// gate). Grid: dim3(ceil(rows / 16), n_kv_heads=8), Block: 192 threads (6 warps). Each
+// CTA processes Br=16 query rows x 3 GQA heads = 48 query vectors against Bc=32 Q8_0 KV
+// tiles using FP16->FP32 wmma Tensor Cores (48x KV HBM reuse, 31.8 KB SMEM).
+__global__ void inkling_prefill_fa2_q8_kernel(
+    const float* __restrict__ q,
+    const float* __restrict__ rel_q,
+    const float* __restrict__ rel_bias,
+    const unsigned char* __restrict__ keys,
+    const unsigned char* __restrict__ values,
+    const float* __restrict__ sinks,
+    const float* __restrict__ gate,
+    float* __restrict__ out,
+    unsigned rows,
+    unsigned base_position,
+    unsigned window,
+    unsigned ring_cap,
+    unsigned ring_mask,
+    float qk_scale
+) {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
+    namespace wmma = nvcuda::wmma;
+    constexpr unsigned Br = 16u;
+    constexpr unsigned Bc = 32u;
+    constexpr unsigned GQA = G::n_heads / G::n_kv_heads;  // 3
+    constexpr unsigned M = Br * GQA;                      // 48
+    constexpr unsigned dim = G::head_dim;                 // 128
+
+    const unsigned row_base = blockIdx.x * Br;
+    const unsigned kv = blockIdx.y;
+    const unsigned valid_rows = min(Br, rows - row_base);
+    const unsigned tid = threadIdx.x;  // 0..191
+    const unsigned warp = tid >> 5;    // 0..5
+    const unsigned lane = tid & 31u;   // 0..31
+
+    __shared__ __half s_Q[M][dim];
+    __shared__ __half s_KV[Bc][dim];
+    __shared__ float s_S[M][Bc];  // reused as P*V output scratch [48][32]
+    __shared__ __half s_P[M][Bc];
+    __shared__ float s_rel_q[M][G::n_rel];
+    __shared__ float s_m[M];
+    __shared__ float s_l[M];
+    __shared__ float s_corr[M];
+
+    // 1. Preload Q [48, 128] -> FP16, rel_q [48, 12] -> F32, and virtual sinks -> (m,
+    // l).
+    for (unsigned idx = tid; idx < M * (dim / 4u); idx += 192u) {
+        const unsigned r_idx = idx >> 5;  // 0..47
+        const unsigned v4 = idx & 31u;    // 0..31
+        const unsigned g = r_idx >> 4;
+        const unsigned r_loc = r_idx & 15u;
+        __half2* dst2 = reinterpret_cast<__half2*>(&s_Q[r_idx][v4 * 4u]);
+        if (r_loc < valid_rows) {
+            const unsigned h = kv * GQA + g;
+            const float4 qf = reinterpret_cast<const float4*>(
+                q + (std::size_t(row_base + r_loc) * G::n_heads + h) * dim
+            )[v4];
+            dst2[0] = __float22half2_rn(make_float2(qf.x, qf.y));
+            dst2[1] = __float22half2_rn(make_float2(qf.z, qf.w));
+        } else {
+            const __half2 zero2 = __float2half2_rn(0.0f);
+            dst2[0] = zero2;
+            dst2[1] = zero2;
+        }
+    }
+    for (unsigned idx = tid; idx < M * G::n_rel; idx += 192u) {
+        const unsigned r_idx = idx / G::n_rel;
+        const unsigned m_i = idx % G::n_rel;
+        const unsigned g = r_idx >> 4;
+        const unsigned r_loc = r_idx & 15u;
+        if (r_loc < valid_rows) {
+            const unsigned h = kv * GQA + g;
+            s_rel_q[r_idx][m_i] = rel_q
+                [(std::size_t(row_base + r_loc) * G::n_heads + h) * G::n_rel + m_i];
+        } else {
+            s_rel_q[r_idx][m_i] = 0.0f;
+        }
+    }
+    if (tid < M) {
+        const unsigned g = tid >> 4;
+        const unsigned r_loc = tid & 15u;
+        if (r_loc < valid_rows) {
+            const unsigned h = kv * GQA + g;
+            s_m[tid] = sinks[std::size_t(row_base + r_loc) * G::n_heads + h];
+        } else {
+            s_m[tid] = 0.0f;
+        }
+        s_l[tid] = 1.0f;
+    }
+    __syncthreads();
+
+    // Thread accumulator mapping: 192 threads = 48 rows x 4 col-blocks (8 dims/chunk).
+    const unsigned my_row = tid >> 2;   // 0..47
+    const unsigned my_cblk = tid & 3u;  // 0..3
+    float reg_O[4][8];
+#pragma unroll
+    for (unsigned c = 0; c < 4u; ++c)
+#pragma unroll
+        for (unsigned i = 0; i < 8u; ++i)
+            reg_O[c][i] = 0.0f;
+
+    const unsigned min_pos_q = base_position + row_base;
+    const unsigned max_pos_q = base_position + row_base + valid_rows - 1u;
+    const unsigned k_start =
+        (window && min_pos_q + 1u > window) ? (min_pos_q + 1u - window) : 0u;
+    const unsigned k_end = max_pos_q + 1u;
+
+    const std::size_t kv_off = std::size_t(kv) * dim;
+    const unsigned w_g = warp >> 1;  // 0..2
+    const unsigned w_c = warp & 1u;  // 0..1
+
+    for (unsigned tile_k = k_start; tile_k < k_end; tile_k += Bc) {
+        const unsigned tile_len = min(Bc, k_end - tile_k);
+
+        // Step A: Dequantize K Q8_0 [tile_len, 128] -> s_KV [32, 128] FP16.
+        for (unsigned idx = tid; idx < Bc * (dim / 4u); idx += 192u) {
+            const unsigned j = idx >> 5;      // 0..31
+            const unsigned pack = idx & 31u;  // 0..31
+            __half2* dst2 = reinterpret_cast<__half2*>(&s_KV[j][pack * 4u]);
+            if (j < tile_len) {
+                const unsigned pos_k = tile_k + j;
+                const unsigned slot_k = ring_mask
+                                            ? (pos_k & ring_mask)
+                                            : (ring_cap ? (pos_k % ring_cap) : pos_k);
+                const unsigned char* row_p =
+                    keys + std::size_t(slot_k) * G::kv_q8_row_bytes;
+                const int32_t qp =
+                    reinterpret_cast<const int32_t*>(row_p + kv_off)[pack];
+                const float sc = __half2float(
+                    reinterpret_cast<const __half*>(
+                        row_p + G::kv_q8_scales_offset
+                    )[kv * 4u + (pack >> 3)]
+                );
+                dst2[0] = __float22half2_rn(make_float2(
+                    float(static_cast<signed char>(qp & 0xff)) * sc,
+                    float(static_cast<signed char>((qp >> 8) & 0xff)) * sc
+                ));
+                dst2[1] = __float22half2_rn(make_float2(
+                    float(static_cast<signed char>((qp >> 16) & 0xff)) * sc,
+                    float(static_cast<signed char>((qp >> 24) & 0xff)) * sc
+                ));
+            } else {
+                const __half2 zero2 = __float2half2_rn(0.0f);
+                dst2[0] = zero2;
+                dst2[1] = zero2;
+            }
+        }
+        __syncthreads();
+
+        // Step B: Tensor Core Q * K^T -> s_S [48, 32] (6 warps = 3x2 tiles of 16x16).
+        {
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> c_frag;
+            wmma::fill_fragment(c_frag, 0.0f);
+            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a_frag;
+            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> b_frag;
+#pragma unroll
+            for (unsigned k = 0; k < dim; k += 16u) {
+                wmma::load_matrix_sync(a_frag, &s_Q[w_g * 16u][k], dim);
+                wmma::load_matrix_sync(b_frag, &s_KV[w_c * 16u][k], dim);
+                wmma::mma_sync(c_frag, a_frag, b_frag, c_frag);
+            }
+            wmma::store_matrix_sync(
+                &s_S[w_g * 16u][w_c * 16u], c_frag, Bc, wmma::mem_row_major
+            );
+        }
+        __syncthreads();
+
+        // Step C: Causal + SWA + Rel-bias + Online Softmax -> s_P [48, 32] FP16.
+        // Each of the 6 warps owns 8 rows; 32 lanes = 32 KV columns.
+        const unsigned pos_k = tile_k + lane;
+#pragma unroll
+        for (unsigned ri = 0; ri < 8u; ++ri) {
+            const unsigned r_idx = warp * 8u + ri;
+            const unsigned r_loc = r_idx & 15u;
+            const unsigned pos_q = base_position + row_base + r_loc;
+            const unsigned pos_k_min =
+                (window && pos_q + 1u > window) ? (pos_q + 1u - window) : 0u;
+            const bool valid = (r_loc < valid_rows) && (lane < tile_len)
+                               && (pos_k <= pos_q) && (pos_k >= pos_k_min);
+            float sc = -INFINITY;
+            if (valid) {
+                sc = s_S[r_idx][lane] * qk_scale;
+                const unsigned dist = pos_q - pos_k;
+                if (dist < G::n_rel_extent) {
+                    float rd = 0.0f;
+                    const float* rb = rel_bias + std::size_t(dist) * G::n_rel;
+#pragma unroll
+                    for (unsigned mi = 0; mi < G::n_rel; ++mi)
+                        rd = fmaf(s_rel_q[r_idx][mi], rb[mi], rd);
+                    sc += rd;
+                }
+            }
+            float row_max = sc;
+#pragma unroll
+            for (unsigned off = 16; off; off >>= 1)
+                row_max = fmaxf(row_max, __shfl_xor_sync(0xffffffffu, row_max, off));
+
+            const float m_old = s_m[r_idx];
+            const float new_m = fmaxf(m_old, row_max);
+            const float corr = expf(m_old - new_m);
+            const float p = valid ? expf(sc - new_m) : 0.0f;
+            float row_sum = p;
+#pragma unroll
+            for (unsigned off = 16; off; off >>= 1)
+                row_sum += __shfl_xor_sync(0xffffffffu, row_sum, off);
+
+            s_P[r_idx][lane] = __float2half_rn(p);
+            if (lane == 0u) {
+                s_m[r_idx] = new_m;
+                s_l[r_idx] = s_l[r_idx] * corr + row_sum;
+                s_corr[r_idx] = corr;
+            }
+        }
+        __syncthreads();
+
+        // Step D: Dequantize V Q8_0 [tile_len, 128] -> s_KV [32, 128] FP16.
+        for (unsigned idx = tid; idx < Bc * (dim / 4u); idx += 192u) {
+            const unsigned j = idx >> 5;
+            const unsigned pack = idx & 31u;
+            __half2* dst2 = reinterpret_cast<__half2*>(&s_KV[j][pack * 4u]);
+            if (j < tile_len) {
+                const unsigned pos_k = tile_k + j;
+                const unsigned slot_k = ring_mask
+                                            ? (pos_k & ring_mask)
+                                            : (ring_cap ? (pos_k % ring_cap) : pos_k);
+                const unsigned char* row_p =
+                    values + std::size_t(slot_k) * G::kv_q8_row_bytes;
+                const int32_t qp =
+                    reinterpret_cast<const int32_t*>(row_p + kv_off)[pack];
+                const float sc = __half2float(
+                    reinterpret_cast<const __half*>(
+                        row_p + G::kv_q8_scales_offset
+                    )[kv * 4u + (pack >> 3)]
+                );
+                dst2[0] = __float22half2_rn(make_float2(
+                    float(static_cast<signed char>(qp & 0xff)) * sc,
+                    float(static_cast<signed char>((qp >> 8) & 0xff)) * sc
+                ));
+                dst2[1] = __float22half2_rn(make_float2(
+                    float(static_cast<signed char>((qp >> 16) & 0xff)) * sc,
+                    float(static_cast<signed char>((qp >> 24) & 0xff)) * sc
+                ));
+            } else {
+                const __half2 zero2 = __float2half2_rn(0.0f);
+                dst2[0] = zero2;
+                dst2[1] = zero2;
+            }
+        }
+        __syncthreads();
+
+        // Step E: Tensor Core P * V in 4 chunks of 32 dims -> rescale & accumulate
+        // reg_O.
+        const float my_corr = s_corr[my_row];
+#pragma unroll
+        for (unsigned chunk = 0; chunk < 4u; ++chunk) {
+            const unsigned d_col = chunk * 32u + w_c * 16u;
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> o_frag;
+            wmma::fill_fragment(o_frag, 0.0f);
+            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a_frag;
+            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::row_major> b_frag;
+#pragma unroll
+            for (unsigned k = 0; k < Bc; k += 16u) {
+                wmma::load_matrix_sync(a_frag, &s_P[w_g * 16u][k], Bc);
+                wmma::load_matrix_sync(b_frag, &s_KV[k][d_col], dim);
+                wmma::mma_sync(o_frag, a_frag, b_frag, o_frag);
+            }
+            wmma::store_matrix_sync(
+                &s_S[w_g * 16u][w_c * 16u], o_frag, Bc, wmma::mem_row_major
+            );
+            __syncthreads();
+#pragma unroll
+            for (unsigned i = 0; i < 8u; ++i) {
+                reg_O[chunk][i] =
+                    fmaf(reg_O[chunk][i], my_corr, s_S[my_row][my_cblk * 8u + i]);
+            }
+            __syncthreads();
+        }
+    }
+
+    // 2. Epilogue: divide by s_l (includes virtual sink) and apply fused sigmoid gate.
+    const unsigned my_g = my_row >> 4;
+    const unsigned my_rloc = my_row & 15u;
+    if (my_rloc < valid_rows) {
+        const unsigned h = kv * GQA + my_g;
+        const float inv_l = 1.0f / s_l[my_row];
+        const std::size_t base_idx =
+            (std::size_t(row_base + my_rloc) * G::n_heads + h) * dim;
+#pragma unroll
+        for (unsigned chunk = 0; chunk < 4u; ++chunk) {
+            const unsigned d0 = chunk * 32u + my_cblk * 8u;
+#pragma unroll
+            for (unsigned i = 0; i < 8u; ++i) {
+                const std::size_t idx = base_idx + d0 + i;
+                const float gv = gate[idx];
+                const float sig = 1.0f / (1.0f + expf(-gv));
+                out[idx] = (reg_O[chunk][i] * inv_l) * sig;
+            }
+        }
+    }
+#endif
 }
 
 // ============================================================================
@@ -2411,41 +2852,41 @@ public:
                 cudaMemcpyDeviceToDevice,
                 stream
             ));
-            auto* swa_dst = reinterpret_cast<__half*>(rec->data + conv_floats);
-            const std::size_t row_bytes = G::n_embd_k_gqa * sizeof(__half);
+            auto* swa_dst = reinterpret_cast<unsigned char*>(rec->data + conv_floats);
+            const std::size_t row_bytes = G::kv_q8_row_bytes;
             std::size_t swa_idx = 0;
             for (std::size_t s = 0; s < G::n_slots; ++s) {
                 if (!G::is_swa_phys(G::slot_phys(s)))
                     continue;
                 const auto& m = arena.mirrors.at(s);
-                const auto* m_keys = reinterpret_cast<const __half*>(m.data);
-                const auto* m_vals = m_keys + m.capacity * G::n_embd_k_gqa;
-                __half* dst_k = swa_dst + (swa_idx * 2) * count * G::n_embd_k_gqa;
-                __half* dst_v = dst_k + count * G::n_embd_k_gqa;
+                const auto* m_keys = reinterpret_cast<const unsigned char*>(m.data);
+                const auto* m_vals = m_keys + m.capacity * row_bytes;
+                unsigned char* dst_k = swa_dst + (swa_idx * 2) * count * row_bytes;
+                unsigned char* dst_v = dst_k + count * row_bytes;
                 checked(cudaMemcpyAsync(
                     dst_k,
-                    m_keys + src_start * G::n_embd_k_gqa,
+                    m_keys + src_start * row_bytes,
                     part1 * row_bytes,
                     cudaMemcpyDeviceToDevice,
                     stream
                 ));
                 checked(cudaMemcpyAsync(
                     dst_v,
-                    m_vals + src_start * G::n_embd_k_gqa,
+                    m_vals + src_start * row_bytes,
                     part1 * row_bytes,
                     cudaMemcpyDeviceToDevice,
                     stream
                 ));
                 if (part2 > 0) {
                     checked(cudaMemcpyAsync(
-                        dst_k + part1 * G::n_embd_k_gqa,
+                        dst_k + part1 * row_bytes,
                         m_keys,
                         part2 * row_bytes,
                         cudaMemcpyDeviceToDevice,
                         stream
                     ));
                     checked(cudaMemcpyAsync(
-                        dst_v + part1 * G::n_embd_k_gqa,
+                        dst_v + part1 * row_bytes,
                         m_vals,
                         part2 * row_bytes,
                         cudaMemcpyDeviceToDevice,
@@ -2521,27 +2962,28 @@ public:
                 cudaMemcpyDeviceToDevice,
                 stream
             ));
-            const auto* swa_src =
-                reinterpret_cast<const __half*>(bnd_it->second.data + conv_floats);
-            const std::size_t row_bytes = G::n_embd_k_gqa * sizeof(__half);
+            const auto* swa_src = reinterpret_cast<const unsigned char*>(
+                bnd_it->second.data + conv_floats
+            );
+            const std::size_t row_bytes = G::kv_q8_row_bytes;
             std::size_t swa_idx = 0;
             for (std::size_t s = 0; s < G::n_slots; ++s) {
                 auto& m = arena.mirrors.at(s);
                 if (G::is_swa_phys(G::slot_phys(s))) {
-                    auto* m_keys = reinterpret_cast<__half*>(m.data);
-                    auto* m_vals = m_keys + m.capacity * G::n_embd_k_gqa;
-                    const __half* src_k =
-                        swa_src + (swa_idx * 2) * count * G::n_embd_k_gqa;
-                    const __half* src_v = src_k + count * G::n_embd_k_gqa;
+                    auto* m_keys = reinterpret_cast<unsigned char*>(m.data);
+                    auto* m_vals = m_keys + m.capacity * row_bytes;
+                    const unsigned char* src_k =
+                        swa_src + (swa_idx * 2) * count * row_bytes;
+                    const unsigned char* src_v = src_k + count * row_bytes;
                     checked(cudaMemcpyAsync(
-                        m_keys + dst_start * G::n_embd_k_gqa,
+                        m_keys + dst_start * row_bytes,
                         src_k,
                         part1 * row_bytes,
                         cudaMemcpyDeviceToDevice,
                         stream
                     ));
                     checked(cudaMemcpyAsync(
-                        m_vals + dst_start * G::n_embd_k_gqa,
+                        m_vals + dst_start * row_bytes,
                         src_v,
                         part1 * row_bytes,
                         cudaMemcpyDeviceToDevice,
@@ -2550,14 +2992,14 @@ public:
                     if (part2 > 0) {
                         checked(cudaMemcpyAsync(
                             m_keys,
-                            src_k + part1 * G::n_embd_k_gqa,
+                            src_k + part1 * row_bytes,
                             part2 * row_bytes,
                             cudaMemcpyDeviceToDevice,
                             stream
                         ));
                         checked(cudaMemcpyAsync(
                             m_vals,
-                            src_v + part1 * G::n_embd_k_gqa,
+                            src_v + part1 * row_bytes,
                             part2 * row_bytes,
                             cudaMemcpyDeviceToDevice,
                             stream
@@ -2871,8 +3313,8 @@ public:
             if (conv_it == arena.recurrent.end() || !conv_it->second.data)
                 return;
 
-            // Double-buffered pinned staging (2 x 8 MiB) overlaps raw FP16 PCIe DMA
-            // and host unpack across all 48 slots with zero FP16->F32 conversion.
+            // Double-buffered GPU scratch + pinned staging (2 x 8 MiB) overlaps GPU
+            // Q8_0->FP16 unpack, PCIe DMA, and raw host memcpy across all 48 slots.
             constexpr std::size_t staging_bytes = gguf_projection_staging_bytes;
             constexpr std::size_t half_bytes = staging_bytes / 2;
             constexpr std::size_t half_vals = half_bytes / sizeof(std::uint16_t);
@@ -2907,6 +3349,14 @@ public:
             }
             if (!valid_tokens)
                 return;
+
+            ws.ensure(staging_bytes);
+            __half* dev_half[2] = {
+                reinterpret_cast<__half*>(arena.data),
+                reinterpret_cast<__half*>(
+                    reinterpret_cast<unsigned char*>(arena.data) + half_bytes
+                )
+            };
 
             struct Events {
                 cudaEvent_t ev[2]{};
@@ -2953,7 +3403,7 @@ public:
             };
 
             unsigned step = 0;
-            auto enqueue_download = [&](const __half* d_src,
+            auto enqueue_download = [&](const unsigned char* d_src,
                                         std::uint16_t* h_dst,
                                         std::size_t n_rows,
                                         bool is_swa,
@@ -2967,9 +3417,15 @@ public:
                     const std::size_t n_vals = chunk_rows * G::n_embd_k_gqa;
                     const unsigned p = step++ & 1u;
                     drain_half(p);
+                    inkling_kv_q8_to_fp16_kernel<<<
+                        unsigned(chunk_rows),
+                        256,
+                        0,
+                        stream>>>(d_src + off * G::kv_q8_row_bytes, dev_half[p]);
+                    checked(cudaGetLastError());
                     checked(cudaMemcpyAsync(
                         pinned_half[p],
-                        d_src + off * G::n_embd_k_gqa,
+                        dev_half[p],
                         n_vals * sizeof(std::uint16_t),
                         cudaMemcpyDeviceToHost,
                         stream
@@ -2991,8 +3447,8 @@ public:
                 if (mit == arena.mirrors.end() || !mit->second.data)
                     continue;
                 const auto& m = mit->second;
-                const auto* m_keys = reinterpret_cast<const __half*>(m.data);
-                const auto* m_vals = m_keys + m.capacity * G::n_embd_k_gqa;
+                const auto* m_keys = reinterpret_cast<const unsigned char*>(m.data);
+                const auto* m_vals = m_keys + m.capacity * G::kv_q8_row_bytes;
                 const bool is_swa = G::is_swa_phys(G::slot_phys(s));
                 if (is_swa) {
                     const std::size_t swa_win = G::slot_kv_capacity(s, desc_.context);
@@ -3003,7 +3459,7 @@ public:
                     const std::size_t src_start = win_start % ring_cap;
                     const std::size_t part1 = std::min(count, ring_cap - src_start);
                     enqueue_download(
-                        m_keys + src_start * G::n_embd_k_gqa,
+                        m_keys + src_start * G::kv_q8_row_bytes,
                         slots[s].attention.keys.data(),
                         part1,
                         true,
@@ -3011,7 +3467,7 @@ public:
                         win_start
                     );
                     enqueue_download(
-                        m_vals + src_start * G::n_embd_k_gqa,
+                        m_vals + src_start * G::kv_q8_row_bytes,
                         slots[s].attention.values.data(),
                         part1,
                         true,
@@ -3078,7 +3534,8 @@ public:
             if (!conv_rec)
                 return;
 
-            // Ensure all 48 KV mirrors exist before launching async stream transfers.
+            // Ensure all 48 Q8_0 KV mirrors exist before launching async stream
+            // transfers.
             for (std::size_t s = 0; s < G::n_slots; ++s) {
                 const bool is_swa = G::is_swa_phys(G::slot_phys(s));
                 const std::size_t swa_win = G::slot_kv_capacity(s, desc_.context);
@@ -3090,8 +3547,9 @@ public:
                     s,
                     need_pos,
                     G::n_embd_k_gqa,
-                    true,
-                    is_swa ? 2 * swa_win : desc_.context
+                    false,
+                    is_swa ? 2 * swa_win : desc_.context,
+                    G::kv_q8_row_bytes
                 );
                 if (!m) {
                     // Reclaim optional GPU boundary snapshots before ever falling
@@ -3108,8 +3566,9 @@ public:
                                 s,
                                 need_pos,
                                 G::n_embd_k_gqa,
-                                true,
-                                is_swa ? 2 * swa_win : desc_.context
+                                false,
+                                is_swa ? 2 * swa_win : desc_.context,
+                                G::kv_q8_row_bytes
                             );
                         }
                     }
@@ -3174,7 +3633,16 @@ public:
                 return;
             }
 
-            // 2. Double-buffered direct pinned H2D of raw FP16 KV for all 48 mirrors.
+            ws.ensure(staging_bytes);
+            __half* dev_half[2] = {
+                reinterpret_cast<__half*>(arena.data),
+                reinterpret_cast<__half*>(
+                    reinterpret_cast<unsigned char*>(arena.data) + half_bytes
+                )
+            };
+
+            // 2. Double-buffered direct pinned H2D of raw FP16 KV + GPU FP16->Q8_0
+            // quantize across all 48 mirrors (~1 ms total for 4K context).
             unsigned step = 1;  // start on half 1 while half 0 DMAs conv_state!
             constexpr std::size_t max_rows_per_half = half_vals / G::n_embd_k_gqa;
             auto wait_half = [&](unsigned p) {
@@ -3183,23 +3651,28 @@ public:
                     ev_busy[p] = false;
                 }
             };
-            auto launch_upload = [&](unsigned p, __half* d_dst, std::size_t n_vals) {
-                checked(cudaMemcpyAsync(
-                    d_dst,
-                    pinned_half[p],
-                    n_vals * sizeof(std::uint16_t),
-                    cudaMemcpyHostToDevice,
-                    stream
-                ));
-                checked(cudaEventRecord(events.ev[p], stream));
-                ev_busy[p] = true;
-            };
+            auto launch_upload =
+                [&](unsigned p, unsigned char* d_dst, std::size_t n_rows) {
+                    checked(cudaMemcpyAsync(
+                        dev_half[p],
+                        pinned_half[p],
+                        n_rows * G::n_embd_k_gqa * sizeof(std::uint16_t),
+                        cudaMemcpyHostToDevice,
+                        stream
+                    ));
+                    inkling_kv_fp16_to_q8_kernel<<<unsigned(n_rows), 256, 0, stream>>>(
+                        dev_half[p], d_dst
+                    );
+                    checked(cudaGetLastError());
+                    checked(cudaEventRecord(events.ev[p], stream));
+                    ev_busy[p] = true;
+                };
 
             for (std::size_t s = 0; s < G::n_slots; ++s) {
                 stop(cancel, failed);
                 auto& m = arena.mirrors.at(s);
-                auto* m_keys = reinterpret_cast<__half*>(m.data);
-                auto* m_vals = m_keys + m.capacity * G::n_embd_k_gqa;
+                auto* m_keys = reinterpret_cast<unsigned char*>(m.data);
+                auto* m_vals = m_keys + m.capacity * G::kv_q8_row_bytes;
                 const bool is_swa = G::is_swa_phys(G::slot_phys(s));
                 if (is_swa) {
                     const std::size_t swa_win = G::slot_kv_capacity(s, desc_.context);
@@ -3212,7 +3685,7 @@ public:
                     const std::size_t part2 = count - part1;
 
                     auto upload_swa_vec = [&](const std::uint16_t* h_src,
-                                              __half* d_ring) {
+                                              unsigned char* d_ring) {
                         const unsigned p = step++ & 1u;
                         wait_half(p);
                         std::uint16_t* dst_p = pinned_half[p];
@@ -3224,23 +3697,30 @@ public:
                                 G::n_embd_k_gqa * sizeof(std::uint16_t)
                             );
                         }
-                        const std::size_t n1 = part1 * G::n_embd_k_gqa;
                         checked(cudaMemcpyAsync(
-                            d_ring + dst_start * G::n_embd_k_gqa,
+                            dev_half[p],
                             dst_p,
-                            n1 * sizeof(std::uint16_t),
+                            count * G::n_embd_k_gqa * sizeof(std::uint16_t),
                             cudaMemcpyHostToDevice,
                             stream
                         ));
+                        inkling_kv_fp16_to_q8_kernel<<<
+                            unsigned(part1),
+                            256,
+                            0,
+                            stream>>>(
+                            dev_half[p], d_ring + dst_start * G::kv_q8_row_bytes
+                        );
+                        checked(cudaGetLastError());
                         if (part2 > 0) {
-                            const std::size_t n2 = part2 * G::n_embd_k_gqa;
-                            checked(cudaMemcpyAsync(
-                                d_ring,
-                                dst_p + n1,
-                                n2 * sizeof(std::uint16_t),
-                                cudaMemcpyHostToDevice,
-                                stream
-                            ));
+                            inkling_kv_fp16_to_q8_kernel<<<
+                                unsigned(part2),
+                                256,
+                                0,
+                                stream>>>(
+                                dev_half[p] + part1 * G::n_embd_k_gqa, d_ring
+                            );
+                            checked(cudaGetLastError());
                         }
                         checked(cudaEventRecord(events.ev[p], stream));
                         ev_busy[p] = true;
@@ -3249,21 +3729,22 @@ public:
                     upload_swa_vec(slots[s].attention.values.data(), m_vals);
                 } else {
                     auto upload_full_vec = [&](const std::uint16_t* h_src,
-                                               __half* d_dst) {
+                                               unsigned char* d_dst) {
                         for (std::size_t off = 0; off < valid_tokens;
                              off += max_rows_per_half) {
                             stop(cancel, failed);
                             const std::size_t chunk_rows =
                                 std::min(max_rows_per_half, valid_tokens - off);
-                            const std::size_t n_vals = chunk_rows * G::n_embd_k_gqa;
                             const unsigned p = step++ & 1u;
                             wait_half(p);
                             std::memcpy(
                                 pinned_half[p],
                                 h_src + off * G::n_embd_k_gqa,
-                                n_vals * sizeof(std::uint16_t)
+                                chunk_rows * G::n_embd_k_gqa * sizeof(std::uint16_t)
                             );
-                            launch_upload(p, d_dst + off * G::n_embd_k_gqa, n_vals);
+                            launch_upload(
+                                p, d_dst + off * G::kv_q8_row_bytes, chunk_rows
+                            );
                         }
                     };
                     upload_full_vec(slots[s].attention.keys.data(), m_keys);
@@ -3331,7 +3812,7 @@ public:
             if (!had_conv || !had_step)
                 legacy_dirty = true;
 
-            // Ensure all 48 FP16 KV mirrors have capacity for position + rows.
+            // Ensure all 48 Q8_0 KV mirrors have capacity for position + rows.
             std::size_t full_cap = 0;
             for (std::size_t s = 0; s < G::n_slots; ++s) {
                 const bool is_swa = G::is_swa_phys(G::slot_phys(s));
@@ -3346,8 +3827,9 @@ public:
                     s,
                     need_pos,
                     G::n_embd_k_gqa,
-                    true,
-                    is_swa ? 2 * swa_win : desc_.context
+                    false,
+                    is_swa ? 2 * swa_win : desc_.context,
+                    G::kv_q8_row_bytes
                 );
                 if (!m) {
                     // Reclaim optional GPU boundary snapshots before ever falling
@@ -3364,8 +3846,9 @@ public:
                                 s,
                                 need_pos,
                                 G::n_embd_k_gqa,
-                                true,
-                                is_swa ? 2 * swa_win : desc_.context
+                                false,
+                                is_swa ? 2 * swa_win : desc_.context,
+                                G::kv_q8_row_bytes
                             );
                         }
                     }
@@ -3401,8 +3884,9 @@ public:
 
             if (rows == 1 && need_head && !hybrid_mode_) {
                 // Stage 3: CUDA Graph capture & replay for single-token decode!
-                const unsigned full_segs =
-                    unsigned((std::max<std::size_t>(full_cap, 256) + 255) / 256);
+                // Fixed adaptive split-K keeps partial scratch tiny (~399 KB) for
+                // arbitrarily long contexts while saturating SMs.
+                const unsigned full_segs = kDecodeFullSplits;
                 const std::size_t partial_need = std::size_t(G::n_heads) * full_segs
                                                  * (G::head_dim + 2) * sizeof(float);
                 require(partial_need <= kAttnPartialBytes, "inkling_gpu_partial_limit");
@@ -3706,14 +4190,15 @@ public:
                 }
             } overlay{arena};
 
-            const Bytes kv_slot_bytes =
-                Bytes(2) * dec_cap * G::n_embd_k_gqa * sizeof(__half);
+            const Bytes kv_slot_bytes = Bytes(2) * dec_cap * G::kv_q8_row_bytes;
             for (std::size_t s = 0; s < G::n_slots; ++s) {
                 float* ptr = nullptr;
                 Handle res = 0;
                 if (!arena.admit_state(kv_slot_bytes, ptr, res))
                     return;
-                overlay.mirrors[s] = {ptr, dec_cap, 0, G::n_embd_k_gqa, res, true};
+                overlay.mirrors[s] = {
+                    ptr, dec_cap, 0, G::n_embd_k_gqa, res, false, G::kv_q8_row_bytes
+                };
             }
             const std::size_t conv_floats =
                 G::n_slots * G::n_conv_hist * G::n_conv_channels;
@@ -5456,10 +5941,10 @@ private:
             kv_conv_scale
         );
 
-        // 4. Fused Q/K/R clip + V head RMSNorm + tau + FP16 KV mirror store
+        // 4. Fused Q/K/R clip + V head RMSNorm + tau + Q8_0 KV mirror store
         auto& mirror = arena.mirrors.at(slot);
-        auto* m_keys = reinterpret_cast<__half*>(mirror.data);
-        auto* m_vals = m_keys + mirror.capacity * G::n_embd_k_gqa;
+        auto* m_keys = reinterpret_cast<unsigned char*>(mirror.data);
+        auto* m_vals = m_keys + mirror.capacity * G::kv_q8_row_bytes;
         const std::size_t swa_win =
             l.is_swa ? G::slot_kv_capacity(slot, desc_.context) : 0;
         const unsigned ring_cap = l.is_swa ? unsigned(2 * swa_win) : 0u;
@@ -5482,12 +5967,17 @@ private:
         );
         checked(cudaGetLastError());
 
-        // 5. Fused Inkling FP16 attention + virtual sink + sigmoid output gate
+        // 5. Fused Inkling Q8_0 attention + virtual sink + sigmoid output gate:
+        //    - rows >= 16 (eager prefill): single-pass Tensor Core FA-2 (48x KV reuse).
+        //    - rows < 16 or CUDA Graph decode: GQA-grouped vectorized adaptive split-K.
         const float qk_scale = 1.0f / std::sqrt(float(G::head_dim));
         if (d_step_params) {
-            const unsigned segs =
-                l.is_swa ? unsigned((swa_win + 255) / 256) : graph_full_segs;
-            inkling_res_attention_kernel<<<dim3(1, G::n_heads, segs), 256, 0, stream>>>(
+            const unsigned splits = l.is_swa ? kDecodeSwaSplits : graph_full_segs;
+            inkling_decode_attention_q8_kernel<<<
+                dim3(G::n_kv_heads, splits, 1u),
+                128,
+                0,
+                stream>>>(
                 sv.q,
                 sv.r_cur,
                 l.attn_rel_bias,
@@ -5503,7 +5993,7 @@ private:
             );
             checked(cudaGetLastError());
             inkling_res_attention_combine_gated_kernel<<<
-                dim3(1, G::n_heads),
+                dim3(1u, G::n_heads),
                 128,
                 0,
                 stream>>>(
@@ -5514,56 +6004,67 @@ private:
                 d_step_params,
                 0u,
                 unsigned(swa_win),
-                segs
+                splits
+            );
+            checked(cudaGetLastError());
+        } else if (rows >= 16u) {
+            inkling_prefill_fa2_q8_kernel<<<
+                dim3((rows + 15u) / 16u, G::n_kv_heads),
+                192,
+                0,
+                stream>>>(
+                sv.q,
+                sv.r_cur,
+                l.attn_rel_bias,
+                m_keys,
+                m_vals,
+                sv.sinks,
+                sv.gate,
+                sv.attn_out,
+                rows,
+                base_position,
+                unsigned(swa_win),
+                ring_cap,
+                ring_mask,
+                qk_scale
             );
             checked(cudaGetLastError());
         } else {
-            const std::size_t positions = std::size_t(base_position) + rows;
-            const std::size_t longest =
-                l.is_swa ? std::min(positions, swa_win) : positions;
-            const unsigned segs = unsigned((longest + 255) / 256);
-            const std::size_t bytes_per_row =
-                std::size_t(G::n_heads) * segs * (G::head_dim + 2) * sizeof(float);
-            const unsigned group = unsigned(std::min<std::size_t>(
-                rows, std::max<std::size_t>(1, kAttnPartialBytes / bytes_per_row)
-            ));
-            for (unsigned first = 0; first < rows; first += group) {
-                const unsigned count = std::min(group, rows - first);
-                inkling_res_attention_kernel<<<
-                    dim3(count, G::n_heads, segs),
-                    256,
-                    0,
-                    stream>>>(
-                    sv.q + std::size_t(first) * G::n_embd_q,
-                    sv.r_cur + std::size_t(first) * G::n_heads * G::n_rel,
-                    l.attn_rel_bias,
-                    m_keys,
-                    m_vals,
-                    sv.attn_partial,
-                    nullptr,
-                    base_position + first,
-                    unsigned(swa_win),
-                    ring_cap,
-                    ring_mask,
-                    qk_scale
-                );
-                checked(cudaGetLastError());
-                inkling_res_attention_combine_gated_kernel<<<
-                    dim3(count, G::n_heads),
-                    128,
-                    0,
-                    stream>>>(
-                    sv.attn_partial,
-                    sv.sinks + std::size_t(first) * G::n_heads,
-                    sv.gate + std::size_t(first) * G::n_embd_q,
-                    sv.attn_out + std::size_t(first) * G::n_embd_q,
-                    nullptr,
-                    base_position + first,
-                    unsigned(swa_win),
-                    segs
-                );
-                checked(cudaGetLastError());
-            }
+            const unsigned splits = l.is_swa ? kDecodeSwaSplits : kDecodeFullSplits;
+            inkling_decode_attention_q8_kernel<<<
+                dim3(G::n_kv_heads, splits, rows),
+                128,
+                0,
+                stream>>>(
+                sv.q,
+                sv.r_cur,
+                l.attn_rel_bias,
+                m_keys,
+                m_vals,
+                sv.attn_partial,
+                nullptr,
+                base_position,
+                unsigned(swa_win),
+                ring_cap,
+                ring_mask,
+                qk_scale
+            );
+            checked(cudaGetLastError());
+            inkling_res_attention_combine_gated_kernel<<<
+                dim3(rows, G::n_heads),
+                128,
+                0,
+                stream>>>(
+                sv.attn_partial,
+                sv.sinks,
+                sv.gate,
+                sv.attn_out,
+                nullptr,
+                base_position,
+                unsigned(swa_win),
+                splits
+            );
+            checked(cudaGetLastError());
         }
 
         // 6. attn_output projection -> attn_post_conv (+ fused residual add when ip % 6

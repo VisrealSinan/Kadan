@@ -48,6 +48,14 @@ struct InklingGeometry {
     static constexpr std::size_t n_swa_slots = 40;
     static constexpr std::size_t n_gpu_boundary_slots = 2;
 
+    // Q8_0 GPU KV mirror row layout (per K or V half, 64-byte aligned):
+    //   [n_embd_k_gqa int8_t quantized values (1024 B)]
+    //   + [n_embd_k_gqa / 32 __half scales (64 B)] = 1088 B.
+    static constexpr std::size_t n_kv_q8_blocks = n_embd_k_gqa / 32;  // 32
+    static constexpr std::size_t kv_q8_scales_offset = n_embd_k_gqa;  // 1024
+    static constexpr std::size_t kv_q8_row_bytes =
+        n_embd_k_gqa + n_kv_q8_blocks * sizeof(std::uint16_t);  // 1088
+
     static constexpr bool is_swa_phys(std::size_t ip) {
         return (ip % n_block_size) != (n_block_size - 1);
     }
@@ -319,19 +327,17 @@ inkling_gpu_scratch_bytes(std::size_t max_rows, bool hybrid_mode = false) {
     total += 2 * up(rows * G::n_conv * G::n_kv_heads * sizeof(float));  // dyn conv taps
     total += up(rows * 2 * G::n_embd * sizeof(float));                  // ctrl concat
     total += up(rows * G::loop_gate_rank * sizeof(float));              // ctrl gate
-    total += 2 * up(rows * G::n_embd * sizeof(float));       // ctrl gain/forget
-    total += up(rows * G::n_experts * sizeof(float));        // router logits
-    total += up(expert_rows * G::n_embd * sizeof(float));    // moe gather / down_out
-    total += up(expert_rows * G::n_ff_exp * sizeof(float));  // act_out f32
-    total +=
-        up(rows * 2 * G::n_embd
-           * sizeof(std::uint16_t));  // dense / ctrl concat fp16 input
-    total +=
-        up(G::n_embd_q * G::n_embd
-           * sizeof(std::uint16_t));                   // decoded fp16 weight tile
+    total += 2 * up(rows * G::n_embd * sizeof(float));  // ctrl gain/forget
+    total += up(rows * G::n_experts * sizeof(float));   // router logits
+    // Disjoint phase union: MoE activations vs dense FP16 GEMM vs attention partials.
+    const std::size_t moe_phase = up(expert_rows * G::n_embd * sizeof(float))
+                                  + up(expert_rows * G::n_ff_exp * sizeof(float));
+    const std::size_t fp16_phase =
+        up(rows * 2 * G::n_embd * sizeof(std::uint16_t))
+        + up(G::n_embd_q * G::n_embd * sizeof(std::uint16_t));
+    total += up(std::max({moe_phase, fp16_phase, std::size_t(8ULL * 1024 * 1024)}));
     total += up(expert_rows * (G::n_embd / 32) * 36);  // Q8 quantized input buffer
     total += up(G::n_vocab_unpadded * sizeof(float));  // final logits
-    total += up(32ULL * 1024 * 1024);                  // attention partials
     total += up(8ULL * 1024 * 1024);                   // cuBLAS workspace
     total += up(2ULL * 1024 * 1024);                   // routing/indices/staging
     if (hybrid_mode) {
@@ -346,14 +352,13 @@ inkling_gpu_scratch_bytes(std::size_t max_rows, bool hybrid_mode = false) {
     return total;
 }
 
-// Exact bytes of one GPU-resident boundary snapshot (40 active FP16 SWA windows
+// Exact bytes of one GPU-resident boundary snapshot (40 active Q8_0 SWA windows
 // + 48 F32 short-conv states). Full-attention KV mirrors are append-only and
 // rewind in place with zero bytes copied.
 inline std::size_t inkling_gpu_boundary_bytes(std::size_t context) {
     using G = InklingGeometry;
     const std::size_t swa_win = std::min(context, G::n_swa_window);
-    const std::size_t swa_bytes =
-        G::n_swa_slots * 2 * swa_win * G::n_embd_k_gqa * sizeof(std::uint16_t);
+    const std::size_t swa_bytes = G::n_swa_slots * 2 * swa_win * G::kv_q8_row_bytes;
     const std::size_t conv_bytes =
         G::n_slots * G::n_conv_hist * G::n_conv_channels * sizeof(float);
     return swa_bytes + conv_bytes;

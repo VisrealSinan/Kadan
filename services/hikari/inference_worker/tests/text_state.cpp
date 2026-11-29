@@ -176,7 +176,8 @@ void round_trip() {
     // 8 full-context slots across the 48 logical Inkling 2 passes.
     auto model = inkling2_loop_model(weights, compute, 2048);
     const std::size_t expected_device_state =
-        (40ULL * 2 * (2 * 1024) + 8ULL * 2 * 2048) * 1024 * sizeof(std::uint16_t)
+        (40ULL * 2 * (2 * 1024) + 8ULL * 2 * 2048)
+            * kadan::InklingGeometry::kv_q8_row_bytes
         + 48ULL * 3 * 6656 * sizeof(float)
         + 2ULL * kadan::inkling_gpu_boundary_bytes(2048)
         + 24ULL * 1024 * 16 * sizeof(float) + (16ULL * 1024 * 1024);
@@ -323,8 +324,10 @@ void inkling_gpu_geometry_and_scratch() {
         bnd_2k == bnd_65k && bnd_2k % sizeof(float) == 0, "inkling_gpu_boundary_bytes"
     );
     const std::size_t dev_65k = inkling2_loop_device_state_bytes(65536);
+    const std::size_t dev_65k_hybrid = inkling2_loop_device_state_bytes(65536, false);
     const std::size_t host_65k = inkling2_loop_state_bytes(65536);
-    check(dev_65k < (3ULL << 30), "inkling_65k_device_state_fits_single_24g");
+    check(dev_65k < (1600ULL << 20), "inkling_65k_device_state_q8_compact");
+    check(dev_65k_hybrid < (1400ULL << 20), "inkling_65k_hybrid_device_state_q8");
     check(host_65k < (2300ULL << 20), "inkling_65k_host_state_fp16");
 
     // Hybrid expert placement planner tests (IQ4_NL and Q8_0 footprints).
