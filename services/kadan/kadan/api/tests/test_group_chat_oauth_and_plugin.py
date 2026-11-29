@@ -360,6 +360,7 @@ def test_group_chat_oauth_discovery_dcr_consent_pkce_mcp_and_refresh():
         assert f"{loc.scheme}://{loc.netloc}{loc.path}" == redirect_uri
         qs = parse_qs(loc.query)
         assert qs["state"] == ["xyz-state"]
+        assert qs["iss"] == ["https://kadan.example.com/kadan/api/group-chat/oauth"]
         auth_code = qs["code"][0]
 
         # 6. Wrong PKCE verifier fails (and consumes the single-use code).
@@ -489,6 +490,9 @@ def test_group_chat_oauth_discovery_dcr_consent_pkce_mcp_and_refresh():
         deny_qs = parse_qs(urlsplit(denied.headers["location"]).query)
         assert deny_qs["error"] == ["access_denied"]
         assert deny_qs["state"] == ["deny-1"]
+        assert deny_qs["iss"] == [
+            "https://kadan.example.com/kadan/api/group-chat/oauth"
+        ]
     finally:
         client.__exit__(None, None, None)
 
@@ -497,6 +501,17 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
     tsuchi = FakeTsuchiOAuth()
     client = _make_client(tsuchi, root_path="/kadan")
     try:
+        # Authorization server metadata advertises RFC 9207 issuer identification.
+        meta_res = client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={
+                "x-forwarded-proto": "https",
+                "x-forwarded-host": "my-kadan.example.com",
+            },
+        )
+        assert meta_res.status_code == 200
+        assert meta_res.json()["authorization_response_iss_parameter_supported"] is True
+
         res = client.get(
             "/api/group-chat/chatgpt-plugin.zip",
             headers={
@@ -524,10 +539,16 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
             )
             assert manifest["name"] == "kadan-group-chat"
-            assert manifest["version"] == "1.1.0"
+            assert manifest["version"] == "1.2.0"
             assert "direct chat" in manifest["description"]
-            assert manifest["skills"] == "./skills/"
-            assert manifest["mcpServers"] == "./mcp.json"
+            assert manifest["author"] == {"name": "Kadan"}
+            # Agent Plugins 1.0 uses a closed schema with fixed root skills/ and mcp.json.
+            assert "skills" not in manifest
+            assert "mcpServers" not in manifest
+            openai_ext = manifest["extensions"]["com.openai"]["interface"]
+            assert openai_ext["displayName"] == "Kadan Group Chat"
+            assert openai_ext["category"] == "Communication"
+            assert openai_ext["capabilities"] == ["Read", "Write"]
 
             mcp_cfg = json.loads(zf.read("mcp.json").decode("utf-8"))
             assert (
@@ -538,6 +559,19 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             assert server == {
                 "type": "streamable-http",
                 "url": "https://my-kadan.example.com/kadan/mcp/group-chat",
+                "extensions": {
+                    "com.openai": {
+                        "auth": {
+                            "type": "oauth",
+                            "client": {"mode": "dcr"},
+                            "authorizationUrl": "https://my-kadan.example.com/kadan/api/group-chat/oauth/authorize",
+                            "tokenUrl": "https://my-kadan.example.com/kadan/api/group-chat/oauth/token",
+                            "registrationUrl": "https://my-kadan.example.com/kadan/api/group-chat/oauth/register",
+                            "resource": "https://my-kadan.example.com/kadan/mcp/group-chat",
+                            "baseScopes": ["group_chat"],
+                        }
+                    }
+                },
             }
 
             skill = zf.read("skills/kadan-group-chat/SKILL.md").decode("utf-8")
@@ -546,6 +580,43 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             assert "direct_chat_send_message" in skill
             assert "direct_chat_read_messages" in skill
             assert "group_chat.turn_requested" in skill
+
+        # Desktop/local downloads can override the public HTTPS address via ?public_url=.
+        override_res = client.get(
+            "/api/group-chat/chatgpt-plugin.zip",
+            params={"public_url": "https://tunnel.example.com"},
+        )
+        assert override_res.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(override_res.content)) as zf:
+            override_mcp = json.loads(zf.read("mcp.json").decode("utf-8"))
+            override_server = override_mcp["mcpServers"]["kadan-group-chat"]
+            assert (
+                override_server["url"]
+                == "https://tunnel.example.com/kadan/mcp/group-chat"
+            )
+            override_auth = override_server["extensions"]["com.openai"]["auth"]
+            assert (
+                override_auth["authorizationUrl"]
+                == "https://tunnel.example.com/kadan/api/group-chat/oauth/authorize"
+            )
+            assert (
+                override_auth["tokenUrl"]
+                == "https://tunnel.example.com/kadan/api/group-chat/oauth/token"
+            )
+            assert (
+                override_auth["registrationUrl"]
+                == "https://tunnel.example.com/kadan/api/group-chat/oauth/register"
+            )
+            assert (
+                override_auth["resource"]
+                == "https://tunnel.example.com/kadan/mcp/group-chat"
+            )
+
+        bad_override = client.get(
+            "/api/group-chat/chatgpt-plugin.zip",
+            params={"public_url": "https://user:pass@tunnel.example.com"},
+        )
+        assert bad_override.status_code == 422
 
         # Static repo bundle matches the same schema and skill content.
         repo_root = Path(__file__).resolve().parents[5]
@@ -558,6 +629,15 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
         )
         assert static_manifest["name"] == "kadan-group-chat"
         assert static_manifest["version"] == manifest["version"]
+        assert "skills" not in static_manifest
+        assert "mcpServers" not in static_manifest
+        static_mcp = json.loads((plugin_dir / "mcp.json").read_text(encoding="utf-8"))
+        assert (
+            static_mcp["mcpServers"]["kadan-group-chat"]["extensions"]["com.openai"][
+                "auth"
+            ]["type"]
+            == "oauth"
+        )
         assert static_manifest["description"] == manifest["description"]
         assert hash_group_chat_token("x")  # sanity import check
     finally:

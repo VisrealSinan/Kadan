@@ -217,6 +217,7 @@ async def post_group_chat_oauth_authorize(request: Request):
         err_params = {
             "error": "access_denied",
             "error_description": "The user cancelled connecting this agent.",
+            "iss": group_chat_oauth_issuer(request),
         }
         if state:
             err_params["state"] = state
@@ -306,7 +307,7 @@ async def post_group_chat_oauth_authorize(request: Request):
         scope=scope,
         resource=resource,
     )
-    ok_params = {"code": raw_code}
+    ok_params = {"code": raw_code, "iss": group_chat_oauth_issuer(request)}
     if state:
         ok_params["state"] = state
     return RedirectResponse(

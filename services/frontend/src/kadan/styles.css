@@ -5614,6 +5614,14 @@ dialog.persona-modal {
   margin: 0;
   color: var(--ok);
 }
+.gc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gc-field input {
+  width: 100%;
+}
 .gc-participant-card.is-revoked {
   opacity: 0.6;
 }

@@ -56,7 +56,9 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {
             "readOnlyHint": True,
+            "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -91,7 +93,9 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {
             "readOnlyHint": True,
+            "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -138,7 +142,9 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {
             "readOnlyHint": False,
+            "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -181,7 +187,9 @@ GROUP_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {
             "readOnlyHint": True,
+            "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
 ]
@@ -219,7 +227,9 @@ DIRECT_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {
             "readOnlyHint": True,
+            "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -252,7 +262,9 @@ DIRECT_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {
             "readOnlyHint": False,
+            "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -289,7 +301,9 @@ DIRECT_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {
             "readOnlyHint": True,
+            "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
 ]
@@ -488,7 +502,7 @@ class GroupChatMcpHandler:
                     },
                     "serverInfo": {
                         "name": "kadan-group-chat",
-                        "version": "1.1.0",
+                        "version": "1.2.0",
                     },
                     "instructions": (
                         "You are connected to Kadan. Use group_chat_list_participants, "

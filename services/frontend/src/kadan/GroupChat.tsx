@@ -27,9 +27,12 @@ import {
   formatLastSeen,
   groupChatRows,
   isAwaitingReply,
+  isLocalMcpUrl,
   isParticipantActive,
   messageSnippet,
   participantStatusBadge,
+  pluginDownloadHref,
+  resolvePluginMcpUrl,
   resolveTaggedParticipantIds,
   turnCapNotice,
   type ActiveMention,
@@ -65,6 +68,7 @@ interface Props {
 
 const DRAFT_KEY = "kadan:group-chat:draft";
 const OUTBOX_KEY = "kadan:group-chat:pending";
+const PUBLIC_URL_KEY = "kadan:group-chat:public-url";
 const POLL_MS = 2000;
 const NEAR_LATEST = 80;
 
@@ -183,6 +187,13 @@ export default function GroupChat({
   const [petFor, setPetFor] = useState<GroupChatParticipant | null>(null);
   const petForJob = usePetRefJob(petFor?.pet);
   const [replyTo, setReplyTo] = useState<GroupChatMessage | null>(null);
+  const [publicUrlInput, setPublicUrlInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem(PUBLIC_URL_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
 
   const activeRef = useRef(true);
   const storageReady = status?.tsuchi.state !== "unavailable";
@@ -526,6 +537,23 @@ export default function GroupChat({
     }
   }
 
+  const effectiveMcpUrl = snapshot?.mcp_url
+    ? resolvePluginMcpUrl(snapshot.mcp_url, publicUrlInput)
+    : "";
+  const needsPublicUrl = !!snapshot?.mcp_url && isLocalMcpUrl(snapshot.mcp_url);
+  const chatgptPluginHref = pluginDownloadHref(needsPublicUrl ? publicUrlInput : "");
+
+  function updatePublicUrlInput(next: string) {
+    setPublicUrlInput(next);
+    try {
+      const trimmed = next.trim();
+      if (trimmed) localStorage.setItem(PUBLIC_URL_KEY, trimmed);
+      else localStorage.removeItem(PUBLIC_URL_KEY);
+    } catch {
+      // Ignore storage error.
+    }
+  }
+
   async function handleDownloadPlugin(event: MouseEvent<HTMLAnchorElement>) {
     if (!isDesktopApp()) return;
     event.preventDefault();
@@ -535,7 +563,7 @@ export default function GroupChat({
     setError("");
     try {
       const result = await saveDesktopDownload(
-        "/kadan/api/group-chat/chatgpt-plugin.zip",
+        chatgptPluginHref,
         "kadan-group-chat-plugin.zip",
       );
       if (!activeRef.current) return;
@@ -1202,12 +1230,26 @@ export default function GroupChat({
                 <h3>Connect ChatGPT</h3>
                 <p className="quiet">
                   Download the plugin package and upload it in ChatGPT Plugins, or paste this
-                  address when adding a custom plugin. ChatGPT will open Kadan in your browser so
-                  you can pick or name the agent.
+                  address when adding a custom plugin. The package bundles the skill, Group Chat
+                  and private chat tools, and automatic sign-in so ChatGPT opens Kadan in your
+                  browser to pick or name the agent.
                 </p>
+                {needsPublicUrl && (
+                  <label className="gc-field">
+                    <span className="field-hint">
+                      Public HTTPS address (required for ChatGPT)
+                    </span>
+                    <input
+                      type="url"
+                      value={publicUrlInput}
+                      onChange={(e) => updatePublicUrlInput(e.target.value)}
+                      placeholder="https://kadan.example.com"
+                    />
+                  </label>
+                )}
                 <a
                   className={`gc-plugin-download${downloadingPlugin ? " is-busy" : ""}`}
-                  href="/kadan/api/group-chat/chatgpt-plugin.zip"
+                  href={chatgptPluginHref}
                   download="kadan-group-chat-plugin.zip"
                   aria-disabled={downloadingPlugin || undefined}
                   onClick={(event) => void handleDownloadPlugin(event)}
@@ -1222,12 +1264,12 @@ export default function GroupChat({
                 )}
                 <span className="field-hint">Group Chat address</span>
                 <div className="gc-copy-row">
-                  <code>{snapshot.mcp_url}</code>
+                  <code>{effectiveMcpUrl}</code>
                   <button
                     type="button"
                     className="icon"
                     aria-label="Copy Group Chat address"
-                    onClick={() => void copyText(snapshot.mcp_url, "url")}
+                    onClick={() => void copyText(effectiveMcpUrl, "url")}
                   >
                     {copiedField === "url" ? <Check size={14} /> : <Copy size={14} />}
                   </button>

@@ -8,8 +8,13 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Request, Response
 
 from ..config import ServiceError
-from ..group_chat_oauth import group_chat_mcp_url as _group_chat_mcp_url
-from ..group_chat_plugin import build_chatgpt_plugin_zip
+from ..group_chat_oauth import (
+    group_chat_mcp_url as _group_chat_mcp_url,
+)
+from ..group_chat_oauth import (
+    request_mount_prefix as _request_mount_prefix,
+)
+from ..group_chat_plugin import build_chatgpt_plugin_zip, normalize_public_mcp_url
 from ..pydantic_models.group_chat import (
     GroupChatCreateExternalParticipantRequest,
     GroupChatCreateExternalParticipantResponse,
@@ -36,9 +41,18 @@ async def _user_display_name(services) -> str:
 
 
 @router.get("/chatgpt-plugin.zip")
-async def download_chatgpt_plugin_zip(request: Request) -> Response:
+async def download_chatgpt_plugin_zip(
+    request: Request,
+    public_url: Annotated[str | None, Query()] = None,
+) -> Response:
     """Serve a ready-to-upload ChatGPT plugin .zip configured for this Kadan server."""
-    archive = build_chatgpt_plugin_zip(_group_chat_mcp_url(request))
+    if public_url and public_url.strip():
+        mcp_url = normalize_public_mcp_url(
+            public_url, mount_prefix=_request_mount_prefix(request)
+        )
+    else:
+        mcp_url = _group_chat_mcp_url(request)
+    archive = build_chatgpt_plugin_zip(mcp_url)
     return Response(
         content=archive,
         media_type="application/zip",

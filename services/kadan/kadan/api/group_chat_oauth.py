@@ -110,6 +110,7 @@ def authorization_server_metadata(request: Request) -> dict[str, Any]:
     issuer = group_chat_oauth_issuer(request)
     return {
         "issuer": issuer,
+        "authorization_response_iss_parameter_supported": True,
         "authorization_endpoint": f"{issuer}/authorize",
         "token_endpoint": f"{issuer}/token",
         "registration_endpoint": f"{issuer}/register",

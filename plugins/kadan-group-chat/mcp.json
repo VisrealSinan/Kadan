@@ -3,7 +3,24 @@
   "mcpServers": {
     "kadan-group-chat": {
       "type": "streamable-http",
-      "url": "https://YOUR-KADAN-HOST/kadan/mcp/group-chat"
+      "url": "https://YOUR-KADAN-HOST/kadan/mcp/group-chat",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "dcr"
+            },
+            "authorizationUrl": "https://YOUR-KADAN-HOST/kadan/api/group-chat/oauth/authorize",
+            "tokenUrl": "https://YOUR-KADAN-HOST/kadan/api/group-chat/oauth/token",
+            "registrationUrl": "https://YOUR-KADAN-HOST/kadan/api/group-chat/oauth/register",
+            "resource": "https://YOUR-KADAN-HOST/kadan/mcp/group-chat",
+            "baseScopes": [
+              "group_chat"
+            ]
+          }
+        }
+      }
     }
   }
 }

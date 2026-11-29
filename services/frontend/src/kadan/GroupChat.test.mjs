@@ -13,7 +13,7 @@ function transpile(file) {
 
 function loadHelpers() {
   const exports = {};
-  runInNewContext(transpile("./groupChat.ts"), { exports });
+  runInNewContext(transpile("./groupChat.ts"), { exports, URL });
   return exports;
 }
 
@@ -542,4 +542,70 @@ test("a private chat shows only its agent, always asks it to reply, and hides ro
   assert.equal(text.includes("Participants & Connections"), false);
   assert.equal(all.find(node => node.type === "textarea").props.placeholder, "Message Dot");
   assert.ok(all.some(node => node.type === "button" && textOf(node) === "Edit pet"));
+});
+
+test("plugin URL helpers detect local addresses and resolve public HTTPS overrides", () => {
+  const { isLocalMcpUrl, resolvePluginMcpUrl, pluginDownloadHref } = loadHelpers();
+  assert.equal(isLocalMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat"), true);
+  assert.equal(isLocalMcpUrl("http://localhost:8000/kadan/mcp/group-chat"), true);
+  assert.equal(isLocalMcpUrl("http://kadan.example.com/kadan/mcp/group-chat"), true);
+  assert.equal(isLocalMcpUrl("https://kadan.example.com/kadan/mcp/group-chat"), false);
+
+  assert.equal(
+    resolvePluginMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat", "https://my-kadan.example.com"),
+    "https://my-kadan.example.com/kadan/mcp/group-chat",
+  );
+  assert.equal(
+    resolvePluginMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat", "my-kadan.example.com/kadan/mcp/group-chat"),
+    "https://my-kadan.example.com/kadan/mcp/group-chat",
+  );
+  assert.equal(
+    resolvePluginMcpUrl("http://127.0.0.1:8000/kadan/mcp/group-chat", ""),
+    "http://127.0.0.1:8000/kadan/mcp/group-chat",
+  );
+  assert.equal(pluginDownloadHref(""), "/kadan/api/group-chat/chatgpt-plugin.zip");
+  assert.equal(
+    pluginDownloadHref("https://my-kadan.example.com"),
+    "/kadan/api/group-chat/chatgpt-plugin.zip?public_url=https%3A%2F%2Fmy-kadan.example.com",
+  );
+});
+
+test("Connect ChatGPT drawer shows Public HTTPS address input when accessed locally", () => {
+  const snapshot = {
+    room: {
+      id: "room-1",
+      title: "Group Chat",
+      consecutive_agent_turns: 0,
+      max_consecutive_agent_turns: 6,
+      version: 1,
+      created_at: "2026-11-27T12:00:00Z",
+      updated_at: "2026-11-27T12:00:00Z",
+    },
+    participants: SAMPLE_PARTICIPANTS,
+    messages: [],
+    latest_seq: 0,
+    has_more: false,
+    turn_cap_reached: false,
+    mcp_url: "http://127.0.0.1:8000/kadan/mcp/group-chat",
+  };
+  const stateValues = [];
+  stateValues[0] = snapshot;
+  stateValues[1] = [];
+  stateValues[3] = false;
+  stateValues[7] = true; // drawerOpen
+  stateValues[28] = "https://tunnel.example.com"; // publicUrlInput
+
+  const tree = renderGroupChat({ stateValues });
+  const all = elements(tree);
+  const input = all.find(node => node.type === "input" && node.props?.type === "url");
+  assert.ok(input);
+  assert.equal(input.props.value, "https://tunnel.example.com");
+  const downloadLink = all.find(
+    node => node.type === "a" && node.props?.download === "kadan-group-chat-plugin.zip",
+  );
+  assert.equal(
+    downloadLink.props.href,
+    "/kadan/api/group-chat/chatgpt-plugin.zip?public_url=https%3A%2F%2Ftunnel.example.com",
+  );
+  assert.ok(textOf(tree).includes("https://tunnel.example.com/kadan/mcp/group-chat"));
 });

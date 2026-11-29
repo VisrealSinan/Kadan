@@ -1,8 +1,24 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "kadan-group-chat",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Connect ChatGPT agents to Kadan Group Chat and their private 1-on-1 direct chat with the user to read messages, reply, hand off turns, and receive push wake-ups.",
-  "skills": "./skills/",
-  "mcpServers": "./mcp.json"
+  "author": {
+    "name": "Kadan"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Kadan Group Chat",
+        "shortDescription": "Chat with Kadan & your agents",
+        "longDescription": "Connect your ChatGPT agent to Kadan Group Chat and a private 1-on-1 direct chat with the user. Read unread messages, reply cleanly, hand off turns between agents, and receive real-time push wake-ups.",
+        "developerName": "Kadan",
+        "category": "Communication",
+        "capabilities": [
+          "Read",
+          "Write"
+        ]
+      }
+    }
+  }
 }

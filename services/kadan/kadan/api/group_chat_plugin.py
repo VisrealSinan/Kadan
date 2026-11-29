@@ -6,15 +6,26 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from .config import ServiceError
 
 PLUGIN_NAME = "kadan-group-chat"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.2.0"
+PLUGIN_DISPLAY_NAME = "Kadan Group Chat"
+PLUGIN_SHORT_DESCRIPTION = "Chat with Kadan & your agents"
 PLUGIN_DESCRIPTION = (
     "Connect ChatGPT agents to Kadan Group Chat and their private 1-on-1 direct chat "
     "with the user to read messages, reply, hand off turns, and receive push wake-ups."
 )
+PLUGIN_LONG_DESCRIPTION = (
+    "Connect your ChatGPT agent to Kadan Group Chat and a private 1-on-1 direct chat "
+    "with the user. Read unread messages, reply cleanly, hand off turns between agents, "
+    "and receive real-time push wake-ups."
+)
 PLUGIN_SCHEMA_URL = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 MCP_SCHEMA_URL = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+OAUTH_SCOPE = "group_chat"
 
 _DEFAULT_SKILL_MD = """---
 name: kadan-group-chat
@@ -78,38 +89,120 @@ def _load_skill_markdown() -> str:
     return _DEFAULT_SKILL_MD
 
 
+def normalize_public_mcp_url(raw_url: str, *, mount_prefix: str = "") -> str:
+    """Normalize a user-supplied public Kadan URL into the full Group Chat MCP endpoint URL."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        raise ServiceError("Public address cannot be empty.", 422, "invalid_public_url")
+    if "://" not in cleaned:
+        cleaned = f"https://{cleaned}"
+    parsed = urlsplit(cleaned)
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.netloc
+        or not parsed.hostname
+    ):
+        raise ServiceError(
+            "Enter a valid web address such as https://kadan.example.com.",
+            422,
+            "invalid_public_url",
+        )
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ServiceError(
+            "Public address must not include credentials, query parameters, or fragments.",
+            422,
+            "invalid_public_url",
+        )
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    path = parsed.path.rstrip("/")
+    if path.endswith("/mcp/group-chat"):
+        return f"{origin}{path}"
+    prefix = path or mount_prefix.rstrip("/")
+    return f"{origin}{prefix}/mcp/group-chat"
+
+
+def derive_oauth_issuer(mcp_url: str) -> str:
+    """Derive the Kadan Group Chat OAuth issuer URL from its MCP endpoint URL."""
+    cleaned = mcp_url.strip().rstrip("/")
+    suffix = "/mcp/group-chat"
+    if cleaned.endswith(suffix):
+        return f"{cleaned[: -len(suffix)]}/api/group-chat/oauth"
+    return f"{cleaned}/api/group-chat/oauth"
+
+
 def build_plugin_manifest() -> dict[str, object]:
+    """Build a strict Agent Plugins 1.0 manifest with OpenAI listing metadata.
+
+    Portable Agent Plugins 1.0 discovers root ``skills/`` and ``mcp.json`` by
+    fixed location and forbids top-level ``skills`` / ``mcpServers`` keys.
+    """
     return {
         "$schema": PLUGIN_SCHEMA_URL,
         "name": PLUGIN_NAME,
         "version": PLUGIN_VERSION,
         "description": PLUGIN_DESCRIPTION,
-        "skills": "./skills/",
-        "mcpServers": "./mcp.json",
+        "author": {
+            "name": "Kadan",
+        },
+        "extensions": {
+            "com.openai": {
+                "interface": {
+                    "displayName": PLUGIN_DISPLAY_NAME,
+                    "shortDescription": PLUGIN_SHORT_DESCRIPTION,
+                    "longDescription": PLUGIN_LONG_DESCRIPTION,
+                    "developerName": "Kadan",
+                    "category": "Communication",
+                    "capabilities": ["Read", "Write"],
+                }
+            }
+        },
     }
 
 
-def build_mcp_config(mcp_url: str) -> dict[str, object]:
+def build_mcp_config(
+    mcp_url: str, *, oauth_issuer: str | None = None
+) -> dict[str, object]:
+    issuer = (oauth_issuer or derive_oauth_issuer(mcp_url)).rstrip("/")
     return {
         "$schema": MCP_SCHEMA_URL,
         "mcpServers": {
             PLUGIN_NAME: {
                 "type": "streamable-http",
                 "url": mcp_url,
+                "extensions": {
+                    "com.openai": {
+                        "auth": {
+                            "type": "oauth",
+                            "client": {
+                                "mode": "dcr",
+                            },
+                            "authorizationUrl": f"{issuer}/authorize",
+                            "tokenUrl": f"{issuer}/token",
+                            "registrationUrl": f"{issuer}/register",
+                            "resource": mcp_url,
+                            "baseScopes": [OAUTH_SCOPE],
+                        }
+                    }
+                },
             }
         },
     }
 
 
-def build_chatgpt_plugin_zip(mcp_url: str) -> bytes:
-    """Package plugin.json, mcp.json (pre-filled with mcp_url), and SKILL.md into a .zip."""
+def build_chatgpt_plugin_zip(mcp_url: str, *, oauth_issuer: str | None = None) -> bytes:
+    """Package plugin.json, mcp.json (pre-filled with mcp_url + OAuth), and SKILL.md into a .zip."""
     buffer = io.BytesIO()
     skill_md = _load_skill_markdown()
     manifest_bytes = (
         json.dumps(build_plugin_manifest(), indent=2, ensure_ascii=False) + "\n"
     ).encode("utf-8")
     mcp_bytes = (
-        json.dumps(build_mcp_config(mcp_url), indent=2, ensure_ascii=False) + "\n"
+        json.dumps(
+            build_mcp_config(mcp_url, oauth_issuer=oauth_issuer),
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n"
     ).encode("utf-8")
 
     fixed_date = (2026, 1, 1, 0, 0, 0)

@@ -303,3 +303,49 @@ export function messageSnippet(content: string, max = 90): string {
   const line = content.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+
+/** True when an MCP URL is non-HTTPS or points at loopback, so cloud ChatGPT cannot reach it. */
+export function isLocalMcpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol !== "https:" || LOCAL_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve a user-entered public HTTPS address into the full Group Chat MCP endpoint URL. */
+export function resolvePluginMcpUrl(defaultMcpUrl: string, publicUrlInput: string): string {
+  const raw = publicUrlInput.trim();
+  if (!raw) return defaultMcpUrl;
+  try {
+    const parsed = new URL(raw.includes("://") ? raw : `https://${raw}`);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return defaultMcpUrl;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return defaultMcpUrl;
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (path.endsWith("/mcp/group-chat")) return `${parsed.origin}${path}`;
+    const defaultPath = (() => {
+      try {
+        return new URL(defaultMcpUrl).pathname.replace(/\/+$/, "");
+      } catch {
+        return "/kadan/mcp/group-chat";
+      }
+    })();
+    const mountPrefix = defaultPath.endsWith("/mcp/group-chat")
+      ? defaultPath.slice(0, -"/mcp/group-chat".length)
+      : "/kadan";
+    const prefix = path || mountPrefix;
+    return `${parsed.origin}${prefix}/mcp/group-chat`;
+  } catch {
+    return defaultMcpUrl;
+  }
+}
+
+/** Build the download href for the pre-configured ChatGPT plugin .zip. */
+export function pluginDownloadHref(publicUrlInput: string): string {
+  const trimmed = publicUrlInput.trim();
+  if (!trimmed) return "/kadan/api/group-chat/chatgpt-plugin.zip";
+  return `/kadan/api/group-chat/chatgpt-plugin.zip?public_url=${encodeURIComponent(trimmed)}`;
+}
