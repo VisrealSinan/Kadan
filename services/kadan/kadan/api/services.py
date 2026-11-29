@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Mapping
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
@@ -104,6 +105,15 @@ class LocalServices:
         self.routines = RoutinesClient(self)
         self._bootstrap_lock = asyncio.Lock()
 
+    def auth_headers(self, headers: Mapping[str, str] | None = None) -> dict[str, str]:
+        merged = dict(headers or {})
+        lower = {k.lower() for k in merged}
+        if self.settings.local_auth_token and LOCAL_AUTH_TOKEN_HEADER not in lower:
+            merged[LOCAL_AUTH_TOKEN_HEADER] = self.settings.local_auth_token
+        if self.settings.session_cookie and "cookie" not in lower:
+            merged["Cookie"] = f"{OWNER_SESSION_COOKIE}={self.settings.session_cookie}"
+        return merged
+
     async def json_request(
         self,
         service: str,
@@ -118,15 +128,7 @@ class LocalServices:
             if service == "Tsuchi"
             else self.settings.hikari_url
         )
-        headers = dict(kwargs.pop("headers", None) or {})
-        if self.settings.local_auth_token and LOCAL_AUTH_TOKEN_HEADER not in {
-            k.lower() for k in headers
-        }:
-            headers[LOCAL_AUTH_TOKEN_HEADER] = self.settings.local_auth_token
-        if self.settings.session_cookie and "cookie" not in {
-            k.lower() for k in headers
-        }:
-            headers["Cookie"] = f"{OWNER_SESSION_COOKIE}={self.settings.session_cookie}"
+        headers = self.auth_headers(kwargs.pop("headers", None))
         if headers:
             kwargs["headers"] = headers
         try:

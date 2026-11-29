@@ -750,6 +750,7 @@ class InklingHarnessSession(HarnessSession):
         response = await self.services.client.post(
             self.services.settings.hikari_url.rstrip("/") + "/v1/chat/completions",
             json=payload,
+            headers=self.services.auth_headers() or None,
             timeout=INFERENCE_TIMEOUT,
         )
         if not response.is_success:
@@ -834,6 +835,7 @@ class InklingHarnessSession(HarnessSession):
                     self.services.settings.hikari_url.rstrip("/")
                     + "/v1/chat/completions",
                     json=payload,
+                    headers=self.services.auth_headers() or None,
                     timeout=INFERENCE_TIMEOUT,
                 ) as response:
                     if not response.is_success:

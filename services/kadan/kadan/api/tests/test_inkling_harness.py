@@ -1834,3 +1834,86 @@ async def test_work_runner_forwards_full_auto_permission_mode_without_approvals(
         item.kind == "tool_result" and "full-access-ok" in item.text
         for item in detail.activity
     )
+
+
+@pytest.mark.anyio
+async def test_inkling_hikari_requests_forward_owner_auth_headers(tmp_path):
+    """Inkling streaming and compaction calls forward session cookie and local auth token."""
+    seen_headers: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(
+            (request.url.path, {k.lower(): v for k, v in request.headers.items()})
+        )
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "selected_model_id": "inkling-2-mini-iq4-nl",
+                    "models": [
+                        {
+                            "id": "inkling-2-mini-iq4-nl",
+                            "kind": "llm",
+                            "status": "complete",
+                            "inference_available": True,
+                            "context_limit": 65536,
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v1/chat/completions":
+            body = json.loads(request.content)
+            if not body.get("stream"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {"message": {"content": "Compacted working summary."}}
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                content=_sse_stream_bytes(content_chunks=["Authenticated reply."]),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://hikari"
+    ) as client:
+        services = LocalServices(
+            client,
+            KadanSettings(
+                hikari_url="http://hikari",
+                session_cookie="kdn_own_remote_session_123",
+                local_auth_token="local-token-456",
+            ),
+        )
+        session = InklingHarnessSession(
+            SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+            services,
+            state=InklingSessionState(hydrated=True),
+        )
+        events = [ev async for ev in session.start_turn("Hello")]
+        assert events[-1].terminal_status == "completed"
+
+        # Verify updated session cookies are picked up on subsequent compaction calls.
+        services.settings.session_cookie = "kdn_own_refreshed_789"
+        summary = await session._run_compaction_completion(
+            [{"role": "user", "content": "Old message"}]
+        )
+        assert summary == "Compacted working summary."
+        await session.close()
+
+    assert [path for path, _ in seen_headers] == [
+        "/v1/models",
+        "/v1/chat/completions",
+        "/v1/chat/completions",
+    ]
+    assert seen_headers[0][1]["cookie"] == "kadan_session=kdn_own_remote_session_123"
+    assert seen_headers[0][1]["x-kadan-local-token"] == "local-token-456"
+    assert seen_headers[1][1]["cookie"] == "kadan_session=kdn_own_remote_session_123"
+    assert seen_headers[1][1]["x-kadan-local-token"] == "local-token-456"
+    assert seen_headers[2][1]["cookie"] == "kadan_session=kdn_own_refreshed_789"
+    assert seen_headers[2][1]["x-kadan-local-token"] == "local-token-456"
