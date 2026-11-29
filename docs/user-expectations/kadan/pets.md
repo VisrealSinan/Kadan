@@ -4,6 +4,8 @@ Kadan lets users create or import an animated pet for each agent. Every agent st
 
 If Kadan cannot load the selected pet, it reports the failure and offers **Retry** to load it again. The default pet remains visible until the selected pet is available.
 
+While your agent is idle, its pet briefly shows a subtle thinking animation during the agent's periodic 1-minute [Heartbeat](routines.md#heartbeat) check; active chat, typing, and drafting states always take priority.
+
 Under **New pet**, describe the character and art style, then choose **Create pet**. Hikari generates the artwork in 12 steps—one canonical character still followed by 11 animation and look-direction strips guided by built-in pose templates (including a potted sprout motif for the working animation)—and Tsuchi saves the progress and results. Creation can wait for models or available hardware. Closing the dialog does not cancel it. Only one creation or repair can be active for an agent at a time.
 
 Existing pets and creations made with earlier per-frame methods keep their original method and saved artwork; resuming or repairing a candidate keeps its method and saved artwork. Preview every animation and look direction before selecting a candidate.

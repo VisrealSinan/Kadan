@@ -13,8 +13,9 @@ Each process registers a fresh session UUID and renews a 60-second infrastructur
 ownership lease. After expiry, a replacement with the same stable runner ID can
 claim ownership and recover expired work. Ordinary registration by a different
 session is rejected while the current lease is live; the stock runner uses this
-path. Lease renewal performs no agent inference or Decisions API calls; periodic
-agent wakes and the future agent heartbeat are deferred.
+path. Lease renewal itself performs no agent inference or Decisions API calls;
+scheduled routine execution and the 1-minute Decision-powered agent heartbeat
+run as separate loops in the runner (see [Routines and Heartbeat](routines.md)).
 
 For a deliberate live handoff, inspect `GET /api/runners`, then register the
 replacement with `PUT /api/runners/{runner_id}`: supply its new `worker_id` and
@@ -23,9 +24,10 @@ a mismatched expected session is rejected. After expiry, replacement does not
 require the expected-session field. Registration retains the agent assignments
 and rejects capacity below their count.
 
-Changing the owner atomically expires its assigned running conversation leases
-while preserving their transcripts. Storage rejects the old session's subsequent
-worker-owned run updates and new message delivery. This does not stop the old process,
+Changing the owner atomically expires its assigned running conversation and
+routine-run leases while preserving their transcripts. Storage rejects the old
+session's subsequent worker-owned run updates and new message delivery. This
+does not stop the old process,
 cancel actions already in progress or undo their external effects. Recovery is
 not seamless continuation: inspect unconfirmed actions before retrying.
 

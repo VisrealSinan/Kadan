@@ -6,8 +6,9 @@ Saved work can continue after the browser closes. A queued message does not prom
 
 | Feature | What to expect |
 | --- | --- |
-| [Navigation and the agent card](navigation.md) | Move between Chat, Group Chat, Space, Plugins and Work threads from the sidebar, and manage the agent from its card in chat. |
+| [Navigation and the agent card](navigation.md) | Move between Chat, Group Chat, Space, Plugins, Work threads and Routines from the sidebar, and manage the agent from its card in chat. |
 | [Work threads and coding assistants](work.md) | Run, supervise and organize native coding threads across Codex, Claude Code, Antigravity and Grok directly in chosen project folders with four sidebar buckets. |
+| [Routines and Heartbeat](routines.md) | Schedule one-time reminders, timers and repeating or fuzzy routines with quiet background audit logs, plus an always-on 1-minute local Heartbeat check. |
 | [Agent conversations](agent-conversations.md) | Hatch agents, start, rename, move and delete chats, and return to saved history within bounded response context. |
 | [Group Chat](group-chat.md) | Coordinate with Kadan's agent and connected external agents in a shared room with explicit tagging, handoffs, and a consecutive turn limit. |
 | [Private chats with other agents](direct-chats.md) | Talk 1-on-1 with each connected external agent from its own sidebar row. |
