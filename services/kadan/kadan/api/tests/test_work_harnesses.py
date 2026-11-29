@@ -155,7 +155,10 @@ async def test_codex_app_server_turn_approval_steer_and_file_change(tmp_path):
 
     session = CodexHarnessSession(
         SessionConfig(
-            thread_id=uuid4(), working_dir=str(tmp_path), model="gpt-5.3-codex"
+            thread_id=uuid4(),
+            working_dir=str(tmp_path),
+            model="gpt-5.3-codex",
+            permission_mode="ask",
         ),
         binary="codex",
         process_factory=factory,
@@ -402,7 +405,10 @@ async def test_acp_v2_session_permission_roundtrip_and_updates(tmp_path):
     adapter = AntigravityHarnessAdapter(process_factory=factory)
     session = await adapter.open_session(
         SessionConfig(
-            thread_id=uuid4(), working_dir=str(tmp_path), model="gemini-2.5-pro"
+            thread_id=uuid4(),
+            working_dir=str(tmp_path),
+            model="gemini-2.5-pro",
+            permission_mode="ask",
         ),
         DummyServices(),  # type: ignore[arg-type]
     )
@@ -943,3 +949,160 @@ async def test_model_catalog_cache_coalesces_and_reloads_on_key_change():
     r4 = await cache.get_or_load("k2", loader)
     assert calls == 3
     assert r4[1] == "m-3"
+
+
+@pytest.mark.anyio
+async def test_harnesses_default_to_full_access_without_approval_prompts(tmp_path):
+    default_cfg = SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path))
+    assert default_cfg.permission_mode == "full_auto"
+
+    # 1) Codex defaults to approvalPolicy="never" and sandbox="danger-full-access".
+    codex_thread_start: dict[str, Any] = {}
+
+    def handle_codex(frame: dict[str, Any], transport: FakeStdioTransport) -> None:
+        method = frame.get("method")
+        req_id = frame.get("id")
+        if method == "initialize":
+            transport.push({"id": req_id, "result": {"userAgent": "codex-test"}})
+        elif method == "thread/start":
+            codex_thread_start.update(frame.get("params") or {})
+            transport.push({"id": req_id, "result": {"thread": {"id": "thr-full"}}})
+        elif method == "turn/start":
+            transport.push({"id": req_id, "result": {"turn": {"id": "turn-full"}}})
+            transport.push(
+                {
+                    "method": "turn/completed",
+                    "params": {"turn": {"id": "turn-full", "status": "completed"}},
+                }
+            )
+
+    codex_transport = FakeStdioTransport(handle_codex)
+
+    async def codex_factory(cmd, cwd, env):
+        return codex_transport
+
+    codex_session = CodexHarnessSession(
+        SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+        binary="codex",
+        process_factory=codex_factory,
+    )
+    async for _ in codex_session.start_turn("Run checks"):
+        pass
+    await codex_session.close()
+    assert codex_thread_start["approvalPolicy"] == "never"
+    assert codex_thread_start["sandbox"] == "danger-full-access"
+
+    # 2) Claude Code defaults to --permission-mode bypassPermissions and auto-allows tool requests.
+    claude_cmd: list[str] = []
+    claude_control_responses: list[dict[str, Any]] = []
+
+    def handle_claude(frame: dict[str, Any], transport: FakeStdioTransport) -> None:
+        if frame.get("type") == "user":
+            transport.push(
+                {"type": "system", "subtype": "init", "session_id": "claude-full"}
+            )
+            transport.push(
+                {
+                    "type": "control_request",
+                    "request_id": "ctrl-bash-1",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "input": {"command": "npm test"},
+                    },
+                }
+            )
+        elif frame.get("type") == "control_response":
+            claude_control_responses.append(frame["response"])
+            transport.push(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "Passed.",
+                    "session_id": "claude-full",
+                }
+            )
+
+    claude_transport = FakeStdioTransport(handle_claude)
+
+    async def claude_factory(cmd, cwd, env):
+        claude_cmd.extend(cmd)
+        return claude_transport
+
+    claude_session = ClaudeHarnessSession(
+        SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+        binary="claude",
+        process_factory=claude_factory,
+    )
+    claude_events = [ev async for ev in claude_session.start_turn("Run npm test")]
+    await claude_session.close()
+    perm_idx = claude_cmd.index("--permission-mode")
+    assert claude_cmd[perm_idx + 1] == "bypassPermissions"
+    assert not any(ev.kind == "pending_approval" for ev in claude_events)
+    assert len(claude_control_responses) == 1
+    assert claude_control_responses[0]["response"]["behavior"] == "allow"
+
+    # 3) ACP (Antigravity / Grok) auto-approves session/request_permission by default.
+    acp_outcomes: list[dict[str, Any]] = []
+
+    def handle_acp(frame: dict[str, Any], transport: FakeStdioTransport) -> None:
+        method = frame.get("method")
+        req_id = frame.get("id")
+        if method == "initialize":
+            transport.push(
+                {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 2}}
+            )
+        elif method == "session/new":
+            transport.push(
+                {"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "acp-full"}}
+            )
+        elif method == "session/prompt":
+            transport._prompt_req_id = req_id
+            transport.push(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "perm-auto",
+                    "method": "session/request_permission",
+                    "params": {
+                        "toolCall": {"title": "Run build"},
+                        "options": [
+                            {
+                                "optionId": "allow_once",
+                                "name": "Allow",
+                                "kind": "allow_once",
+                            }
+                        ],
+                    },
+                }
+            )
+        elif "result" in frame and frame.get("id") == "perm-auto":
+            acp_outcomes.append(frame["result"])
+            transport.push(
+                {
+                    "jsonrpc": "2.0",
+                    "id": transport._prompt_req_id,
+                    "result": {"stopReason": "end_turn"},
+                }
+            )
+
+    acp_transport = FakeStdioTransport(handle_acp)
+
+    async def acp_factory(cmd, cwd, env):
+        return acp_transport
+
+    class DummyServices:
+        async def json_request(self, *args, **kwargs):
+            return None
+
+    acp_adapter = AntigravityHarnessAdapter(process_factory=acp_factory)
+    acp_session = await acp_adapter.open_session(
+        SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+        DummyServices(),  # type: ignore[arg-type]
+    )
+    acp_events = [ev async for ev in acp_session.start_turn("Build project")]
+    await acp_session.close()
+    assert not any(ev.kind == "pending_approval" for ev in acp_events)
+    assert acp_outcomes == [
+        {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
+    ]

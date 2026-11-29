@@ -1329,6 +1329,20 @@ class WorkHarnessConfig(WorkHarnessConfigInput):
     updated_at: datetime
 
 
+WorkPermissionMode = Literal["ask", "full_auto"]
+
+
+class WorkSettings(Model):
+    """Persisted defaults for native Work coding assistants."""
+
+    default_permission_mode: WorkPermissionMode = "full_auto"
+    updated_at: datetime | None = None
+
+
+class WorkSettingsUpdate(Model):
+    default_permission_mode: WorkPermissionMode
+
+
 class ExportManifest(Model):
     schema_version: Literal[1] = 1
     exported_at: datetime

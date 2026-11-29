@@ -35,6 +35,7 @@ import {
   extractContextUsage,
   formatCompactTokens,
   formatSnoozeLabel,
+  getWorkSettings,
   getWorkThreadDetail,
   interruptWorkThread,
   isThreadActive,
@@ -51,6 +52,7 @@ import {
   type WorkActivityItem,
   type WorkHarness,
   type WorkPendingRequest,
+  type WorkPermissionMode,
   type WorkProject,
   type WorkThreadDetail,
 } from "./work";
@@ -88,10 +90,19 @@ function writeStorage(key: string, value: string): void {
 function readOptions(): Record<string, unknown> {
   try {
     const parsed = JSON.parse(readStorage(LAST_OPTIONS_KEY) || "{}");
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const next = { ...(parsed as Record<string, unknown>) };
+    delete next.permission_mode;
+    return next;
   } catch {
     return {};
   }
+}
+
+function writeModelOptions(options: Record<string, unknown>): void {
+  const next = { ...options };
+  delete next.permission_mode;
+  writeStorage(LAST_OPTIONS_KEY, JSON.stringify(next));
 }
 
 function tomorrowMorningIso(): string {
@@ -345,6 +356,8 @@ export default function WorkThreadView({
   const [attachedImages, setAttachedImages] = useState<{ name: string; dataUrl: string }[]>([]);
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const [selectedOptions, setSelectedOptions] = useState<Record<string, unknown>>(() => readOptions());
+  const [defaultPermissionMode, setDefaultPermissionMode] =
+    useState<WorkPermissionMode>("full_auto");
   const feedEndRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(
@@ -367,11 +380,25 @@ export default function WorkThreadView({
   useEffect(() => {
     if (isNew) {
       setDetail(null);
+      setSelectedOptions((prev) => {
+        if (!("permission_mode" in prev)) return prev;
+        const next = { ...prev };
+        delete next.permission_mode;
+        return next;
+      });
       setLoading(true);
-      void Promise.all([listWorkProjects(), listWorkHarnesses()])
-        .then(([projList, harnessList]) => {
+      void Promise.all([
+        listWorkProjects(),
+        listWorkHarnesses(),
+        getWorkSettings().catch(() => ({
+          default_permission_mode: "full_auto" as WorkPermissionMode,
+          updated_at: null,
+        })),
+      ])
+        .then(([projList, harnessList, workSettings]) => {
           setProjects(projList);
           setHarnesses(harnessList);
+          setDefaultPermissionMode(workSettings.default_permission_mode);
           const savedProject = readStorage(LAST_PROJECT_KEY);
           const initialProject =
             (savedProject && projList.some((p) => p.id === savedProject)
@@ -393,6 +420,9 @@ export default function WorkThreadView({
     void load(true);
     void listWorkHarnesses()
       .then(setHarnesses)
+      .catch(() => {});
+    void getWorkSettings()
+      .then((workSettings) => setDefaultPermissionMode(workSettings.default_permission_mode))
       .catch(() => {});
   }, [isNew, load]);
 
@@ -484,7 +514,10 @@ export default function WorkThreadView({
           project_id: selectedProjectId,
           harness: harnessId,
           model: modelId,
-          model_options: selectedOptions,
+          model_options: {
+            ...selectedOptions,
+            permission_mode: permissionMode,
+          },
           prompt: text,
           images:
             harnessInfo?.supports_images && attachedImages.length > 0
@@ -581,16 +614,16 @@ export default function WorkThreadView({
     nextModel: string | null,
     nextOptions: Record<string, unknown>,
   ) {
-    const mergedOptions: Record<string, unknown> = { ...nextOptions };
-    if (permissionModeOf(activeOptions) === "full_auto") {
-      mergedOptions.permission_mode = "full_auto";
-    }
+    const mergedOptions: Record<string, unknown> = {
+      ...nextOptions,
+      permission_mode: permissionMode,
+    };
     if (isNew) {
       const encoded = encodeModelSelection(nextHarness, nextModel);
       setSelectedModelKey(encoded);
       setSelectedOptions(mergedOptions);
       writeStorage(LAST_MODEL_KEY, encoded);
-      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(mergedOptions));
+      writeModelOptions(mergedOptions);
       return;
     }
     if (!detail || !threadId) return;
@@ -604,7 +637,7 @@ export default function WorkThreadView({
         expected_version: detail.thread.version,
       });
       writeStorage(LAST_MODEL_KEY, encodeModelSelection(nextHarness, nextModel));
-      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(mergedOptions));
+      writeModelOptions(mergedOptions);
       await load(false);
       onChanged();
     } catch (err) {
@@ -615,15 +648,13 @@ export default function WorkThreadView({
   }
 
   async function handleToggleFullAccess() {
-    const nextOptions: Record<string, unknown> = { ...activeOptions };
-    if (permissionMode === "full_auto") {
-      delete nextOptions.permission_mode;
-    } else {
-      nextOptions.permission_mode = "full_auto";
-    }
+    const nextMode: WorkPermissionMode = permissionMode === "full_auto" ? "ask" : "full_auto";
+    const nextOptions: Record<string, unknown> = {
+      ...activeOptions,
+      permission_mode: nextMode,
+    };
     if (isNew) {
       setSelectedOptions(nextOptions);
-      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(nextOptions));
       return;
     }
     if (!detail || !threadId) return;
@@ -634,7 +665,6 @@ export default function WorkThreadView({
         model_options: nextOptions,
         expected_version: detail.thread.version,
       });
-      writeStorage(LAST_OPTIONS_KEY, JSON.stringify(nextOptions));
       await load(false);
       onChanged();
     } catch (err) {
@@ -695,7 +725,7 @@ export default function WorkThreadView({
     ? (thread.model ?? currentHarness?.default_model ?? null)
     : decodedSelection.model;
   const activeOptions = thread ? (thread.model_options ?? {}) : selectedOptions;
-  const permissionMode = permissionModeOf(activeOptions);
+  const permissionMode = permissionModeOf(activeOptions, defaultPermissionMode);
   const canSend = !busy && (draft.trim().length > 0 || attachedImages.length > 0);
   const followUpMode =
     currentHarness?.supports_steer && attachedImages.length === 0 ? "steer" : "queue";

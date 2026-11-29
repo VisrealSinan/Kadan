@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from .resources import AgentKey
 
 WorkBucket = Literal["default", "working", "snoozed", "settled"]
+WorkPermissionMode = Literal["ask", "full_auto"]
 WorkRunStatus = Literal[
     "idle",
     "preparing",
@@ -233,6 +234,15 @@ class WorkHarnessSignInSubmit(WorkModel):
     code: str | None = Field(default=None, max_length=4096)
     credential: str | None = Field(default=None, max_length=65536)
     account_label: str | None = Field(default=None, max_length=256)
+
+
+class WorkSettings(BaseModel):
+    default_permission_mode: WorkPermissionMode = "full_auto"
+    updated_at: datetime | None = None
+
+
+class WorkSettingsUpdate(WorkModel):
+    default_permission_mode: WorkPermissionMode
 
 
 class FilesystemEntry(BaseModel):

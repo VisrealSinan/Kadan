@@ -70,8 +70,8 @@ Inkling 2 Mini sees nine low-ambiguity tools with minimal canonical schemas:
 `inkling_policy.py` replaces all prior `/v1/decisions` calls inside the coding harness:
 
 1. **Command safety / approval gating (`classify_command_approval`):**
-   - In **Full access** mode (`permission_mode="full_auto"`, persisted in `WorkThread.model_options["permission_mode"]` and forwarded by `WorkRunner` to every harness), all commands run directly with zero approval prompts.
-   - In **Supervised** mode (`permission_mode="ask"`, default):
+   - In **Full access** mode (`permission_mode="full_auto"`, default for `SessionConfig` and new threads unless changed via `work_settings.default_permission_mode`, persisted in `WorkThread.model_options["permission_mode"]` and forwarded by `WorkRunner` to every harness), all commands run directly with zero approval prompts.
+   - In **Supervised** mode (`permission_mode="ask"`):
      - Hard-stop destructive patterns (`rm -rf`, `find -delete`, `git push --force`, `git reset --hard`, `git clean -fdx`, `sudo`/`su`, `mkfs`/`dd`/`systemctl`, remote shell pipes `curl|sh`, recursive `chmod`/`chown`) always emit `pending_approval` regardless of session approval.
      - Safe compound local commands (read-only inspection, standard file ops, local build/test/lint/typecheck runners, local git commands, and headless browser checks) are parsed with a quote-aware splitter (`&&`, `||`, `;`, `|`) and auto-allowed with zero latency.
      - External/network/package-install, shell substitutions (`$()`, backticks, embedded newlines), heredocs, or unrecognized commands prompt for approval until approved once or for the session.

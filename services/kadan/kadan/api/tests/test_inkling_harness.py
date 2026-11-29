@@ -887,6 +887,7 @@ async def test_inkling_session_full_loop_uncapped_live_thinking_parallel_tools_a
         config = SessionConfig(
             thread_id=uuid4(),
             working_dir=str(tmp_path),
+            permission_mode="ask",
             priority="background",
         )
         session = await adapter.open_session(config, services)

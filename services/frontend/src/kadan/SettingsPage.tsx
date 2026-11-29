@@ -6,6 +6,8 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Shield,
+  ShieldOff,
   Trash2,
   ExternalLink,
 } from "lucide-react";
@@ -18,13 +20,16 @@ import {
   createWorkProject,
   deleteWorkProject,
   getHarnessSignIn,
+  getWorkSettings,
   harnessAuthLabel,
   listWorkHarnesses,
   listWorkProjects,
   signOutHarness,
   startHarnessSignIn,
   submitHarnessSignIn,
+  updateWorkSettings,
   type WorkHarness,
+  type WorkPermissionMode,
   type WorkProject,
 } from "./work";
 
@@ -55,16 +60,23 @@ export default function SettingsPage({
   const [expandedSignIn, setExpandedSignIn] = useState<string | null>(null);
   const [signInInputs, setSignInInputs] = useState<Record<string, string>>({});
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
+  const [defaultPermissionMode, setDefaultPermissionMode] =
+    useState<WorkPermissionMode>("full_auto");
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [harnessList, projList] = await Promise.all([
+      const [harnessList, projList, workSettings] = await Promise.all([
         listWorkHarnesses(),
         listWorkProjects(),
+        getWorkSettings().catch(() => ({
+          default_permission_mode: "full_auto" as WorkPermissionMode,
+          updated_at: null,
+        })),
       ]);
       setHarnesses(harnessList);
       setProjects(projList);
+      setDefaultPermissionMode(workSettings.default_permission_mode);
       setError("");
     } catch (err) {
       setError((err as Error).message);
@@ -200,6 +212,21 @@ export default function SettingsPage({
     }
   }
 
+  async function handleDefaultPermissionModeChange(mode: WorkPermissionMode) {
+    if (mode === defaultPermissionMode) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await updateWorkSettings({ default_permission_mode: mode });
+      setDefaultPermissionMode(updated.default_permission_mode);
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const serverDot = !status
     ? ""
     : status.tsuchi.state !== "ready" || status.hikari.state === "unavailable"
@@ -234,6 +261,43 @@ export default function SettingsPage({
           <header className="settings-section-head">
             <h2 id="assistants-title">Coding assistants</h2>
           </header>
+
+          <div className="settings-default-access">
+            <div className="settings-row">
+              <div className="settings-setting-text">
+                <strong>Default access</strong>
+                <span className="field-hint">
+                  Choose whether new coding threads run actions directly or ask before risky steps.
+                </span>
+              </div>
+              <div
+                className="work-segmented"
+                role="group"
+                aria-label="Default access mode"
+              >
+                <button
+                  type="button"
+                  className={defaultPermissionMode === "full_auto" ? "selected" : ""}
+                  aria-pressed={defaultPermissionMode === "full_auto"}
+                  disabled={busy}
+                  onClick={() => void handleDefaultPermissionModeChange("full_auto")}
+                >
+                  <ShieldOff size={14} />
+                  Full access
+                </button>
+                <button
+                  type="button"
+                  className={defaultPermissionMode === "ask" ? "selected" : ""}
+                  aria-pressed={defaultPermissionMode === "ask"}
+                  disabled={busy}
+                  onClick={() => void handleDefaultPermissionModeChange("ask")}
+                >
+                  <Shield size={14} />
+                  Supervised
+                </button>
+              </div>
+            </div>
+          </div>
 
           <ul className="settings-list">
             {harnesses.map((harness) => {

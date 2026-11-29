@@ -22,6 +22,8 @@ from ..api.pydantic_models.work import (
     WorkProjectPatch,
     WorkRun,
     WorkRunCreate,
+    WorkSettings,
+    WorkSettingsUpdate,
     WorkThread,
     WorkThreadCreate,
     WorkThreadDetail,
@@ -207,6 +209,21 @@ class WorkClient:
         adapter = self.registry.get(harness_id)
         return _public_auth(await adapter.sign_out(self.services))
 
+    # ── Settings ─────────────────────────────────────────────────────────────
+
+    async def get_settings(self) -> WorkSettings:
+        raw = await self.services.json_request("Tsuchi", "GET", "/api/work/settings")
+        return WorkSettings.model_validate(raw)
+
+    async def update_settings(self, data: WorkSettingsUpdate) -> WorkSettings:
+        raw = await self.services.json_request(
+            "Tsuchi",
+            "PUT",
+            "/api/work/settings",
+            json=data.model_dump(mode="json"),
+        )
+        return WorkSettings.model_validate(raw)
+
     # ── Threads, runs, activity & pending requests ───────────────────────────
 
     async def list_threads(
@@ -276,13 +293,23 @@ class WorkClient:
         resolved_title = (data.title or "").strip() or auto_thread_title(
             data.prompt, has_images=bool(data.images)
         )
+        resolved_options = dict(data.model_options)
+        if resolved_options.get("permission_mode") not in (
+            "ask",
+            "auto_edit",
+            "full_auto",
+        ):
+            default_mode = "full_auto"
+            with suppress(ServiceError):
+                default_mode = (await self.get_settings()).default_permission_mode
+            resolved_options["permission_mode"] = default_mode
         thread_payload: dict[str, Any] = {
             "client_request_id": data.client_request_id,
             "project_id": str(project.id),
             "title": resolved_title,
             "harness": data.harness,
             "model": resolved_model,
-            "model_options": data.model_options,
+            "model_options": resolved_options,
             "origin_agent_key": origin_agent_key,
             "origin_conversation_id": (
                 str(origin_conversation_id) if origin_conversation_id else None

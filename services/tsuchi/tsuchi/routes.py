@@ -104,6 +104,8 @@ from .models import (
     WorkRun,
     WorkRunInput,
     WorkRunUpdate,
+    WorkSettings,
+    WorkSettingsUpdate,
     WorkThread,
     WorkThreadInput,
     WorkThreadOrganize,
@@ -1123,6 +1125,14 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     @router.delete("/work/harnesses/{harness}", status_code=204)
     def delete_work_harness(harness: WorkHarnessId):
         repository.delete_work_harness(harness)
+
+    @router.get("/work/settings", response_model=WorkSettings)
+    def get_work_settings():
+        return repository.get_work_settings()
+
+    @router.put("/work/settings", response_model=WorkSettings)
+    def update_work_settings(value: WorkSettingsUpdate):
+        return repository.update_work_settings(value)
 
     # ── Owner Authentication & Sessions ──────────────────────────────────────
 

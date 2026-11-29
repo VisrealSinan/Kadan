@@ -165,7 +165,7 @@ class SessionConfig:
     model: str | None = None
     model_options: dict[str, Any] = field(default_factory=dict)
     harness_session_id: str | None = None
-    permission_mode: Literal["ask", "auto_edit", "full_auto"] = "ask"
+    permission_mode: Literal["ask", "auto_edit", "full_auto"] = "full_auto"
     priority: Literal["interactive", "background"] = "interactive"
     env_overrides: dict[str, str] = field(default_factory=dict)
 

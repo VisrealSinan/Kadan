@@ -20,6 +20,8 @@ from ..pydantic_models.work import (
     WorkProjectPatch,
     WorkRun,
     WorkRunCreate,
+    WorkSettings,
+    WorkSettingsUpdate,
     WorkThread,
     WorkThreadCreate,
     WorkThreadDetail,
@@ -91,6 +93,19 @@ async def submit_harness_sign_in(
 @router.delete("/harnesses/{harness}/sign-in", response_model=WorkHarnessAuthPublic)
 async def sign_out_harness(request: Request, harness: str):
     return await request.app.state.services.work.sign_out_harness(harness)
+
+
+# ── Settings ─────────────────────────────────────────────────────────────────
+
+
+@router.get("/settings", response_model=WorkSettings)
+async def get_settings(request: Request):
+    return await request.app.state.services.work.get_settings()
+
+
+@router.put("/settings", response_model=WorkSettings)
+async def update_settings(request: Request, body: WorkSettingsUpdate):
+    return await request.app.state.services.work.update_settings(body)
 
 
 # ── Threads ──────────────────────────────────────────────────────────────────

@@ -405,9 +405,14 @@ class WorkRunner:
                 "background" if thread.origin_agent_key is not None else "interactive"
             )
             raw_perm = thread.model_options.get("permission_mode")
-            permission_mode: Literal["ask", "auto_edit", "full_auto"] = (
-                raw_perm if raw_perm in ("ask", "auto_edit", "full_auto") else "ask"
-            )
+            if raw_perm in ("ask", "auto_edit", "full_auto"):
+                permission_mode: Literal["ask", "auto_edit", "full_auto"] = raw_perm
+            else:
+                permission_mode = "full_auto"
+                with suppress(ServiceError):
+                    permission_mode = (
+                        await self.services.work.get_settings()
+                    ).default_permission_mode
             config = SessionConfig(
                 thread_id=thread.id,
                 working_dir=working_dir,

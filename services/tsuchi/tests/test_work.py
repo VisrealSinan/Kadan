@@ -432,3 +432,29 @@ def test_work_run_persists_and_validates_image_attachments(client):
         },
     )
     assert invalid.status_code == 422
+
+
+def test_work_settings_defaults_to_full_auto_and_persists(client):
+    initial = client.get("/api/work/settings")
+    assert initial.status_code == 200
+    assert initial.json()["default_permission_mode"] == "full_auto"
+    assert initial.json()["updated_at"] is None
+
+    supervised = client.put(
+        "/api/work/settings", json={"default_permission_mode": "ask"}
+    )
+    assert supervised.status_code == 200
+    assert supervised.json()["default_permission_mode"] == "ask"
+    assert supervised.json()["updated_at"] is not None
+    assert client.get("/api/work/settings").json()["default_permission_mode"] == "ask"
+
+    back_to_full = client.put(
+        "/api/work/settings", json={"default_permission_mode": "full_auto"}
+    )
+    assert back_to_full.status_code == 200
+    assert back_to_full.json()["default_permission_mode"] == "full_auto"
+
+    invalid = client.put(
+        "/api/work/settings", json={"default_permission_mode": "unknown"}
+    )
+    assert invalid.status_code == 422

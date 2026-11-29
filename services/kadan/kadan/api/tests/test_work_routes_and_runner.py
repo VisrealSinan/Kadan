@@ -322,6 +322,9 @@ async def test_kadan_work_http_routes_end_to_end_with_mock_tsuchi(tmp_path):
             assert [h["id"] for h in harnesses] == ["codex"]
             assert harnesses[0]["auth"]["status"] == "ready"
 
+            initial_settings = (await api.get("/api/work/settings")).json()
+            assert initial_settings["default_permission_mode"] == "full_auto"
+
             browsed = (
                 await api.get(
                     "/api/work/filesystem/browse", params={"path": str(tmp_path)}
@@ -348,6 +351,40 @@ async def test_kadan_work_http_routes_end_to_end_with_mock_tsuchi(tmp_path):
             assert thr.status_code == 201
             thr_id = thr.json()["id"]
             assert thr.json()["bucket"] == "working"
+            assert thr.json()["model_options"]["permission_mode"] == "full_auto"
+
+            # Switching default access to supervised applies to newly created threads,
+            # while explicit per-thread overrides still take precedence.
+            updated_settings = await api.put(
+                "/api/work/settings", json={"default_permission_mode": "ask"}
+            )
+            assert updated_settings.status_code == 200
+            assert updated_settings.json()["default_permission_mode"] == "ask"
+
+            supervised_thr = await api.post(
+                "/api/work/threads",
+                json={
+                    "project_id": proj_id,
+                    "title": "Supervised thread",
+                    "harness": "codex",
+                },
+            )
+            assert supervised_thr.status_code == 201
+            assert supervised_thr.json()["model_options"]["permission_mode"] == "ask"
+
+            override_thr = await api.post(
+                "/api/work/threads",
+                json={
+                    "project_id": proj_id,
+                    "title": "Explicit full access",
+                    "harness": "codex",
+                    "model_options": {"permission_mode": "full_auto"},
+                },
+            )
+            assert override_thr.status_code == 201
+            assert (
+                override_thr.json()["model_options"]["permission_mode"] == "full_auto"
+            )
 
             detail = (await api.get(f"/api/work/threads/{thr_id}")).json()
             assert detail["project"]["id"] == proj_id

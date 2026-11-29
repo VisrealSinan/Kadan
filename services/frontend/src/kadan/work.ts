@@ -3,8 +3,18 @@ import { api } from "./api";
 export type WorkBucket = "default" | "working" | "snoozed" | "settled";
 export type WorkPermissionMode = "ask" | "full_auto";
 
-export function permissionModeOf(options: Record<string, unknown> | null | undefined): WorkPermissionMode {
-  return options?.permission_mode === "full_auto" ? "full_auto" : "ask";
+export interface WorkSettings {
+  default_permission_mode: WorkPermissionMode;
+  updated_at: string | null;
+}
+
+export function permissionModeOf(
+  options: Record<string, unknown> | null | undefined,
+  fallback: WorkPermissionMode = "full_auto",
+): WorkPermissionMode {
+  if (options?.permission_mode === "ask") return "ask";
+  if (options?.permission_mode === "full_auto") return "full_auto";
+  return fallback;
 }
 export type WorkRunStatus =
   | "idle"
@@ -393,6 +403,10 @@ export const submitHarnessSignIn = (
 ) => api<WorkHarnessAuth>(`/work/harnesses/${encodeURIComponent(harnessId)}/sign-in/submit`, body, "POST");
 export const signOutHarness = (harnessId: string) =>
   api<WorkHarnessAuth>(`/work/harnesses/${encodeURIComponent(harnessId)}/sign-in`, undefined, "DELETE");
+
+export const getWorkSettings = () => api<WorkSettings>("/work/settings");
+export const updateWorkSettings = (body: { default_permission_mode: WorkPermissionMode }) =>
+  api<WorkSettings>("/work/settings", body, "PUT");
 
 export const listWorkThreads = () => api<WorkThread[]>("/work/threads");
 export const createWorkThread = (body: {

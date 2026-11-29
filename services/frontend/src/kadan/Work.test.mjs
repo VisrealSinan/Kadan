@@ -276,9 +276,10 @@ test("SettingsPage renders compact Coding assistants list without external sign-
       },
     },
   ];
-  // State order: harnesses, projects, loading, busy, error, expandedSignIn, signInInputs, folderDialogOpen
-  const states = [harnesses, [], false, false, "", null, {}, false];
+  // State order: harnesses, projects, loading, busy, error, expandedSignIn, signInInputs, folderDialogOpen, defaultPermissionMode
+  const states = [harnesses, [], false, false, "", null, {}, false, "full_auto"];
   let idx = 0;
+  const savedSettings = [];
 
   const SettingsPage = loadTs("./SettingsPage.tsx", {
     react: {
@@ -296,7 +297,13 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     "./ProviderIcon": { default: "ProviderIcon" },
     "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
     "./desktop": { pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
-    "./work": work,
+    "./work": {
+      ...work,
+      updateWorkSettings: async body => {
+        savedSettings.push(body);
+        return { default_permission_mode: body.default_permission_mode, updated_at: "2026-11-29T00:00:00Z" };
+      },
+    },
   }).default;
 
   const tree = SettingsPage({
@@ -309,12 +316,27 @@ test("SettingsPage renders compact Coding assistants list without external sign-
   const fullText = textOf(tree);
 
   assert.ok(fullText.includes("Coding assistants"));
+  assert.ok(fullText.includes("Default access"));
+  assert.ok(fullText.indexOf("Default access") < fullText.indexOf("Inkling"));
   assert.ok(fullText.includes("Inkling"));
   assert.ok(fullText.includes("Download needed"));
   assert.ok(fullText.includes("Kadan Server → AI models"));
   assert.ok(fullText.includes("Check"));
   assert.ok(!fullText.includes("Sign in"));
   assert.ok(!fullText.includes("Sign out"));
+
+  const modeGroup = elements(tree).find(n => n.props?.["aria-label"] === "Default access mode");
+  assert.ok(modeGroup);
+  const modeButtons = elements(modeGroup).filter(n => n.type === "button");
+  const fullBtn = modeButtons.find(b => textOf(b).includes("Full access"));
+  const supervisedBtn = modeButtons.find(b => textOf(b).includes("Supervised"));
+  assert.ok(fullBtn);
+  assert.ok(supervisedBtn);
+  assert.equal(fullBtn.props["aria-pressed"], true);
+  assert.equal(supervisedBtn.props["aria-pressed"], false);
+
+  supervisedBtn.props.onClick();
+  assert.equal(JSON.stringify(savedSettings), JSON.stringify([{ default_permission_mode: "ask" }]));
 });
 
 test("WorkThreadView enables screenshot attachment control and queues image follow-ups for Inkling threads", async () => {
@@ -835,9 +857,11 @@ test("telemetry status rows stay out of the message stream and render context us
   assert.equal(meter.props["aria-label"], "Context used: 4%");
 });
 
-test("WorkThreadView toggles Full access mode and preserves permission_mode across model switches", async () => {
-  assert.equal(work.permissionModeOf({}), "ask");
-  assert.equal(work.permissionModeOf({ permission_mode: "full_auto" }), "full_auto");
+test("WorkThreadView defaults to Full access, toggles Supervised mode, and preserves permission_mode across model switches", async () => {
+  assert.equal(work.permissionModeOf({}), "full_auto");
+  assert.equal(work.permissionModeOf({}, "ask"), "ask");
+  assert.equal(work.permissionModeOf({ permission_mode: "ask" }), "ask");
+  assert.equal(work.permissionModeOf({ permission_mode: "full_auto" }, "ask"), "full_auto");
 
   const jsx = (type, props) => ({ type, props });
   const patches = [];
@@ -871,9 +895,9 @@ test("WorkThreadView toggles Full access mode and preserves permission_mode acro
       auth: { status: "ready", login_method: "local", message: "" },
     },
   ];
-  const makeView = threadOptions => {
+  const makeView = (threadOptions, defaultPerm = "full_auto") => {
     const d = { ...detail, thread: { ...detail.thread, model_options: threadOptions } };
-    const states = [d, harnesses, [], "", "", false, false, "", "", false, "", false, [], false, {}];
+    const states = [d, harnesses, [], "", "", false, false, "", "", false, "", false, [], false, {}, defaultPerm];
     let idx = 0;
     const WorkThreadView = loadTs("./WorkThreadView.tsx", {
       react: {
@@ -906,35 +930,54 @@ test("WorkThreadView toggles Full access mode and preserves permission_mode acro
     return WorkThreadView({ threadId: "thr-perm", onChanged() {}, onDeleted() {} });
   };
 
-  // Supervised by default -> clicking enables full_auto while preserving reasoning_effort.
-  const supervisedTree = makeView({ reasoning_effort: "high" });
-  const supervisedBtn = elements(supervisedTree).find(
+  // Full access by default -> clicking switches to Supervised ("ask") while preserving reasoning_effort.
+  const defaultFullTree = makeView({ reasoning_effort: "high" });
+  const defaultFullBtn = elements(defaultFullTree).find(
     n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
   );
-  assert.ok(supervisedBtn);
-  assert.equal(supervisedBtn.props["aria-pressed"], false);
-  assert.equal(textOf(supervisedBtn), "Supervised");
-  supervisedBtn.props.onClick();
+  assert.ok(defaultFullBtn);
+  assert.equal(defaultFullBtn.props["aria-pressed"], true);
+  assert.equal(textOf(defaultFullBtn), "Full access");
+  defaultFullBtn.props.onClick();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(patches.length, 1);
   assert.equal(
     JSON.stringify(patches[0].body.model_options),
-    JSON.stringify({ reasoning_effort: "high", permission_mode: "full_auto" }),
+    JSON.stringify({ reasoning_effort: "high", permission_mode: "ask" }),
   );
 
-  // Full access active -> model picker change preserves permission_mode="full_auto".
-  const fullTree = makeView({ reasoning_effort: "high", permission_mode: "full_auto" });
-  const fullBtn = elements(fullTree).find(
+  // Supervised active -> clicking switches back to Full access ("full_auto") and model picker preserves "ask".
+  const supervisedTree = makeView({ reasoning_effort: "high", permission_mode: "ask" });
+  const supervisedBtn = elements(supervisedTree).find(
     n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
   );
-  assert.equal(fullBtn.props["aria-pressed"], true);
-  assert.equal(textOf(fullBtn), "Full access");
-  const picker = elements(fullTree).find(n => typeof n.type === "function" && n.type.name === "ModelPicker");
-  picker.props.onChange("inkling", "inkling-2-mini-iq4-nl", { reasoning_effort: "xhigh" });
+  assert.equal(supervisedBtn.props["aria-pressed"], false);
+  assert.equal(textOf(supervisedBtn), "Supervised");
+  supervisedBtn.props.onClick();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(patches.length, 2);
   assert.equal(
     JSON.stringify(patches[1].body.model_options),
+    JSON.stringify({ reasoning_effort: "high", permission_mode: "full_auto" }),
+  );
+
+  const supervisedPicker = elements(supervisedTree).find(n => typeof n.type === "function" && n.type.name === "ModelPicker");
+  supervisedPicker.props.onChange("inkling", "inkling-2-mini-iq4-nl", { reasoning_effort: "xhigh" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(patches.length, 3);
+  assert.equal(
+    JSON.stringify(patches[2].body.model_options),
+    JSON.stringify({ reasoning_effort: "xhigh", permission_mode: "ask" }),
+  );
+
+  // Full access active -> model picker change preserves permission_mode="full_auto".
+  const fullTree = makeView({ reasoning_effort: "high", permission_mode: "full_auto" });
+  const fullPicker = elements(fullTree).find(n => typeof n.type === "function" && n.type.name === "ModelPicker");
+  fullPicker.props.onChange("inkling", "inkling-2-mini-iq4-nl", { reasoning_effort: "xhigh" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(patches.length, 4);
+  assert.equal(
+    JSON.stringify(patches[3].body.model_options),
     JSON.stringify({ reasoning_effort: "xhigh", permission_mode: "full_auto" }),
   );
 });

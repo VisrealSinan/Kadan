@@ -288,6 +288,22 @@ class ClaudeHarnessSession(HarnessSession):
                             raw=request,
                         )
                     else:
+                        if self.config.permission_mode == "full_auto":
+                            self._pending_controls.pop(req_id, None)
+                            await transport.write_json(
+                                {
+                                    "type": "control_response",
+                                    "response": {
+                                        "subtype": "success",
+                                        "request_id": req_id,
+                                        "response": {
+                                            "behavior": "allow",
+                                            "updatedInput": tool_input,
+                                        },
+                                    },
+                                }
+                            )
+                            continue
                         prompt_text = str(
                             tool_input.get("command")
                             or tool_input.get("file_path")

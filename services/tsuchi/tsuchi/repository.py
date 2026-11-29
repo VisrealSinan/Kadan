@@ -106,6 +106,8 @@ from .models import (
     WorkRunInput,
     WorkRunStatus,
     WorkRunUpdate,
+    WorkSettings,
+    WorkSettingsUpdate,
     WorkThread,
     WorkThreadInput,
     WorkThreadOrganize,
@@ -391,6 +393,11 @@ class Repository:
                 CREATE INDEX IF NOT EXISTS work_activity_thread ON work_activity(thread_id, position);
                 CREATE TABLE IF NOT EXISTS work_harnesses (
                     harness TEXT PRIMARY KEY,
+                    updated_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS work_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
                     updated_at TEXT NOT NULL,
                     data TEXT NOT NULL
                 );
@@ -5299,6 +5306,28 @@ class Repository:
     def delete_work_harness(self, harness: str) -> None:
         with self.connect(write=True) as db:
             db.execute("DELETE FROM work_harnesses WHERE harness = ?", (harness,))
+
+    def get_work_settings(self) -> WorkSettings:
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM work_settings WHERE id = 1").fetchone()
+            return WorkSettings.model_validate_json(row[0]) if row else WorkSettings()
+
+    def update_work_settings(self, value: WorkSettingsUpdate) -> WorkSettings:
+        with self.connect(write=True) as db:
+            now = utc_now()
+            updated = WorkSettings(
+                default_permission_mode=value.default_permission_mode,
+                updated_at=now,
+            )
+            db.execute(
+                """INSERT INTO work_settings (id, updated_at, data)
+                VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    updated_at = excluded.updated_at,
+                    data = excluded.data""",
+                (now.isoformat(), updated.model_dump_json()),
+            )
+            return updated
 
     def get_user_profile(self) -> UserProfile:
         with self.connect() as db:
