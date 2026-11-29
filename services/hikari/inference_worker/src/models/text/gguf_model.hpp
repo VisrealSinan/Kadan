@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,10 +53,13 @@ private:
     std::condition_variable start_, done_;
     std::vector<std::thread> threads_;
     std::function<void(std::size_t)> task_;
-    std::size_t count_ = 0, generation_ = 0, active_ = 0;
+    std::size_t count_ = 0, generation_ = 0;
+    std::atomic<std::size_t> generation_atomic_{0}, active_atomic_{0},
+        sleeping_workers_{0};
     std::atomic<std::size_t> next_{0};
     std::exception_ptr error_;
-    bool stop_ = false, started_ = false;
+    std::atomic<bool> stop_atomic_{false}, waiter_sleeping_{false};
+    bool started_ = false;
 };
 
 // Every tensor of the checkpoint is bound to an exact GGML shape (columns,
@@ -136,6 +140,15 @@ public:
     // shared_ptr keeps the slice alive even if later reads evict it from the cache.
     std::shared_ptr<const std::vector<std::byte>> read_or_cache_host_slice(
         const std::string& name, std::size_t expert, const std::atomic_bool& cancel
+    ) const;
+
+    // Batch version of `read_or_cache_host_slice`: acquires the cache mutex once
+    // on hits and loads cold misses in parallel across host workers.
+    void read_or_cache_host_slices(
+        const std::string& name,
+        std::span<const unsigned> experts,
+        std::span<std::shared_ptr<const std::vector<std::byte>>> out,
+        const std::atomic_bool& cancel
     ) const;
 
     // Copies packed bytes for `(name, expert)` into `dst`, warming the hybrid
@@ -232,11 +245,14 @@ public:
 private:
     struct Matrix {
         std::size_t rows, columns, experts;
+        std::uint32_t id = 0;
+        bool is_variant = false;
     };
 
     std::unique_ptr<checkpoint::GgufCheckpoint> gguf_;
     std::unique_ptr<checkpoint::GgufCheckpoint> variant_gguf_;
     std::map<std::string, Matrix, std::less<>> matrices_;
+    std::uint32_t next_matrix_id_ = 0;
     std::map<std::string, std::size_t, std::less<>> vectors_;
     std::set<std::string, std::less<>> bound_;
     std::vector<std::string> skipped_;
@@ -250,17 +266,19 @@ private:
     mutable Placement placement_;
     mutable std::map<SliceKey, std::vector<std::byte>> ram_;
 
-    // Thread-safe LRU host RAM cache for offloaded Inkling experts in hybrid
-    // single-GPU mode, strictly bounded by `ram_budget_`.
+    // Thread-safe O(1) LRU host RAM cache for offloaded Inkling experts in hybrid
+    // single-GPU mode, strictly bounded by `ram_budget_`. Keyed by
+    // `(uint64_t(matrix.id) << 32) | expert` to avoid per-lookup string copies.
     struct HybridCacheEntry {
         std::shared_ptr<const std::vector<std::byte>> data;
-        std::list<SliceKey>::iterator lru_it;
+        std::list<std::uint64_t>::iterator lru_it;
+        bool is_variant = false;
     };
 
     mutable std::mutex hybrid_cache_mutex_;
     mutable Bytes hybrid_cache_used_ = 0;
-    mutable std::list<SliceKey> hybrid_cache_lru_;
-    mutable std::map<SliceKey, HybridCacheEntry> hybrid_cache_;
+    mutable std::list<std::uint64_t> hybrid_cache_lru_;
+    mutable std::unordered_map<std::uint64_t, HybridCacheEntry> hybrid_cache_;
     // Identities derive from each file's opening stat; every projection batch
     // still checks the files before and after it runs.
     mutable std::map<SliceKey, WeightIdentity> identities_;

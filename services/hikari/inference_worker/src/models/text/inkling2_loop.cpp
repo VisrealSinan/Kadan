@@ -2002,7 +2002,8 @@ private:
         need(!cancel.load(), "gguf_text_cancelled");
         need(
             phys_layer < n_phys && experts.size() == exp_weights.size()
-                && !experts.empty() && ffn_h.size() == n_embd && out.size() == n_embd,
+                && !experts.empty() && experts.size() <= n_experts_used
+                && ffn_h.size() == n_embd && out.size() == n_embd,
             "inkling_host_moe_shape"
         );
         const auto& l = layers_[phys_layer];
@@ -2018,84 +2019,322 @@ private:
         const std::size_t gu_row_bytes = (gu_tensor.bytes / n_experts) / (2 * n_ff_exp);
         const std::size_t dn_row_bytes = (dn_tensor.bytes / n_experts) / n_embd;
 
-        std::vector<std::shared_ptr<const std::vector<std::byte>>> gu_slices(count);
-        std::vector<std::shared_ptr<const std::vector<std::byte>>> dn_slices(count);
-        for (std::size_t j = 0; j < count; ++j) {
-            need(experts[j] < n_experts, "inkling_host_moe_expert_range");
-            gu_slices[j] =
-                weights_.read_or_cache_host_slice(l.wffn_gate_up, experts[j], cancel);
-            dn_slices[j] =
-                weights_.read_or_cache_host_slice(l.wffn_down, experts[j], cancel);
-        }
+        std::array<std::shared_ptr<const std::vector<std::byte>>, n_experts_used>
+            gu_slices;
+        std::array<std::shared_ptr<const std::vector<std::byte>>, n_experts_used>
+            dn_slices;
+        weights_.read_or_cache_host_slices(
+            l.wffn_gate_up, experts, std::span(gu_slices).first(count), cancel
+        );
+        weights_.read_or_cache_host_slices(
+            l.wffn_down, experts, std::span(dn_slices).first(count), cancel
+        );
 
         const CpuMatvec gu_mv(gu_tensor.type, ffn_h, n_embd);
-        constexpr std::size_t unit_cols = 64;
-        const std::size_t gu_units = (2 * n_ff_exp + unit_cols - 1) / unit_cols;
-        Vec gu_out(count * 2 * n_ff_exp);
+        constexpr std::size_t gu_unit_cols = 64;
+        constexpr std::size_t gu_units = (n_ff_exp + gu_unit_cols - 1) / gu_unit_cols;
+        const float inv_beta = 1.0f / situ_beta;
+        const float inv_lb = 1.0f / situ_linear_beta;
+        std::array<std::array<float, n_ff_exp>, n_experts_used> act;
+
+        // Barrier 1: fused gate + up + SiTU per 64-col chunk (zero gu_out heap alloc).
         weights_.parallel(count * gu_units, [&](std::size_t u) {
             const std::size_t j = u / gu_units;
-            const std::size_t first = (u % gu_units) * unit_cols;
-            const std::size_t end = std::min(first + unit_cols, 2 * n_ff_exp);
-            gu_mv.run(
-                gu_slices[j]->data(),
-                gu_row_bytes,
-                first,
-                end,
-                std::span(gu_out).subspan(j * 2 * n_ff_exp, 2 * n_ff_exp),
-                2 * n_ff_exp
+            const std::size_t first = (u % gu_units) * gu_unit_cols;
+            const std::size_t end = std::min(first + gu_unit_cols, n_ff_exp);
+            const std::size_t len = end - first;
+            float g_buf[gu_unit_cols];
+            float u_buf[gu_unit_cols];
+            const std::byte* gu_ptr = gu_slices[j]->data();
+            gu_mv.run_slice(gu_ptr, gu_row_bytes, first, end, g_buf);
+            gu_mv.run_slice(
+                gu_ptr, gu_row_bytes, n_ff_exp + first, n_ff_exp + end, u_buf
             );
+            float* dst = act[j].data() + first;
+            for (std::size_t k = 0; k < len; ++k) {
+                const float g = g_buf[k];
+                const float uv = u_buf[k];
+                const float g_act = situ_beta * std::tanh(g * inv_beta) * sigmoid(g);
+                const float u_act = situ_linear_beta * std::tanh(uv * inv_lb);
+                dst[k] = g_act * u_act;
+            }
         });
 
         need(!cancel.load(), "gguf_text_cancelled");
-        std::vector<std::optional<CpuMatvec>> dn_mvs(count);
+        std::array<std::optional<CpuMatvec>, n_experts_used> dn_mvs;
+        weights_.parallel(count, [&](std::size_t j) {
+            dn_mvs[j].emplace(dn_tensor.type, act[j], n_ff_exp);
+        });
+
+        // Barrier 3: fused down projection + weighted expert reduction + finite check
+        // (zero dn_out allocation and zero serial post-loop).
+        constexpr std::size_t dn_unit_cols = 32;
+        constexpr std::size_t dn_units = (n_embd + dn_unit_cols - 1) / dn_unit_cols;
+        std::atomic<bool> nonfinite{false};
+        weights_.parallel(dn_units, [&](std::size_t u) {
+            const std::size_t first = u * dn_unit_cols;
+            const std::size_t end = std::min(first + dn_unit_cols, n_embd);
+            const std::size_t len = end - first;
+            float acc[dn_unit_cols];
+            float tmp[dn_unit_cols];
+            dn_mvs[0]->run_slice(dn_slices[0]->data(), dn_row_bytes, first, end, tmp);
+            const float w0 = exp_weights[0];
+            for (std::size_t k = 0; k < len; ++k)
+                acc[k] = w0 * tmp[k];
+            for (std::size_t j = 1; j < count; ++j) {
+                dn_mvs[j]->run_slice(
+                    dn_slices[j]->data(), dn_row_bytes, first, end, tmp
+                );
+                const float w = exp_weights[j];
+                for (std::size_t k = 0; k < len; ++k)
+                    acc[k] += w * tmp[k];
+            }
+            bool ok = true;
+            for (std::size_t k = 0; k < len; ++k) {
+                out[first + k] = acc[k];
+                ok = ok && std::isfinite(acc[k]);
+            }
+            if (!ok)
+                nonfinite.store(true, std::memory_order_relaxed);
+        });
+        need(!nonfinite.load(std::memory_order_relaxed), "gguf_text_nonfinite");
+        return true;
+    }
+
+    bool run_host_moe_prefill(
+        std::size_t phys_layer,
+        std::size_t rows,
+        std::span<const unsigned> row_experts,
+        std::span<const float> row_weights,
+        std::span<const std::uint8_t> is_offloaded,
+        std::span<const float> ffn_h,
+        std::span<float> out,
+        const std::atomic_bool& cancel
+    ) const {
+        need(!cancel.load(), "gguf_text_cancelled");
+        need(
+            phys_layer < n_phys && rows > 0
+                && row_experts.size() == rows * n_experts_used
+                && row_weights.size() == rows * n_experts_used
+                && is_offloaded.size() == n_experts && ffn_h.size() == rows * n_embd
+                && out.size() == rows * n_embd,
+            "inkling_host_moe_shape"
+        );
+        const auto& l = layers_[phys_layer];
+        const auto& gu_gguf = weights_.tensor_checkpoint(l.wffn_gate_up);
+        const auto& dn_gguf = weights_.tensor_checkpoint(l.wffn_down);
+        const auto& gu_tensor = gu_gguf.tensor(l.wffn_gate_up);
+        const auto& dn_tensor = dn_gguf.tensor(l.wffn_down);
+        if (!CpuMatvec::supported(gu_tensor.type, n_embd)
+            || !CpuMatvec::supported(dn_tensor.type, n_ff_exp))
+            return false;
+
+        std::array<std::vector<unsigned>, n_experts> exp_rows;
+        std::array<std::vector<std::size_t>, n_experts> exp_rk;
+        for (std::size_t r = 0; r < rows; ++r) {
+            for (std::size_t k = 0; k < n_experts_used; ++k) {
+                const std::size_t rk = r * n_experts_used + k;
+                const unsigned e = row_experts[rk];
+                need(e < n_experts, "inkling_host_moe_expert_range");
+                if (is_offloaded[e]) {
+                    exp_rows[e].push_back(unsigned(r));
+                    exp_rk[e].push_back(rk);
+                }
+            }
+        }
+
+        std::vector<unsigned> active_experts;
+        active_experts.reserve(n_experts);
+        std::vector<std::size_t> exp_slot_base;
+        exp_slot_base.reserve(n_experts);
+        std::vector<std::int32_t> rk_to_slot(rows * n_experts_used, -1);
+        std::size_t total_missed = 0;
+        for (unsigned e = 0; e < n_experts; ++e) {
+            if (exp_rows[e].empty())
+                continue;
+            active_experts.push_back(e);
+            exp_slot_base.push_back(total_missed);
+            for (std::size_t idx = 0; idx < exp_rk[e].size(); ++idx)
+                rk_to_slot[exp_rk[e][idx]] = std::int32_t(total_missed + idx);
+            total_missed += exp_rows[e].size();
+        }
+        if (total_missed == 0) {
+            std::fill(out.begin(), out.end(), 0.0f);
+            return true;
+        }
+
+        const std::size_t n_active = active_experts.size();
+        const std::size_t gu_row_bytes = (gu_tensor.bytes / n_experts) / (2 * n_ff_exp);
+        const std::size_t dn_row_bytes = (dn_tensor.bytes / n_experts) / n_embd;
+
+        std::vector<std::shared_ptr<const std::vector<std::byte>>> gu_slices(n_active);
+        std::vector<std::shared_ptr<const std::vector<std::byte>>> dn_slices(n_active);
+        weights_.read_or_cache_host_slices(
+            l.wffn_gate_up, active_experts, gu_slices, cancel
+        );
+        weights_.read_or_cache_host_slices(
+            l.wffn_down, active_experts, dn_slices, cancel
+        );
+
+        const CpuMatvec gu_mv(gu_tensor.type, ffn_h, n_embd);
         const float inv_beta = 1.0f / situ_beta;
         const float inv_lb = 1.0f / situ_linear_beta;
-        weights_.parallel(count, [&](std::size_t j) {
-            const float* gate_p = gu_out.data() + j * 2 * n_ff_exp;
-            const float* up_p = gate_p + n_ff_exp;
-            std::array<float, n_ff_exp> act;
-            for (std::size_t d = 0; d < n_ff_exp; ++d) {
-                const float g = gate_p[d];
-                const float u = up_p[d];
-                const float g_act = situ_beta * std::tanh(g * inv_beta) * sigmoid(g);
-                const float u_act = situ_linear_beta * std::tanh(u * inv_lb);
-                act[d] = g_act * u_act;
-            }
-            dn_mvs[j].emplace(dn_tensor.type, act, n_ff_exp);
-        });
+        Vec slot_out(total_missed * n_embd);
 
-        const std::size_t dn_units = (n_embd + unit_cols - 1) / unit_cols;
-        Vec dn_out(count * n_embd);
-        weights_.parallel(count * dn_units, [&](std::size_t u) {
-            const std::size_t j = u / dn_units;
-            const std::size_t first = (u % dn_units) * unit_cols;
-            const std::size_t end = std::min(first + unit_cols, n_embd);
-            dn_mvs[j]->run(
-                dn_slices[j]->data(),
-                dn_row_bytes,
-                first,
-                end,
-                std::span(dn_out).subspan(j * n_embd, n_embd),
-                n_embd
-            );
-        });
-
-        const float w0 = exp_weights[0];
-        const float* src0 = dn_out.data();
-        for (std::size_t d = 0; d < n_embd; ++d)
-            out[d] = w0 * src0[d];
-        for (std::size_t j = 1; j < count; ++j) {
-            const float w = exp_weights[j];
-            const float* src = dn_out.data() + j * n_embd;
-            for (std::size_t d = 0; d < n_embd; ++d)
-                out[d] += w * src[d];
+        if (n_active >= 24) {
+            // Single-barrier expert-parallel path: each thread evaluates one active
+            // expert across all its routed tokens in L1/L2 cache.
+            weights_.parallel(n_active, [&](std::size_t ai) {
+                if (cancel.load(std::memory_order_relaxed))
+                    return;
+                const unsigned e = active_experts[ai];
+                const auto& rlist = exp_rows[e];
+                const std::size_t m = rlist.size();
+                const std::size_t slot_base = exp_slot_base[ai];
+                Vec gate_buf(m * n_ff_exp);
+                Vec up_buf(m * n_ff_exp);
+                const std::byte* gu_ptr = gu_slices[ai]->data();
+                gu_mv.run_rows(
+                    gu_ptr, gu_row_bytes, 0, n_ff_exp, rlist, gate_buf.data(), n_ff_exp
+                );
+                gu_mv.run_rows(
+                    gu_ptr,
+                    gu_row_bytes,
+                    n_ff_exp,
+                    2 * n_ff_exp,
+                    rlist,
+                    up_buf.data(),
+                    n_ff_exp
+                );
+                const std::size_t total_act = m * n_ff_exp;
+                for (std::size_t idx = 0; idx < total_act; ++idx) {
+                    const float g = gate_buf[idx];
+                    const float uv = up_buf[idx];
+                    const float g_act =
+                        situ_beta * std::tanh(g * inv_beta) * sigmoid(g);
+                    const float u_act = situ_linear_beta * std::tanh(uv * inv_lb);
+                    gate_buf[idx] = g_act * u_act;
+                }
+                const CpuMatvec dn_mv(dn_tensor.type, gate_buf, n_ff_exp);
+                dn_mv.run(
+                    dn_slices[ai]->data(),
+                    dn_row_bytes,
+                    0,
+                    n_embd,
+                    std::span(slot_out).subspan(slot_base * n_embd, m * n_embd),
+                    n_embd
+                );
+            });
+            need(!cancel.load(), "gguf_text_cancelled");
+        } else {
+            // Column-chunked path when few distinct experts are active (e.g. 2-4 rows),
+            // keeping all CPU cores busy.
+            Vec act(total_missed * n_ff_exp);
+            constexpr std::size_t unit_cols = 64;
+            constexpr std::size_t gu_units = (n_ff_exp + unit_cols - 1) / unit_cols;
+            weights_.parallel(n_active * gu_units, [&](std::size_t u) {
+                const std::size_t ai = u / gu_units;
+                const std::size_t first = (u % gu_units) * unit_cols;
+                const std::size_t end = std::min(first + unit_cols, n_ff_exp);
+                const std::size_t len = end - first;
+                const unsigned e = active_experts[ai];
+                const auto& rlist = exp_rows[e];
+                const std::size_t m = rlist.size();
+                const std::size_t slot_base = exp_slot_base[ai];
+                Vec g_buf(m * len);
+                Vec u_buf(m * len);
+                const std::byte* gu_ptr = gu_slices[ai]->data();
+                gu_mv.run_rows(
+                    gu_ptr, gu_row_bytes, first, end, rlist, g_buf.data(), len
+                );
+                gu_mv.run_rows(
+                    gu_ptr,
+                    gu_row_bytes,
+                    n_ff_exp + first,
+                    n_ff_exp + end,
+                    rlist,
+                    u_buf.data(),
+                    len
+                );
+                for (std::size_t k = 0; k < m; ++k) {
+                    float* dst = act.data() + (slot_base + k) * n_ff_exp + first;
+                    const float* gp = g_buf.data() + k * len;
+                    const float* up = u_buf.data() + k * len;
+                    for (std::size_t c = 0; c < len; ++c) {
+                        const float g = gp[c];
+                        const float uv = up[c];
+                        const float g_act =
+                            situ_beta * std::tanh(g * inv_beta) * sigmoid(g);
+                        const float u_act = situ_linear_beta * std::tanh(uv * inv_lb);
+                        dst[c] = g_act * u_act;
+                    }
+                }
+            });
+            need(!cancel.load(), "gguf_text_cancelled");
+            std::vector<std::optional<CpuMatvec>> dn_mvs(n_active);
+            weights_.parallel(n_active, [&](std::size_t ai) {
+                const std::size_t m = exp_rows[active_experts[ai]].size();
+                const std::size_t slot_base = exp_slot_base[ai];
+                dn_mvs[ai].emplace(
+                    dn_tensor.type,
+                    std::span<const float>(act).subspan(
+                        slot_base * n_ff_exp, m * n_ff_exp
+                    ),
+                    n_ff_exp
+                );
+            });
+            constexpr std::size_t dn_units = (n_embd + unit_cols - 1) / unit_cols;
+            weights_.parallel(n_active * dn_units, [&](std::size_t u) {
+                const std::size_t ai = u / dn_units;
+                const std::size_t first = (u % dn_units) * unit_cols;
+                const std::size_t end = std::min(first + unit_cols, n_embd);
+                const std::size_t m = exp_rows[active_experts[ai]].size();
+                const std::size_t slot_base = exp_slot_base[ai];
+                dn_mvs[ai]->run(
+                    dn_slices[ai]->data(),
+                    dn_row_bytes,
+                    first,
+                    end,
+                    std::span(slot_out).subspan(slot_base * n_embd, m * n_embd),
+                    n_embd
+                );
+            });
+            need(!cancel.load(), "gguf_text_cancelled");
         }
-        need(
-            std::all_of(
-                out.begin(), out.end(), [](float v) { return std::isfinite(v); }
-            ),
-            "gguf_text_nonfinite"
-        );
+
+        // Parallel weighted scatter per row + finite check.
+        std::atomic<bool> nonfinite{false};
+        weights_.parallel(rows, [&](std::size_t r) {
+            float* dst = out.data() + r * n_embd;
+            bool initialized = false;
+            for (std::size_t k = 0; k < n_experts_used; ++k) {
+                const std::size_t rk = r * n_experts_used + k;
+                const std::int32_t sidx = rk_to_slot[rk];
+                if (sidx < 0)
+                    continue;
+                const float w = row_weights[rk];
+                const float* src = slot_out.data() + std::size_t(sidx) * n_embd;
+                if (!initialized) {
+                    for (std::size_t d = 0; d < n_embd; ++d)
+                        dst[d] = w * src[d];
+                    initialized = true;
+                } else {
+                    for (std::size_t d = 0; d < n_embd; ++d)
+                        dst[d] += w * src[d];
+                }
+            }
+            if (!initialized) {
+                std::fill(dst, dst + n_embd, 0.0f);
+            } else {
+                for (std::size_t d = 0; d < n_embd; ++d) {
+                    if (!std::isfinite(dst[d])) {
+                        nonfinite.store(true, std::memory_order_relaxed);
+                        break;
+                    }
+                }
+            }
+        });
+        need(!nonfinite.load(std::memory_order_relaxed), "gguf_text_nonfinite");
         return true;
     }
 
@@ -2111,6 +2350,34 @@ private:
         weights_.read_host_slice_into(
             is_down ? l.wffn_down : l.wffn_gate_up, expert, dst, cancel
         );
+    }
+
+    void read_host_experts_batch(
+        std::size_t phys_layer,
+        std::span<const unsigned> experts,
+        bool is_down,
+        std::byte* dst_base,
+        std::size_t dst_stride,
+        std::size_t expert_bytes,
+        const std::atomic_bool& cancel
+    ) const {
+        need(phys_layer < n_phys, "inkling_host_moe_shape");
+        if (experts.empty())
+            return;
+        const auto& l = layers_[phys_layer];
+        const auto& name = is_down ? l.wffn_down : l.wffn_gate_up;
+        std::vector<std::shared_ptr<const std::vector<std::byte>>> slices(
+            experts.size()
+        );
+        weights_.read_or_cache_host_slices(name, experts, slices, cancel);
+        auto copy_one = [&](std::size_t b) {
+            need(slices[b]->size() == expert_bytes, "gguf_text_projection_shape");
+            std::memcpy(dst_base + b * dst_stride, slices[b]->data(), expert_bytes);
+        };
+        if (experts.size() >= 2)
+            weights_.parallel(experts.size(), copy_one);
+        else
+            copy_one(0);
     }
 
     std::unique_ptr<InklingGpuExecutor> try_create_gpu_executor() {
@@ -2201,6 +2468,27 @@ private:
                 phys_layer, experts, exp_weights, ffn_h, out, cancel
             );
         };
+        desc.host_moe_prefill = [this](
+                                    std::size_t phys_layer,
+                                    std::size_t rows,
+                                    std::span<const unsigned> row_experts,
+                                    std::span<const float> row_weights,
+                                    std::span<const std::uint8_t> is_offloaded,
+                                    std::span<const float> ffn_h,
+                                    std::span<float> out,
+                                    const std::atomic_bool& cancel
+                                ) {
+            return run_host_moe_prefill(
+                phys_layer,
+                rows,
+                row_experts,
+                row_weights,
+                is_offloaded,
+                ffn_h,
+                out,
+                cancel
+            );
+        };
         desc.host_read_expert = [this](
                                     std::size_t phys_layer,
                                     std::size_t expert,
@@ -2209,6 +2497,19 @@ private:
                                     const std::atomic_bool& cancel
                                 ) {
             read_host_expert(phys_layer, expert, is_down, dst, cancel);
+        };
+        desc.host_read_experts_batch = [this](
+                                           std::size_t phys_layer,
+                                           std::span<const unsigned> experts,
+                                           bool is_down,
+                                           std::byte* dst_base,
+                                           std::size_t dst_stride,
+                                           std::size_t expert_bytes,
+                                           const std::atomic_bool& cancel
+                                       ) {
+            read_host_experts_batch(
+                phys_layer, experts, is_down, dst_base, dst_stride, expert_bytes, cancel
+            );
         };
         return compute_.create_inkling_gpu(std::move(desc), weights_.cancel());
     }

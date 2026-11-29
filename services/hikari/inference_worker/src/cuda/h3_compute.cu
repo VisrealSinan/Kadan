@@ -1280,11 +1280,22 @@ public:
         std::uint64_t kv_gen = 0;
         std::size_t full_cap = 0;
         bool argmax_mode = false;
+        bool hybrid_mode = false;
         bool operator==(const InklingGraphKey&) const = default;
     };
 
+    struct InklingHybridStep {
+        cudaGraphExec_t graph = nullptr;
+        std::size_t moe_ip = 0;
+        bool has_moe = false;
+    };
+
     cudaStream_t inkling_stream = nullptr;
+    cudaStream_t inkling_copy_stream = nullptr;
+    cudaEvent_t inkling_h2d_ev[2]{};
+    cudaEvent_t inkling_compute_ev[2]{};
     cudaGraphExec_t inkling_graph = nullptr;
+    std::vector<InklingHybridStep> inkling_hybrid_steps;
     InklingGraphKey inkling_graph_key{};
     std::uint64_t inkling_kv_gen = 0;
 
@@ -1294,16 +1305,39 @@ public:
         return inkling_stream;
     }
 
+    cudaStream_t ensure_inkling_copy_stream() {
+        if (!inkling_copy_stream)
+            checked(
+                cudaStreamCreateWithFlags(&inkling_copy_stream, cudaStreamNonBlocking)
+            );
+        for (auto& e : inkling_h2d_ev)
+            if (!e)
+                checked(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        for (auto& e : inkling_compute_ev)
+            if (!e)
+                checked(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        return inkling_copy_stream;
+    }
+
     void sync_inkling_stream() {
         if (inkling_stream)
             checked(cudaStreamSynchronize(inkling_stream));
+        if (inkling_copy_stream)
+            checked(cudaStreamSynchronize(inkling_copy_stream));
     }
 
     void invalidate_inkling_graph() {
-        if (inkling_graph) {
+        if (inkling_graph || !inkling_hybrid_steps.empty()) {
             sync_inkling_stream();
-            checked(cudaGraphExecDestroy(inkling_graph));
-            inkling_graph = nullptr;
+            if (inkling_graph) {
+                checked(cudaGraphExecDestroy(inkling_graph));
+                inkling_graph = nullptr;
+            }
+            for (auto& step : inkling_hybrid_steps) {
+                if (step.graph)
+                    checked(cudaGraphExecDestroy(step.graph));
+            }
+            inkling_hybrid_steps.clear();
             inkling_graph_key = {};
         }
         ++inkling_kv_gen;
@@ -1311,6 +1345,22 @@ public:
 
     void destroy_inkling_runtime() {
         invalidate_inkling_graph();
+        for (auto& e : inkling_h2d_ev) {
+            if (e) {
+                checked(cudaEventDestroy(e));
+                e = nullptr;
+            }
+        }
+        for (auto& e : inkling_compute_ev) {
+            if (e) {
+                checked(cudaEventDestroy(e));
+                e = nullptr;
+            }
+        }
+        if (inkling_copy_stream) {
+            checked(cudaStreamDestroy(inkling_copy_stream));
+            inkling_copy_stream = nullptr;
+        }
         if (inkling_stream) {
             checked(cudaStreamDestroy(inkling_stream));
             inkling_stream = nullptr;

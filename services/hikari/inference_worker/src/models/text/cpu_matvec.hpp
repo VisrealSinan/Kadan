@@ -31,6 +31,28 @@ public:
         std::span<float> output,
         std::size_t out) const;
 
+    // Single-row compact output: writes output[c - first] for c in [first, end).
+    void run_slice(
+        const std::byte* weights,
+        std::size_t row_bytes,
+        std::size_t first,
+        std::size_t end,
+        float* output
+    ) const;
+
+    // Indexed multi-row output: for each column c in [first, end), reads
+    // weights[c] once and evaluates dot against every input row in
+    // `row_indices`, writing output[k * out_stride + (c - first)].
+    void run_rows(
+        const std::byte* weights,
+        std::size_t row_bytes,
+        std::size_t first,
+        std::size_t end,
+        std::span<const unsigned> row_indices,
+        float* output,
+        std::size_t out_stride
+    ) const;
+
 private:
     std::uint32_t type_;
     std::size_t in_, rows_, row_bytes_;

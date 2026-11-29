@@ -64,4 +64,54 @@ void CpuMatvec::run(
                 0,
                 1);
 }
+
+void CpuMatvec::run_slice(
+    const std::byte* weights,
+    std::size_t row_bytes,
+    std::size_t first,
+    std::size_t end,
+    float* output
+) const {
+    if (rows_ != 1 || first > end
+        || row_bytes != ggml_row_size(ggml_type(type_), std::int64_t(in_)))
+        throw std::invalid_argument("cpu_matvec_range");
+    const auto dot = traits(type_).vec_dot;
+    const std::byte* in_ptr = input_.data();
+    for (std::size_t c = first; c < end; ++c) {
+        dot(
+            int(in_), output + (c - first), 0, weights + c * row_bytes, 0, in_ptr, 0, 1
+        );
+    }
+}
+
+void CpuMatvec::run_rows(
+    const std::byte* weights,
+    std::size_t row_bytes,
+    std::size_t first,
+    std::size_t end,
+    std::span<const unsigned> row_indices,
+    float* output,
+    std::size_t out_stride
+) const {
+    if (first > end || row_bytes != ggml_row_size(ggml_type(type_), std::int64_t(in_)))
+        throw std::invalid_argument("cpu_matvec_range");
+    const auto dot = traits(type_).vec_dot;
+    for (std::size_t c = first; c < end; ++c) {
+        const std::byte* w = weights + c * row_bytes;
+        const std::size_t col_off = c - first;
+        for (std::size_t k = 0; k < row_indices.size(); ++k) {
+            const std::size_t r = row_indices[k];
+            if (r >= rows_)
+                throw std::invalid_argument("cpu_matvec_range");
+            dot(int(in_),
+                output + k * out_stride + col_off,
+                0,
+                w,
+                0,
+                input_.data() + r * row_bytes_,
+                0,
+                1);
+        }
+    }
+}
 }  // namespace kadan::text

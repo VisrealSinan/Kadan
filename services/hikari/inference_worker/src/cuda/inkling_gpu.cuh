@@ -2487,6 +2487,7 @@ struct ScratchViews {
     ArgmaxResult* argmax_out = nullptr;   // [1]
     static constexpr std::size_t kHybridHalfBytes = gguf_projection_staging_bytes / 2;
     static constexpr unsigned kMaxHybridBatch = 8u;
+    static constexpr unsigned kHostMoePrefillMaxRows = 48u;
     unsigned char* hybrid_raw[2]{};
     unsigned char* hybrid_soa[2]{};
     unsigned* hybrid_status = nullptr;
@@ -2566,7 +2567,10 @@ struct ScratchViews {
             off_hbe[1] = l.add(kMaxHybridBatch * sizeof(unsigned));
             off_hbp[0] = l.add(kMaxHybridBatch * sizeof(const unsigned char*));
             off_hbp[1] = l.add(kMaxHybridBatch * sizeof(const unsigned char*));
-            off_hmoe = l.add(G::n_embd * sizeof(float));
+            off_hmoe = l.add(
+                std::min<std::size_t>(rows, kHostMoePrefillMaxRows) * G::n_embd
+                * sizeof(float)
+            );
         }
         v.total_bytes = l.bytes;
         if (!bind_ptrs)
@@ -3882,26 +3886,68 @@ public:
                     b = {};
             }
 
-            if (rows == 1 && need_head && !hybrid_mode_) {
+            if (rows == 1 && need_head) {
                 // Stage 3: CUDA Graph capture & replay for single-token decode!
-                // Fixed adaptive split-K keeps partial scratch tiny (~399 KB) for
-                // arbitrarily long contexts while saturating SMs.
+                // Full-GPU mode captures all 48 slots + output head in one graph.
+                // Hybrid mode captures every pure-GPU segment (including the full
+                // 36-slot looped core, every attention/conv/router block, and the
+                // output head) as piecewise graphs split around offloaded MoE layers.
                 const unsigned full_segs = kDecodeFullSplits;
                 const std::size_t partial_need = std::size_t(G::n_heads) * full_segs
                                                  * (G::head_dim + 2) * sizeof(float);
                 require(partial_need <= kAttnPartialBytes, "inkling_gpu_partial_limit");
 
                 const CudaDeviceOperations::InklingGraphKey key{
-                    arena.data, arena.inkling_kv_gen, full_cap, want_argmax
+                    arena.data,
+                    arena.inkling_kv_gen,
+                    full_cap,
+                    want_argmax,
+                    hybrid_mode_
                 };
-                if (!arena.inkling_graph || arena.inkling_graph_key != key) {
+                const bool have_graph = hybrid_mode_
+                                            ? !arena.inkling_hybrid_steps.empty()
+                                            : (arena.inkling_graph != nullptr);
+                if (!have_graph || arena.inkling_graph_key != key) {
                     arena.invalidate_inkling_graph();
-                    cudaGraph_t graph = nullptr;
-                    checked(
-                        cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal)
-                    );
-                    try {
-                        run_graph_body_decode(
+                    if (!hybrid_mode_) {
+                        cudaGraph_t graph = nullptr;
+                        checked(cudaStreamBeginCapture(
+                            stream, cudaStreamCaptureModeThreadLocal
+                        ));
+                        try {
+                            run_graph_body_decode(
+                                arena,
+                                sv,
+                                conv_rec->data,
+                                reinterpret_cast<const StepParams*>(step_rec->data),
+                                full_segs,
+                                want_argmax,
+                                stream
+                            );
+                            checked(cudaStreamEndCapture(stream, &graph));
+                            checked(cudaGraphInstantiate(
+                                &arena.inkling_graph, graph, nullptr, nullptr, 0
+                            ));
+                            cudaGraphDestroy(graph);
+                            arena.inkling_graph_key = {
+                                arena.data,
+                                arena.inkling_kv_gen,
+                                full_cap,
+                                want_argmax,
+                                false
+                            };
+                        } catch (...) {
+                            cudaGraph_t discard = nullptr;
+                            cudaStreamEndCapture(stream, &discard);
+                            if (discard)
+                                cudaGraphDestroy(discard);
+                            if (graph)
+                                cudaGraphDestroy(graph);
+                            arena.invalidate_inkling_graph();
+                            throw;
+                        }
+                    } else {
+                        capture_hybrid_decode_graphs(
                             arena,
                             sv,
                             conv_rec->data,
@@ -3910,21 +3956,13 @@ public:
                             want_argmax,
                             stream
                         );
-                        checked(cudaStreamEndCapture(stream, &graph));
-                        checked(cudaGraphInstantiate(
-                            &arena.inkling_graph, graph, nullptr, nullptr, 0
-                        ));
-                        cudaGraphDestroy(graph);
-                        arena.inkling_graph_key = key;
-                    } catch (...) {
-                        cudaGraph_t discard = nullptr;
-                        cudaStreamEndCapture(stream, &discard);
-                        if (discard)
-                            cudaGraphDestroy(discard);
-                        if (graph)
-                            cudaGraphDestroy(graph);
-                        arena.invalidate_inkling_graph();
-                        throw;
+                        arena.inkling_graph_key = {
+                            arena.data,
+                            arena.inkling_kv_gen,
+                            full_cap,
+                            want_argmax,
+                            true
+                        };
                     }
                 }
                 stop(cancel, failed);
@@ -3953,7 +3991,29 @@ public:
                     cudaMemcpyHostToDevice,
                     stream
                 ));
-                checked(cudaGraphLaunch(arena.inkling_graph, stream));
+                if (!hybrid_mode_) {
+                    checked(cudaGraphLaunch(arena.inkling_graph, stream));
+                } else {
+                    for (const auto& step : arena.inkling_hybrid_steps) {
+                        stop(cancel, failed);
+                        checked(cudaGraphLaunch(step.graph, stream));
+                        if (step.has_moe) {
+                            run_hybrid_layer_moe(
+                                ws,
+                                arena,
+                                sv,
+                                gpu_layers_[step.moe_ip],
+                                step.moe_ip,
+                                sv.inputs[0],
+                                sv.inputs[1],
+                                1u,
+                                cancel,
+                                failed,
+                                stream
+                            );
+                        }
+                    }
+                }
                 if (want_argmax) {
                     checked(cudaMemcpyAsync(
                         pinned_arg,
@@ -5074,13 +5134,17 @@ private:
     }
 
     // Hybrid single-GPU MoE execution for layers with offloaded experts.
-    // Decode (rows == 1): runs VRAM-resident active experts on GPU concurrently
-    // with host-RAM-cached offloaded experts on CPU via ggml-cpu (`host_moe_decode`).
-    // Prefill (rows > 1) or unsupported host encoding: runs VRAM-resident experts
-    // via grouped MMQ and double-buffer streams offloaded active experts through
-    // pinned staging + SoA repacking + batched MMQ kernels.
+    // - Decode (`rows == 1`): runs VRAM-resident active experts on GPU concurrently
+    //   with host-RAM-cached offloaded experts on CPU via ggml-cpu (`host_moe_decode`).
+    // - Small/medium prefill (`1 < rows <= kHostMoePrefillMaxRows`): runs resident
+    //   experts on GPU concurrently with batched CPU MoE (`host_moe_prefill`),
+    //   avoiding PCIe weight streaming for short/medium chat turns.
+    // - Large prefill (`rows > kHostMoePrefillMaxRows`) or unsupported CPU quant:
+    //   runs resident experts via grouped MMQ and streams offloaded active experts
+    //   over a dedicated copy stream overlapped with GPU repack + MMQ.
     void run_hybrid_layer_moe(
         DeviceWorkspace& ws,
+        CudaDeviceOperations& arena,
         const ScratchViews& sv,
         const PhysLayerGpu& l,
         std::size_t ip,
@@ -5268,6 +5332,175 @@ private:
             }
         }
 
+        // Small/medium prefill (`1 < rows <= kHostMoePrefillMaxRows`):
+        // Batched CPU MoE reads each active offloaded expert ONCE from DDR5 RAM
+        // cache across all CPU cores, running concurrently with any VRAM-resident
+        // experts on GPU. Eliminates PCIe weight streaming on short chat turns.
+        if (rows > 1u && rows <= ScratchViews::kHostMoePrefillMaxRows
+            && desc_.host_moe_prefill) {
+            const std::size_t total_slots = std::size_t(rows) * G::n_experts_used;
+            const std::size_t ffn_floats = std::size_t(rows) * G::n_embd;
+            auto pinned = ws.host_staging(gguf_projection_staging_bytes);
+            auto* h_experts = reinterpret_cast<unsigned*>(pinned.data());
+            auto* h_weights = reinterpret_cast<float*>(pinned.data() + 2048);
+            auto* h_ffn_h = reinterpret_cast<float*>(pinned.data() + 4096);
+            auto* h_moe_out = reinterpret_cast<float*>(
+                pinned.data() + ScratchViews::kHybridHalfBytes
+            );
+
+            checked(cudaMemcpyAsync(
+                h_experts,
+                sv.row_experts,
+                total_slots * sizeof(unsigned),
+                cudaMemcpyDeviceToHost,
+                stream
+            ));
+            checked(cudaMemcpyAsync(
+                h_weights,
+                sv.row_weights,
+                total_slots * sizeof(float),
+                cudaMemcpyDeviceToHost,
+                stream
+            ));
+            checked(cudaMemcpyAsync(
+                h_ffn_h,
+                ffn_h,
+                ffn_floats * sizeof(float),
+                cudaMemcpyDeviceToHost,
+                stream
+            ));
+            checked(cudaStreamSynchronize(stream));
+            stop(cancel, failed);
+
+            std::array<std::uint8_t, G::n_experts> is_offloaded{};
+            for (unsigned e = 0; e < G::n_experts; ++e)
+                is_offloaded[e] = (!l.gate_up_ptrs[e] || !l.down_ptrs[e]) ? 1u : 0u;
+
+            std::size_t gpu_hits = 0;
+            std::size_t cpu_misses = 0;
+            for (std::size_t rk = 0; rk < total_slots; ++rk) {
+                const unsigned e = h_experts[rk];
+                if (e < G::n_experts && !is_offloaded[e])
+                    ++gpu_hits;
+                else
+                    ++cpu_misses;
+            }
+
+            if (cpu_misses > 0) {
+                if (gpu_hits > 0) {
+                    // Launch VRAM-resident experts asynchronously on GPU so they
+                    // overlap completely with CPU execution of offloaded experts.
+                    inkling_moe_bucket_gpu_kernel<<<1, 256, 0, stream>>>(
+                        sv.row_experts,
+                        unsigned(total_slots),
+                        sv.exp_offsets,
+                        sv.exp_token_idx,
+                        sv.exp_slot_for_rk
+                    );
+                    checked(cudaGetLastError());
+                    checked(cudaMemsetAsync(
+                        sv.moe_in, 0, total_slots * G::n_embd * sizeof(float), stream
+                    ));
+                    if (rows >= 16u && l.gate_up_kind != kWKindF32) {
+                        launch_quantize_q8(ffn_h, sv.x_q8, ffn_floats, stream);
+                    }
+                    auto launch_res_gu = [&](auto kind_tag) {
+                        constexpr int K = decltype(kind_tag)::value;
+                        inkling_moe_prefill_gate_up_situ_kernel<K, true, false>
+                            <<<dim3(G::n_ff_exp / 4u, G::n_experts), 128, 0, stream>>>(
+                                sv.exp_offsets,
+                                sv.exp_token_idx,
+                                l.d_gate_up_ptrs,
+                                sv.x_q8,
+                                ffn_h,
+                                sv.act_out,
+                                l.gate_up_qs_row_bytes,
+                                l.gate_up_scales_offset
+                            );
+                        checked(cudaGetLastError());
+                    };
+                    if (l.gate_up_kind == kWKindF32)
+                        launch_res_gu(std::integral_constant<int, kWKindF32>{});
+                    else if (l.gate_up_kind == kWKindQ8_0)
+                        launch_res_gu(std::integral_constant<int, kWKindQ8_0>{});
+                    else
+                        launch_res_gu(std::integral_constant<int, kWKindIQ4_NL>{});
+
+                    if (l.down_kind != kWKindF32) {
+                        launch_quantize_q8(
+                            sv.act_out, sv.x_q8, total_slots * G::n_ff_exp, stream
+                        );
+                    }
+                    auto launch_res_dn = [&](auto kind_tag) {
+                        constexpr int K = decltype(kind_tag)::value;
+                        inkling_moe_prefill_down_kernel<K, true, false>
+                            <<<dim3(G::n_embd / 4u, G::n_experts), 128, 0, stream>>>(
+                                sv.exp_offsets,
+                                l.d_down_ptrs,
+                                sv.x_q8,
+                                sv.act_out,
+                                sv.moe_in,
+                                l.down_qs_row_bytes,
+                                l.down_scales_offset
+                            );
+                        checked(cudaGetLastError());
+                    };
+                    if (l.down_kind == kWKindF32)
+                        launch_res_dn(std::integral_constant<int, kWKindF32>{});
+                    else if (l.down_kind == kWKindQ8_0)
+                        launch_res_dn(std::integral_constant<int, kWKindQ8_0>{});
+                    else
+                        launch_res_dn(std::integral_constant<int, kWKindIQ4_NL>{});
+
+                    inkling_moe_scatter_kernel<<<rows, 256, 0, stream>>>(
+                        sv.moe_in, sv.exp_slot_for_rk, sv.row_weights, moe_out
+                    );
+                    checked(cudaGetLastError());
+                }
+
+                const bool host_ok = desc_.host_moe_prefill(
+                    ip,
+                    rows,
+                    std::span<const unsigned>(h_experts, total_slots),
+                    std::span<const float>(h_weights, total_slots),
+                    is_offloaded,
+                    std::span<const float>(h_ffn_h, ffn_floats),
+                    std::span<float>(h_moe_out, ffn_floats),
+                    cancel
+                );
+                if (host_ok) {
+                    if (gpu_hits == 0) {
+                        checked(cudaMemcpyAsync(
+                            moe_out,
+                            h_moe_out,
+                            ffn_floats * sizeof(float),
+                            cudaMemcpyHostToDevice,
+                            stream
+                        ));
+                    } else {
+                        checked(cudaMemcpyAsync(
+                            sv.hybrid_host_moe,
+                            h_moe_out,
+                            ffn_floats * sizeof(float),
+                            cudaMemcpyHostToDevice,
+                            stream
+                        ));
+                        inkling_add_vec_kernel<<<
+                            unsigned((ffn_floats + 255u) / 256u),
+                            256,
+                            0,
+                            stream>>>(
+                            moe_out, sv.hybrid_host_moe, unsigned(ffn_floats)
+                        );
+                        checked(cudaGetLastError());
+                    }
+                    return;
+                }
+                if (gpu_hits > 0)
+                    checked(cudaStreamSynchronize(stream));
+            }
+        }
+
         // Prefill (rows > 1) or decode GPU streaming fallback:
         // 1. GPU CSR bucketing + read active expert offsets to host.
         const std::size_t total_slots = std::size_t(rows) * G::n_experts_used;
@@ -5332,50 +5565,80 @@ private:
             };
             checked(cudaMemsetAsync(sv.hybrid_status, 0, sizeof(unsigned), stream));
 
-            struct Events {
-                cudaEvent_t ev[2]{};
-                ~Events() {
-                    for (auto e : ev)
-                        if (e)
-                            cudaEventDestroy(e);
+            // Dedicated non-blocking copy stream + persistent events overlap H2D
+            // expert DMA with GPU SoA repack and MMQ compute on `stream`.
+            cudaStream_t copy_stream = arena.ensure_inkling_copy_stream();
+            struct CopySync {
+                cudaStream_t s = nullptr;
+                ~CopySync() {
+                    if (s)
+                        cudaStreamSynchronize(s);
                 }
-            } events;
-            for (auto& e : events.ev)
-                checked(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
-            bool ev_busy[2] = {false, false};
+            } copy_guard{copy_stream};
+
+            bool h2d_busy[2] = {false, false};
+            bool compute_busy[2] = {false, false};
             unsigned h_be[2][ScratchViews::kMaxHybridBatch]{};
             const unsigned char* h_bp[2][ScratchViews::kMaxHybridBatch]{};
 
             unsigned batch_idx = 0u;
             for (std::size_t start = 0; start < missed.size(); start += max_batch) {
                 const unsigned p = batch_idx++ & 1u;
-                if (ev_busy[p]) {
-                    checked(cudaEventSynchronize(events.ev[p]));
-                    ev_busy[p] = false;
+                // Wait only for previous H2D on `pinned_half[p]` to finish so CPU
+                // can refill staging while `stream` runs MMQ on the other half.
+                if (h2d_busy[p]) {
+                    checked(cudaEventSynchronize(arena.inkling_h2d_ev[p]));
+                    h2d_busy[p] = false;
                 }
                 stop(cancel, failed);
                 const std::size_t batch_n = std::min(max_batch, missed.size() - start);
-                for (std::size_t b = 0; b < batch_n; ++b) {
-                    const unsigned e = missed[start + b];
-                    std::span<std::byte> dst(
-                        pinned_half[p] + b * aligned_stride, expert_bytes
+                if (desc_.host_read_experts_batch) {
+                    desc_.host_read_experts_batch(
+                        ip,
+                        std::span<const unsigned>(missed.data() + start, batch_n),
+                        is_down,
+                        pinned_half[p],
+                        aligned_stride,
+                        expert_bytes,
+                        cancel
                     );
-                    if (desc_.host_read_expert) {
-                        desc_.host_read_expert(ip, e, is_down, dst, cancel);
-                    } else {
-                        const auto& m = is_down ? desc_.layers[ip].wffn_down[e]
-                                                : desc_.layers[ip].wffn_gate_up[e];
-                        m.source(0, dst);
-                    }
                     stop(cancel, failed);
+                } else {
+                    for (std::size_t b = 0; b < batch_n; ++b) {
+                        const unsigned e = missed[start + b];
+                        std::span<std::byte> dst(
+                            pinned_half[p] + b * aligned_stride, expert_bytes
+                        );
+                        if (desc_.host_read_expert) {
+                            desc_.host_read_expert(ip, e, is_down, dst, cancel);
+                        } else {
+                            const auto& m = is_down ? desc_.layers[ip].wffn_down[e]
+                                                    : desc_.layers[ip].wffn_gate_up[e];
+                            m.source(0, dst);
+                        }
+                        stop(cancel, failed);
+                    }
+                }
+                // GPU-side dependency: wait for previous compute on `hybrid_raw[p]`
+                // before overwriting it via `copy_stream` (no host stall).
+                if (compute_busy[p]) {
+                    checked(
+                        cudaStreamWaitEvent(copy_stream, arena.inkling_compute_ev[p], 0)
+                    );
                 }
                 checked(cudaMemcpyAsync(
                     sv.hybrid_raw[p],
                     pinned_half[p],
                     batch_n * aligned_stride,
                     cudaMemcpyHostToDevice,
-                    stream
+                    copy_stream
                 ));
+                checked(cudaEventRecord(arena.inkling_h2d_ev[p], copy_stream));
+                h2d_busy[p] = true;
+
+                // Wait on compute stream for this batch's H2D to arrive, then repack
+                // + launch MMQ while the CPU prepares the next half.
+                checked(cudaStreamWaitEvent(stream, arena.inkling_h2d_ev[p], 0));
                 for (std::size_t b = 0; b < batch_n; ++b) {
                     unsigned char* raw_ptr = sv.hybrid_raw[p] + b * aligned_stride;
                     unsigned char* soa_ptr =
@@ -5468,8 +5731,8 @@ private:
                     else
                         launch_dn(std::integral_constant<int, kWKindIQ4_NL>{});
                 }
-                checked(cudaEventRecord(events.ev[p], stream));
-                ev_busy[p] = true;
+                checked(cudaEventRecord(arena.inkling_compute_ev[p], stream));
+                compute_busy[p] = true;
             }
             unsigned invalid = 0u;
             checked(cudaMemcpyAsync(
@@ -5480,6 +5743,7 @@ private:
                 stream
             ));
             checked(cudaStreamSynchronize(stream));
+            copy_guard.s = nullptr;
             require(!invalid, "h3_cuda_nonfinite_weight");
         };
 
@@ -5544,6 +5808,12 @@ private:
         checked(cudaGetLastError());
     }
 
+    enum class LayerPhase {
+        All,
+        PreMoe,
+        PostMoe
+    };
+
     // Launches one logical slot (either graph-captured decode or eager prefill).
     // Returns updated `cur` pointer (alternating between residual[0] and residual[1]).
     float* run_layer_gpu(
@@ -5565,10 +5835,33 @@ private:
         cudaStream_t stream,
         DeviceWorkspace* ws = nullptr,
         const std::atomic_bool* cancel = nullptr,
-        const std::atomic_bool* failed = nullptr
+        const std::atomic_bool* failed = nullptr,
+        LayerPhase phase = LayerPhase::All
     ) const {
         const auto& l = gpu_layers_[ip];
         float* slot_conv = conv_base + slot * (G::n_conv_hist * G::n_conv_channels);
+        if (phase == LayerPhase::PostMoe) {
+            const float post_conv_scale = 1.0f / std::sqrt(5.0f);
+            float* cstate =
+                slot_conv + (2 * G::n_embd_k_gqa + G::n_embd) * G::n_conv_hist;
+            const unsigned grid_x = (unsigned(G::n_embd) + 255u) / 256u;
+            inkling_shortconv_single_kernel<<<grid_x, 256, 0, stream>>>(
+                sv.inputs[1],
+                l.ffn_post_conv[0],
+                l.ffn_post_conv[1],
+                l.ffn_post_conv[2],
+                l.ffn_post_conv[3],
+                nullptr,
+                cur_alt,
+                cstate,
+                cur_in,
+                unsigned(G::n_embd),
+                0u,
+                post_conv_scale
+            );
+            checked(cudaGetLastError());
+            return cur_in;
+        }
         const bool shared_swa = l.is_swa && !has_messages;
 
         // 1. Attention input mixing + optional loop controls + RMSNorm
@@ -6176,11 +6469,14 @@ private:
         );
         checked(cudaGetLastError());
 
+        if (phase == LayerPhase::PreMoe)
+            return cur_in;
+
         float* moe_out = sv.inputs[1];
         if (!l.all_experts_resident) {
             require(ws && cancel && failed, "inkling_hybrid_workspace");
             run_hybrid_layer_moe(
-                *ws, sv, l, ip, ffn_h, moe_out, rows, *cancel, *failed, stream
+                *ws, arena, sv, l, ip, ffn_h, moe_out, rows, *cancel, *failed, stream
             );
         } else if (rows == 1u) {
             // Fused indirect-GPU decode path (100% CUDA Graph compatible, zero D2H!)
@@ -6554,7 +6850,216 @@ private:
         );
     }
 
-    // Complete 48-slot eager prefill, hybrid decode, or 1-row without logits.
+    // Captures piecewise CUDA Graphs for hybrid single-GPU decode, splitting
+    // around each offloaded layer's MoE call so 100% of attention, conv, norm,
+    // router, pure-GPU MoE (including the entire 36-slot looped core when
+    // resident), and output head execute via CUDA Graphs.
+    void capture_hybrid_decode_graphs(
+        CudaDeviceOperations& arena,
+        const ScratchViews& sv,
+        float* conv_base,
+        const StepParams* d_step_params,
+        unsigned full_segs,
+        bool run_argmax,
+        cudaStream_t stream
+    ) const {
+        float* cur = sv.residual[0];
+        float* cur_alt = sv.residual[1];
+        float* prelude = sv.residual[2];
+        float* bank0 = sv.residual[3];
+        float* bank_out = sv.residual[4];
+        float* blocks[4] = {
+            sv.residual[5], sv.residual[6], sv.residual[7], sv.residual[8]
+        };
+        unsigned n_blocks = 0;
+        bool capturing = false;
+
+        auto begin_piece = [&]() {
+            checked(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+            capturing = true;
+        };
+        auto end_piece = [&](bool has_moe, std::size_t moe_ip) {
+            cudaGraph_t graph = nullptr;
+            checked(cudaStreamEndCapture(stream, &graph));
+            capturing = false;
+            cudaGraphExec_t exec = nullptr;
+            try {
+                checked(cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+                cudaGraphDestroy(graph);
+                graph = nullptr;
+                arena.inkling_hybrid_steps.push_back({exec, moe_ip, has_moe});
+            } catch (...) {
+                if (graph)
+                    cudaGraphDestroy(graph);
+                if (exec)
+                    cudaGraphExecDestroy(exec);
+                throw;
+            }
+        };
+
+        auto emit_slot = [&](std::size_t slot,
+                             std::size_t ip,
+                             bool has_messages,
+                             const LoopLayerGpu* loop) {
+            if (gpu_layers_[ip].all_experts_resident) {
+                cur = run_layer_gpu(
+                    arena,
+                    sv,
+                    conv_base,
+                    slot,
+                    ip,
+                    cur,
+                    cur_alt,
+                    blocks,
+                    n_blocks,
+                    has_messages,
+                    loop,
+                    d_step_params,
+                    0u,
+                    1u,
+                    full_segs,
+                    stream,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    LayerPhase::All
+                );
+            } else {
+                cur = run_layer_gpu(
+                    arena,
+                    sv,
+                    conv_base,
+                    slot,
+                    ip,
+                    cur,
+                    cur_alt,
+                    blocks,
+                    n_blocks,
+                    has_messages,
+                    loop,
+                    d_step_params,
+                    0u,
+                    1u,
+                    full_segs,
+                    stream,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    LayerPhase::PreMoe
+                );
+                end_piece(true, ip);
+                begin_piece();
+                cur = run_layer_gpu(
+                    arena,
+                    sv,
+                    conv_base,
+                    slot,
+                    ip,
+                    cur,
+                    cur_alt,
+                    blocks,
+                    n_blocks,
+                    has_messages,
+                    loop,
+                    d_step_params,
+                    0u,
+                    1u,
+                    full_segs,
+                    stream,
+                    nullptr,
+                    nullptr,
+                    nullptr,
+                    LayerPhase::PostMoe
+                );
+            }
+        };
+
+        try {
+            begin_piece();
+
+            // Prelude: ip 0..5 (slots 0..5)
+            for (std::size_t ip = 0; ip < G::loop_start; ++ip)
+                emit_slot(ip, ip, false, nullptr);
+
+            // Save prelude (blocks[0] is prelude_blocks[0] and never overwritten)
+            checked(cudaMemcpyAsync(
+                prelude,
+                cur,
+                G::n_embd * sizeof(float),
+                cudaMemcpyDeviceToDevice,
+                stream
+            ));
+
+            // Looped core: passes 0, 1, 2 over ip 6..17
+            for (std::size_t pass = 0; pass < G::loop_passes; ++pass) {
+                if (pass > 0) {
+                    checked(cudaMemcpyAsync(
+                        bank0,
+                        blocks[2],
+                        G::n_embd * sizeof(float),
+                        cudaMemcpyDeviceToDevice,
+                        stream
+                    ));
+                    checked(cudaMemcpyAsync(
+                        bank_out,
+                        cur,
+                        G::n_embd * sizeof(float),
+                        cudaMemcpyDeviceToDevice,
+                        stream
+                    ));
+                    checked(cudaMemcpyAsync(
+                        cur,
+                        prelude,
+                        G::n_embd * sizeof(float),
+                        cudaMemcpyDeviceToDevice,
+                        stream
+                    ));
+                    n_blocks = 1u;  // restore prelude_blocks = [blocks[0]]
+                }
+                for (std::size_t ip = G::loop_start; ip < G::loop_end; ++ip) {
+                    const std::size_t slot =
+                        pass == 0 ? ip
+                                  : G::n_phys + (pass - 1) * G::loop_core_len
+                                        + (ip - G::loop_start);
+                    const LoopLayerGpu* loop = nullptr;
+                    if (pass > 0) {
+                        loop = &gpu_loops_[ip - G::loop_start];
+                        MixStatesArgs margs{};
+                        margs.states[0] = bank0;
+                        margs.states[1] = bank_out;
+                        margs.n_states = 2u;
+                        margs.n_queries = G::loop_ctrl_count;
+                        margs.query = loop->msg_query;
+                        for (unsigned q = 0; q < G::loop_ctrl_count; ++q)
+                            margs.outputs[q] = sv.messages[q];
+                        inkling_mix_states_norm_kernel<<<1, 256, 0, stream>>>(margs);
+                        checked(cudaGetLastError());
+                    }
+                    emit_slot(slot, ip, pass > 0, loop);
+                }
+            }
+
+            // Coda: ip 18..23 (slots 18..23)
+            for (std::size_t ip = G::loop_end; ip < G::n_phys; ++ip)
+                emit_slot(ip, ip, false, nullptr);
+
+            run_output_head_gpu(
+                sv, blocks, n_blocks, cur, 1u, run_argmax, d_step_params, stream
+            );
+            end_piece(false, 0);
+        } catch (...) {
+            if (capturing) {
+                cudaGraph_t discard = nullptr;
+                cudaStreamEndCapture(stream, &discard);
+                if (discard)
+                    cudaGraphDestroy(discard);
+            }
+            arena.invalidate_inkling_graph();
+            throw;
+        }
+    }
+
+    // Complete 48-slot eager prefill, or 1-row without logits.
     void run_eager_forward(
         DeviceWorkspace& ws,
         CudaDeviceOperations& arena,

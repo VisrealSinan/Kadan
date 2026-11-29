@@ -148,6 +148,21 @@ struct InklingGpuModelDesc {
         const std::atomic_bool& cancel
     )>
         host_moe_decode;
+    // Optional batched host-side MoE prefill callback for small/medium turns
+    // (`1 < rows <= kHostMoePrefillMaxRows`) in hybrid single-GPU mode.
+    // Evaluates all experts flagged in `is_offloaded[e] != 0` on host RAM via
+    // ggml-cpu, reading each active expert once across all routed tokens.
+    std::function<bool(
+        std::size_t phys_layer,
+        std::size_t rows,
+        std::span<const unsigned> row_experts,
+        std::span<const float> row_weights,
+        std::span<const std::uint8_t> is_offloaded,
+        std::span<const float> ffn_h,
+        std::span<float> out,
+        const std::atomic_bool& cancel
+    )>
+        host_moe_prefill;
     // Optional host-RAM-cached whole-expert reader for offloaded experts in
     // hybrid single-GPU mode (prefill streaming or decode GPU fallback).
     // `is_down == false` reads `ffn_gate_up_exps[expert]`; `true` reads
@@ -160,6 +175,17 @@ struct InklingGpuModelDesc {
         const std::atomic_bool& cancel
     )>
         host_read_expert;
+    // Optional batched parallel reader into contiguous strided pinned staging.
+    std::function<void(
+        std::size_t phys_layer,
+        std::span<const unsigned> experts,
+        bool is_down,
+        std::byte* dst_base,
+        std::size_t dst_stride,
+        std::size_t expert_bytes,
+        const std::atomic_bool& cancel
+    )>
+        host_read_experts_batch;
 };
 
 // Pure-C++ hybrid VRAM expert placement plan (unit-testable without CUDA).

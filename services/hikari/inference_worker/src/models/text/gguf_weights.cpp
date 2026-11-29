@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
 
 #include "cpu_matvec.hpp"
 #include "gguf_model.hpp"
@@ -13,6 +16,22 @@
 #include "kadan/weight_inventory.hpp"
 
 namespace kadan::text {
+namespace {
+inline void cpu_pause() {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    _mm_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    asm volatile("yield" ::: "memory");
+#else
+    std::this_thread::yield();
+#endif
+}
+
+inline std::uint64_t hybrid_cache_key(std::uint32_t matrix_id, std::size_t expert) {
+    return (std::uint64_t(matrix_id) << 32) | std::uint64_t(expert & 0xffffffffu);
+}
+}  // namespace
+
 void need(bool condition, const char* error) {
     if (!condition)
         throw std::runtime_error(error);
@@ -23,9 +42,9 @@ Workers::Workers(std::size_t threads) {
         for (std::size_t i = 0; i < threads; ++i)
             threads_.emplace_back([this] { work(); });
     } catch (...) {
+        stop_atomic_.store(true, std::memory_order_seq_cst);
         {
             std::lock_guard lock(mutex_);
-            stop_ = true;
         }
         start_.notify_all();
         for (auto& thread : threads_)
@@ -35,9 +54,9 @@ Workers::Workers(std::size_t threads) {
 }
 
 Workers::~Workers() {
+    stop_atomic_.store(true, std::memory_order_seq_cst);
     {
         std::lock_guard lock(mutex_);
-        stop_ = true;
     }
     start_.notify_all();
     for (auto& thread : threads_)
@@ -45,7 +64,7 @@ Workers::~Workers() {
 }
 
 void Workers::drain() {
-    for (std::size_t i; (i = next_.fetch_add(1)) < count_;)
+    for (std::size_t i; (i = next_.fetch_add(1, std::memory_order_relaxed)) < count_;)
         try {
             task_(i);
         } catch (...) {
@@ -56,19 +75,38 @@ void Workers::drain() {
 }
 
 void Workers::work() {
+    constexpr unsigned kSpinIters = 12000;
     std::size_t seen = 0;
     for (;;) {
-        {
-            std::unique_lock lock(mutex_);
-            start_.wait(lock, [&] { return stop_ || generation_ != seen; });
-            if (stop_)
-                return;
-            seen = generation_;
+        std::size_t g = generation_atomic_.load(std::memory_order_acquire);
+        if (g == seen && !stop_atomic_.load(std::memory_order_acquire)) {
+            for (unsigned s = 0; s < kSpinIters; ++s) {
+                cpu_pause();
+                g = generation_atomic_.load(std::memory_order_acquire);
+                if (g != seen || stop_atomic_.load(std::memory_order_acquire))
+                    break;
+            }
         }
+        if (g == seen && !stop_atomic_.load(std::memory_order_acquire)) {
+            std::unique_lock lock(mutex_);
+            sleeping_workers_.fetch_add(1, std::memory_order_seq_cst);
+            start_.wait(lock, [&] {
+                return stop_atomic_.load(std::memory_order_acquire)
+                       || generation_atomic_.load(std::memory_order_acquire) != seen;
+            });
+            sleeping_workers_.fetch_sub(1, std::memory_order_relaxed);
+            g = generation_atomic_.load(std::memory_order_acquire);
+        }
+        if (stop_atomic_.load(std::memory_order_acquire))
+            return;
+        seen = g;
         drain();
-        std::lock_guard lock(mutex_);
-        if (--active_ == 0)
-            done_.notify_one();
+        if (active_atomic_.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+            if (waiter_sleeping_.load(std::memory_order_seq_cst)) {
+                std::lock_guard lock(mutex_);
+                done_.notify_one();
+            }
+        }
     }
 }
 
@@ -79,24 +117,39 @@ void Workers::start(std::size_t count, std::function<void(std::size_t)> body) {
             body(i);
         return;
     }
-    {
+    task_ = std::move(body);
+    count_ = count;
+    next_.store(0, std::memory_order_relaxed);
+    error_ = nullptr;
+    started_ = true;
+    active_atomic_.store(threads_.size(), std::memory_order_relaxed);
+    const std::size_t next_gen = ++generation_;
+    generation_atomic_.store(next_gen, std::memory_order_seq_cst);
+    if (sleeping_workers_.load(std::memory_order_seq_cst) > 0) {
         std::lock_guard lock(mutex_);
-        task_ = std::move(body);
-        count_ = count;
-        next_ = 0;
-        error_ = nullptr;
-        active_ = threads_.size();
-        ++generation_;
-        started_ = true;
+        start_.notify_all();
     }
-    start_.notify_all();
 }
 
 void Workers::wait() {
     if (!started_)
         return;
-    std::unique_lock lock(mutex_);
-    done_.wait(lock, [&] { return active_ == 0; });
+    constexpr unsigned kWaitSpinIters = 12000;
+    if (active_atomic_.load(std::memory_order_acquire) != 0) {
+        for (unsigned s = 0; s < kWaitSpinIters; ++s) {
+            cpu_pause();
+            if (active_atomic_.load(std::memory_order_acquire) == 0)
+                break;
+        }
+    }
+    if (active_atomic_.load(std::memory_order_acquire) != 0) {
+        std::unique_lock lock(mutex_);
+        waiter_sleeping_.store(true, std::memory_order_seq_cst);
+        done_.wait(lock, [&] {
+            return active_atomic_.load(std::memory_order_acquire) == 0;
+        });
+        waiter_sleeping_.store(false, std::memory_order_relaxed);
+    }
     started_ = false;
     task_ = {};
     if (error_)
@@ -158,7 +211,12 @@ void GgufWeights::matrix(
         "gguf_text_matrix"
     );
     bind(name);
-    matrices_.emplace(name, Matrix{rows, columns, experts});
+    matrices_.emplace(
+        name,
+        Matrix{
+            rows, columns, experts, next_matrix_id_++, is_inkling_variant_tensor(name)
+        }
+    );
     execution_ = checkpoint::weight_bytes_add(
         execution_, std::uint64_t(rows) * columns * experts * sizeof(float)
     );
@@ -175,7 +233,12 @@ void GgufWeights::table(
         "gguf_text_table"
     );
     bind(name);
-    matrices_.emplace(name, Matrix{rows, columns, experts});
+    matrices_.emplace(
+        name,
+        Matrix{
+            rows, columns, experts, next_matrix_id_++, is_inkling_variant_tensor(name)
+        }
+    );
 }
 
 Vec GgufWeights::decode(const std::string& name) const {
@@ -723,7 +786,7 @@ void GgufWeights::commit_variant_checkpoint(
         }
         std::lock_guard lock(hybrid_cache_mutex_);
         for (auto it = hybrid_cache_.begin(); it != hybrid_cache_.end();) {
-            if (is_inkling_variant_tensor(it->first.tensor)) {
+            if (it->second.is_variant) {
                 hybrid_cache_used_ -= it->second.data->size();
                 hybrid_cache_lru_.erase(it->second.lru_it);
                 it = hybrid_cache_.erase(it);
@@ -743,14 +806,16 @@ std::shared_ptr<const std::vector<std::byte>> GgufWeights::read_or_cache_host_sl
     need(mit != matrices_.end(), "gguf_text_missing_matrix");
     const auto& m = mit->second;
     need(expert < m.experts, "gguf_text_projection_shape");
-    const SliceKey key{name, expert};
+    const std::uint64_t key = hybrid_cache_key(m.id, expert);
     {
         std::lock_guard lock(hybrid_cache_mutex_);
         const auto it = hybrid_cache_.find(key);
         if (it != hybrid_cache_.end()) {
-            hybrid_cache_lru_.splice(
-                hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
-            );
+            if (it->second.lru_it != hybrid_cache_lru_.begin()) {
+                hybrid_cache_lru_.splice(
+                    hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
+                );
+            }
             return it->second.data;
         }
     }
@@ -774,13 +839,15 @@ std::shared_ptr<const std::vector<std::byte>> GgufWeights::read_or_cache_host_sl
         return buffer;
     std::lock_guard lock(hybrid_cache_mutex_);
     if (const auto it = hybrid_cache_.find(key); it != hybrid_cache_.end()) {
-        hybrid_cache_lru_.splice(
-            hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
-        );
+        if (it->second.lru_it != hybrid_cache_lru_.begin()) {
+            hybrid_cache_lru_.splice(
+                hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
+            );
+        }
         return it->second.data;
     }
     while (hybrid_cache_used_ + bytes > ram_budget_ && !hybrid_cache_lru_.empty()) {
-        const SliceKey victim = hybrid_cache_lru_.back();
+        const std::uint64_t victim = hybrid_cache_lru_.back();
         hybrid_cache_lru_.pop_back();
         const auto vit = hybrid_cache_.find(victim);
         if (vit != hybrid_cache_.end()) {
@@ -790,10 +857,108 @@ std::shared_ptr<const std::vector<std::byte>> GgufWeights::read_or_cache_host_sl
     }
     if (hybrid_cache_used_ + bytes <= ram_budget_) {
         hybrid_cache_lru_.push_front(key);
-        hybrid_cache_.emplace(key, HybridCacheEntry{buffer, hybrid_cache_lru_.begin()});
+        hybrid_cache_.emplace(
+            key, HybridCacheEntry{buffer, hybrid_cache_lru_.begin(), m.is_variant}
+        );
         hybrid_cache_used_ += bytes;
     }
     return buffer;
+}
+
+void GgufWeights::read_or_cache_host_slices(
+    const std::string& name,
+    std::span<const unsigned> experts,
+    std::span<std::shared_ptr<const std::vector<std::byte>>> out,
+    const std::atomic_bool& cancel
+) const {
+    need(!cancel.load(), "gguf_text_cancelled");
+    need(experts.size() == out.size(), "gguf_text_projection_shape");
+    if (experts.empty())
+        return;
+    const auto mit = matrices_.find(name);
+    need(mit != matrices_.end(), "gguf_text_missing_matrix");
+    const auto& m = mit->second;
+    std::vector<std::size_t> miss_indices;
+    {
+        std::lock_guard lock(hybrid_cache_mutex_);
+        for (std::size_t i = 0; i < experts.size(); ++i) {
+            const std::size_t e = experts[i];
+            need(e < m.experts, "gguf_text_projection_shape");
+            const std::uint64_t key = hybrid_cache_key(m.id, e);
+            const auto it = hybrid_cache_.find(key);
+            if (it != hybrid_cache_.end()) {
+                if (it->second.lru_it != hybrid_cache_lru_.begin()) {
+                    hybrid_cache_lru_.splice(
+                        hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
+                    );
+                }
+                out[i] = it->second.data;
+            } else {
+                miss_indices.push_back(i);
+            }
+        }
+    }
+    if (miss_indices.empty())
+        return;
+    const auto& source_gguf = tensor_checkpoint(name);
+    const auto& tensor = source_gguf.tensor(name);
+    const Bytes bytes = tensor.bytes / m.experts;
+    auto load_one = [&](std::size_t mi) {
+        const std::size_t i = miss_indices[mi];
+        const std::size_t e = experts[i];
+        auto buffer = std::make_shared<std::vector<std::byte>>(bytes);
+        source_gguf.read_packed_rows(name, e, 0, *buffer, cancel);
+        if (tensor.type == 0) {
+            const std::span values(
+                reinterpret_cast<const float*>(buffer->data()), m.rows * m.columns
+            );
+            need(
+                std::all_of(
+                    values.begin(),
+                    values.end(),
+                    [](float v) { return std::isfinite(v); }
+                ),
+                "gguf_text_nonfinite_weight"
+            );
+        }
+        out[i] = std::move(buffer);
+    };
+    if (miss_indices.size() >= 2)
+        parallel(miss_indices.size(), load_one);
+    else
+        load_one(0);
+    if (bytes > ram_budget_)
+        return;
+    std::lock_guard lock(hybrid_cache_mutex_);
+    for (const std::size_t i : miss_indices) {
+        const std::size_t e = experts[i];
+        const std::uint64_t key = hybrid_cache_key(m.id, e);
+        if (const auto it = hybrid_cache_.find(key); it != hybrid_cache_.end()) {
+            if (it->second.lru_it != hybrid_cache_lru_.begin()) {
+                hybrid_cache_lru_.splice(
+                    hybrid_cache_lru_.begin(), hybrid_cache_lru_, it->second.lru_it
+                );
+            }
+            out[i] = it->second.data;
+            continue;
+        }
+        while (hybrid_cache_used_ + bytes > ram_budget_ && !hybrid_cache_lru_.empty()) {
+            const std::uint64_t victim = hybrid_cache_lru_.back();
+            hybrid_cache_lru_.pop_back();
+            const auto vit = hybrid_cache_.find(victim);
+            if (vit != hybrid_cache_.end()) {
+                hybrid_cache_used_ -= vit->second.data->size();
+                hybrid_cache_.erase(vit);
+            }
+        }
+        if (hybrid_cache_used_ + bytes <= ram_budget_) {
+            hybrid_cache_lru_.push_front(key);
+            hybrid_cache_.emplace(
+                key, HybridCacheEntry{out[i], hybrid_cache_lru_.begin(), m.is_variant}
+            );
+            hybrid_cache_used_ += bytes;
+        }
+    }
 }
 
 void GgufWeights::read_host_slice_into(
