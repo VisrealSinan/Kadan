@@ -92,12 +92,15 @@ If a run still cannot complete after retries (or hits a non-retryable limit such
 
 The Kadan conversation-runs polling response projects validated Tsuchi work records
 into `AgentRunSummary` and `ImageJobSummary`. Run summaries contain identities,
-trigger message/job IDs, delivery receipts, status, error, an optional ephemeral
-`draft` preview while running, and creation/update times.
+trigger message/job IDs, delivery receipts, status, an optional durable `read_at`
+timestamp, error, an optional ephemeral `draft` preview while running, and
+creation/update times.
 Image summaries contain identities, prompt, status, error, delivery message ID and
 creation/update times. The conversation resource and an optional current
 `agent_name` (fetched gracefully from Tsuchi's agent record so self-renames appear
 immediately in polling clients) remain part of the snapshot.
+
+The runner persists `read_at` monotonically on `AgentRun` once Hikari (or the active subscription) accepts the chat completion stream—after context preparation and any in-run compaction finish. `GET /kadan/api/status` reads `model_state` and `inference_stage` (`reading` for LLM `prefill_*` stages, `responding` for `decode_token`, otherwise `null`) atomically from Hikari's in-memory `GET /model-lifecycle` snapshot (never `/v1/metrics`), suppressing `inference_stage` whenever the selected model is not `ready`. The chat UI withholds the receipt until the conversation's first runs snapshot arrives, marks the latest user message **Read** once its triggering run either has `read_at` while running on a ready model (or active subscription) or completes cleanly (`error == null`), and shows **Reading…** while a run is active with `model_state == "ready"` and `inference_stage == "reading"`. Failed 1-on-1 runs that recover via `handle_failure` keep `error` non-null and remain **Delivered**.
 
 Conversation inference runs at `interactive` priority with `reasoning_effort="low"` and conversational sampling defaults (`temperature=0.7`, `top_p=0.95`, `min_p=0.05`, `presence_penalty=0.4`) so chat replies are scheduled ahead of background Hikari requests between turns, respond quickly without over-analyzing casual turns, and avoid turn-to-turn repetition (background compaction, memory extraction, and decision fallbacks remain deterministic). While a plain text reply streams from Hikari, the runner publishes throttled ephemeral draft updates to Tsuchi (`PUT /api/agents/{key}/runs/{run_id}/draft`). Drafts live only in Tsuchi process memory—never in SQLite and without incrementing run versions—and clear automatically on delivery, cancellation, completion, or if the turn resolves to a non-message tool call.
 

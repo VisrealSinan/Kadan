@@ -504,6 +504,79 @@ def test_status_reports_whether_the_selected_model_is_loaded(lifecycle, state):
     assert status.hikari.model_state == state
 
 
+@pytest.mark.parametrize(
+    ("progress", "expected_stage"),
+    [
+        ({"workload": "llm", "stage": "prefill_begin"}, "reading"),
+        ({"workload": "llm", "stage": "prefill_layer"}, "reading"),
+        ({"workload": "llm", "stage": "prefill_chunk"}, "reading"),
+        ({"workload": "llm", "stage": "prefill_token"}, "reading"),
+        ({"workload": "llm", "stage": "decode_token"}, "responding"),
+        ({"workload": "llm", "stage": "evaluating"}, None),
+        ({"workload": "image", "stage": "prefill_layer"}, None),
+        (None, None),
+    ],
+)
+def test_status_forwards_active_llm_inference_stage_from_lifecycle_without_metrics(
+    progress, expected_stage
+):
+    boundary = Boundary()
+    seen_paths = []
+
+    def transport(request):
+        seen_paths.append(request.url.path)
+        if request.url.path == "/model-lifecycle":
+            return httpx.Response(
+                200,
+                json={
+                    "state": "ready",
+                    "model_id": "inkling-2-mini-iq4-nl",
+                    "inference_progress": progress,
+                },
+            )
+        return boundary(request)
+
+    status = run(transport, lambda service: service.status())
+    assert status.hikari.state == "ready"
+    assert status.hikari.model_state == "ready"
+    assert status.hikari.inference_stage == expected_stage
+    assert "/v1/metrics" not in seen_paths
+
+
+@pytest.mark.parametrize(
+    ("lifecycle_state", "model_id", "expected_model_state"),
+    [
+        ("loading", "inkling-2-mini-iq4-nl", "loading"),
+        ("unloaded", "inkling-2-mini-iq4-nl", "unloaded"),
+        ("error", "inkling-2-mini-iq4-nl", "error"),
+        ("ready", "other-model", "unloaded"),
+    ],
+)
+def test_status_suppresses_inference_stage_when_model_is_not_ready(
+    lifecycle_state, model_id, expected_model_state
+):
+    boundary = Boundary()
+
+    def transport(request):
+        if request.url.path == "/model-lifecycle":
+            return httpx.Response(
+                200,
+                json={
+                    "state": lifecycle_state,
+                    "model_id": model_id,
+                    "inference_progress": {
+                        "workload": "llm",
+                        "stage": "prefill_layer",
+                    },
+                },
+            )
+        return boundary(request)
+
+    status = run(transport, lambda service: service.status())
+    assert status.hikari.model_state == expected_model_state
+    assert status.hikari.inference_stage is None
+
+
 def test_assignment_proxy_accepts_storage_no_content_response():
     async def check():
         def respond(request):

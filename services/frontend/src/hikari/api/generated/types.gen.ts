@@ -1050,6 +1050,7 @@ export type ModelLifecycleStatus = {
    * Error
    */
   error?: string | null
+  inference_progress?: InferenceProgress | null
   /**
    * Max Output Tokens
    */

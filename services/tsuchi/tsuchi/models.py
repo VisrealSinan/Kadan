@@ -818,6 +818,7 @@ class AgentRunState(Model):
     transcript: list[TranscriptEntry] = Field(default_factory=list, max_length=1000)
     owner_id: UUID | None = None
     lease_expires_at: datetime | None = None
+    read_at: datetime | None = None
     error: str | None = Field(default=None, max_length=10000)
 
     @model_validator(mode="after")
@@ -832,6 +833,8 @@ class AgentRunState(Model):
             and self.lease_expires_at.utcoffset() is None
         ):
             raise ValueError("Lease timestamps require a timezone")
+        if self.read_at is not None and self.read_at.utcoffset() is None:
+            raise ValueError("Read timestamps require a timezone")
         return self
 
 

@@ -10,7 +10,7 @@ import { useAgentPet } from "./PetContext";
 import { agentPath, api } from "./api";
 import type { PetState } from "./pet";
 import type { AgentRun, Asset, ImageJob, Message, Resource, RunSnapshot, Status } from "./types";
-import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, responseProgress, visibleImageJobs } from "./agentRuns";
+import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns";
 import { randomUuid } from "./uuid";
 import { ChatAttachments } from "./attachments";
 import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPending, queueSend, readPending, type PendingMessage } from "./outbox";
@@ -126,6 +126,7 @@ export default function Chat({
   const imagePending = images.some((job) => cancellableImage(job) || job.status === "cancelling" || (job.status === "completed" && !job.delivered_message_id));
   /** The message being sent, shown before Tsuchi confirms it. */
   const [outgoing, setOutgoing] = useState<Message | null>(null);
+  const [runsLoadedScope, setRunsLoadedScope] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [shown, setShown] = useState(PAGE);
   const scope = `${agentKey}:${chain.id}`;
@@ -187,12 +188,15 @@ export default function Chat({
   const hidden = items.length - visible.length;
   let lastUser = visible.length - 1;
   while (lastUser >= 0 && visible[lastUser].role !== "user") lastUser--;
-  const receipt =
-    lastUser < 0
-      ? null
-      : visible[lastUser] === outgoing
-        ? "Sending…"
-        : "Delivered";
+  const receipt = messageReceipt(
+    chain.id,
+    visible,
+    lastUser,
+    outgoing,
+    runs,
+    status?.hikari,
+    runsLoadedScope === scope,
+  );
 
   useLayoutEffect(() => {
     followLatest.current = true;
@@ -251,6 +255,7 @@ export default function Chat({
           accept(snapshot.conversation);
           if (snapshot.agent_name?.trim()) callbacks.current.onAgentName?.(snapshot.agent_name);
           setRuns(snapshot.runs);
+          setRunsLoadedScope(scope);
           setImages(snapshot.images);
           setPollError("");
           active = sendLock.current || snapshot.runs.some(activeRun) || snapshot.images.some(
@@ -599,7 +604,7 @@ export default function Chat({
                   )}
                 </article>
                 {index === lastUser && receipt && (
-                  <p className="receipt" aria-live="polite">
+                  <p className="receipt" data-state={receipt === "Read" ? "read" : undefined} aria-live="polite">
                     {receipt}
                   </p>
                 )}

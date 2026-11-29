@@ -184,6 +184,13 @@ class InferenceService:
             else "unloaded"
         )
         resident_context = getattr(resident, "resident_context", None) or {}
+        inference_progress = (
+            self.progress
+            if state == "ready"
+            and self.progress is not None
+            and self.progress.workload == "llm"
+            else None
+        )
         return {
             "state": state,
             "model_id": model_id,
@@ -197,6 +204,7 @@ class InferenceService:
             if checkpoint
             else None,
             "max_output_tokens": None,
+            "inference_progress": inference_progress,
         }
 
     def models_status(self) -> ModelStoreStatus:

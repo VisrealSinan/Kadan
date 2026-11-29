@@ -97,6 +97,8 @@ export interface Status {
     download_state?: "not_downloaded" | "downloading" | "cancelling" | "cancelled" | "failed" | "complete" | null;
     /** Whether the selected language model is resident in Hikari; null when unknown. */
     model_state?: "unloaded" | "loading" | "ready" | "offloaded" | "unloading" | "error" | null;
+    /** Active language inference stage reported by Hikari; null when idle or unknown. */
+    inference_stage?: "reading" | "responding" | null;
   };
 }
 export interface AgentRun {
@@ -107,6 +109,7 @@ export interface AgentRun {
   delivered_message_ids: string[];
   draft?: string | null;
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  read_at?: string | null;
   error: string | null;
   created_at: string;
   updated_at: string;

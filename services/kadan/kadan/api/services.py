@@ -15,9 +15,11 @@ from .owner_auth import LOCAL_AUTH_TOKEN_HEADER, OWNER_SESSION_COOKIE
 from .owner_auth_client import OwnerAuthClient
 from .pet_client import PetClient
 from .pydantic_models.inference import (
+    HikariInferenceProgress,
     HikariModelLifecycle,
     HikariModels,
     HikariSubscriptions,
+    InferenceStage,
 )
 from .pydantic_models.resources import Agent, Memory, Message, Resource, ResourceKind
 from .remote_access_client import RemoteAccessClient
@@ -523,22 +525,54 @@ class LocalServices:
                 message=str(error),
             )
 
-    async def model_state(self, model_id: str | None):
+    @staticmethod
+    def _inference_stage(
+        progress: HikariInferenceProgress | None,
+    ) -> InferenceStage | None:
+        if progress is None or progress.workload != "llm" or not progress.stage:
+            return None
+        if progress.stage in {
+            "prefill_begin",
+            "prefill_layer",
+            "prefill_chunk",
+            "prefill_token",
+        }:
+            return "reading"
+        if progress.stage == "decode_token":
+            return "responding"
+        return None
+
+    async def model_lifecycle(self, model_id: str | None):
         try:
             value = HikariModelLifecycle.model_validate(
                 await self.json_request("Hikari", "GET", "/model-lifecycle")
             )
         except (ServiceError, ValidationError):
-            return None
+            return None, None
         # A different resident model means the selected one still has to load.
-        return value.state if value.model_id == model_id else "unloaded"
+        if value.model_id != model_id:
+            return "unloaded", None
+        stage = (
+            self._inference_stage(value.inference_progress)
+            if value.state == "ready"
+            else None
+        )
+        return value.state, stage
+
+    async def model_state(self, model_id: str | None):
+        state, _ = await self.model_lifecycle(model_id)
+        return state
 
     async def status(self) -> Status:
         storage, inference = await asyncio.gather(
             self.storage_status(), self.inference_status()
         )
         if inference.state == "ready" and inference.model_id is not None:
-            inference.model_state = await self.model_state(inference.model_id)
+            model_state, inference_stage = await self.model_lifecycle(
+                inference.model_id
+            )
+            inference.model_state = model_state
+            inference.inference_stage = inference_stage
         return Status(tsuchi=storage, hikari=inference)
 
     async def update_memory(

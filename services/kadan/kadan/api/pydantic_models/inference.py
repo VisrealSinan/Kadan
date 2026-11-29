@@ -5,6 +5,7 @@ from pydantic import BaseModel
 DownloadState = Literal[
     "not_downloaded", "downloading", "cancelling", "cancelled", "failed", "complete"
 ]
+InferenceStage = Literal["reading", "responding"]
 
 
 class Checkpoint(BaseModel):
@@ -31,9 +32,15 @@ class HikariSubscriptions(BaseModel):
     capabilities: HikariCapabilityProviders
 
 
+class HikariInferenceProgress(BaseModel):
+    workload: str | None = None
+    stage: str | None = None
+
+
 class HikariModelLifecycle(BaseModel):
     state: Literal["unloaded", "loading", "ready", "offloaded", "unloading", "error"]
     model_id: str | None = None
+    inference_progress: HikariInferenceProgress | None = None
 
 
 class CompletionMessage(BaseModel):

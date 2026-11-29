@@ -1089,3 +1089,82 @@ def test_run_draft_streams_ephemerally_and_clears_on_delivery(tmp_path):
         )
         listed = client.get(f"/api/agents/alpha/resources/{conv['id']}/runs").json()
         assert listed[0]["draft"] is None
+
+
+def test_agent_run_read_at_persists_and_stays_monotonic(tmp_path):
+    from fastapi.testclient import TestClient
+    from tsuchi.config import Settings
+    from tsuchi.main import create_app
+
+    app = create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                "/api/agents", json={"key": "alpha", "name": "Alpha"}
+            ).status_code
+            == 201
+        )
+        conv = client.post(
+            "/api/agents/alpha/resources",
+            json={"kind": "conversation", "title": "Chat"},
+        ).json()
+        owner = uuid4()
+        assert (
+            client.put(
+                "/api/runners/runner-a",
+                json={"worker_id": str(owner), "capacity": 4},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/runners/runner-a/assign",
+                json={"worker_id": str(owner)},
+            ).status_code
+            == 200
+        )
+        user_message = message("user", "Hello")
+        run = client.post(
+            f"/api/agents/alpha/resources/{conv['id']}/runs",
+            json={
+                "expected_version": conv["version"],
+                "message": user_message.model_dump(mode="json"),
+            },
+        ).json()
+        assert run["read_at"] is None
+        read_time = utc_now()
+        claim_response = client.put(
+            f"/api/agents/alpha/runs/{run['id']}",
+            json={
+                "status": "running",
+                "transcript": [],
+                "transcript_format": 2,
+                "owner_id": str(owner),
+                "lease_expires_at": (utc_now() + timedelta(seconds=60)).isoformat(),
+                "read_at": read_time.isoformat(),
+                "error": None,
+                "expected_version": run["version"],
+                "worker_id": str(owner),
+            },
+        )
+        assert claim_response.status_code == 200
+        claimed = claim_response.json()
+        assert claimed["read_at"] is not None
+        # Subsequent updates omitting or nulling read_at cannot clear it.
+        complete_response = client.put(
+            f"/api/agents/alpha/runs/{run['id']}",
+            json={
+                "status": "completed",
+                "transcript": [],
+                "transcript_format": 2,
+                "owner_id": None,
+                "lease_expires_at": None,
+                "read_at": None,
+                "error": None,
+                "expected_version": claimed["version"],
+                "worker_id": str(owner),
+            },
+        )
+        assert complete_response.status_code == 200
+        completed = complete_response.json()
+        assert completed["read_at"] == claimed["read_at"]

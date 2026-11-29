@@ -14,8 +14,8 @@ const chain = { id: "conversation", version: 1, messages: [] };
 const message = (id, role, content) => ({
   id, role, content, created_at: "2026-10-23T10:00:00Z", resource_ids: [], attachment_ids: [], sources: [],
 });
-const run = (id, status, error = null) => ({
-  id, status, error, conversation_id: chain.id, created_at: "2026-10-23T10:00:00Z",
+const run = (id, status, error = null, trigger_message_id = null, read_at = null) => ({
+  id, status, error, trigger_message_id, read_at, conversation_id: chain.id, created_at: "2026-10-23T10:00:00Z",
 });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -33,6 +33,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
   };
   let cursor = 0, tree, snapshotRuns = initialRuns, snapshotAgentName = null, sendResponse, replacementResponse;
   let selectedChain = initialConversation;
+  let currentStatus = callOptions.status ?? null;
   const react = {
     Fragment: "Fragment",
     useState(initial) {
@@ -113,7 +114,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
   function render() {
     cursor = 0;
     tree = exports.default({
-      agentKey: "guide", agentName: "Guide", chain: selectedChain, status: null,
+      agentKey: "guide", agentName: "Guide", chain: selectedChain, status: currentStatus,
       entrance: "idle", onChange(value) { selectedChain = value; }, onBusy() {}, onEditPet() {},
       onEditPersona() { personaEdits++; }, onRename() { renames++; }, onDeleteAgent() { deletes++; }, onAgentName(name) { agentNames.push(name); },
       blocked: false, refreshStatus: async () => {},
@@ -150,6 +151,10 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       .filter(node => node.props?.className === "time-break" && node.props?.role === "separator")
       .map(node => elements(node).find(child => child.type === "time")?.props?.children ?? ""),
     composer: () => elements().find(node => node.type === "Composer").props,
+    setStatus(next) {
+      currentStatus = next;
+      render();
+    },
     async poll(runs, conversation = selectedChain, agentName = null) {
       snapshotRuns = runs;
       selectedChain = conversation;
@@ -164,8 +169,9 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       return resolve;
     },
     replaceConversation(value) {
-      let reject;
-      replacementResponse = new Promise((_, fail) => { reject = fail; });
+      let resolve, reject;
+      replacementResponse = new Promise((done, fail) => { resolve = done; reject = fail; });
+      reject.resolve = resolve;
       selectedChain = value;
       render();
       return reject;
@@ -259,7 +265,7 @@ test("replacing the conversation hides its old outcomes while the new poll waits
 for (const generate of [true, false]) {
   test(`${generate ? "queued message B" : "saved note"} stays Delivered when an older response A arrives later`, async () => {
     const first = message("first", "user", "Question A");
-    const view = await chat([run("A", "running")], { ...chain, messages: [first] });
+    const view = await chat([run("A", "running", null, first.id, "2026-10-23T10:00:01Z")], { ...chain, messages: [first] });
     const finishSend = view.holdSend();
     const content = generate ? "    Question B\n" : "    A note for later\n";
     view.composer().onChange(content);
@@ -272,12 +278,12 @@ for (const generate of [true, false]) {
     assert.equal("references" in view.requests.at(-1).body, false);
     assert.equal("persona_id" in view.requests.at(-1).body, false);
     const saved = { ...chain, version: 2, messages: [first, message("sent-message", "user", content)] };
-    const queued = run("B", "queued");
+    const queued = run("B", "queued", null, "sent-message");
     finishSend(generate ? { run: queued, conversation: saved } : saved);
     await settle();
     view.render();
     assert.deepEqual(view.receipts(), ["Delivered"]);
-    await view.poll(generate ? [run("A", "completed"), queued] : [run("A", "completed")], {
+    await view.poll(generate ? [run("A", "completed", null, first.id), queued] : [run("A", "completed", null, first.id)], {
       ...saved, version: 3, messages: [...saved.messages, message("reply-A", "assistant", "Reply to question A")],
     });
     assert.deepEqual(view.receipts(), ["Delivered"]);
@@ -285,14 +291,62 @@ for (const generate of [true, false]) {
   });
 }
 
-test("confirmed messages are Delivered before and after a normal reply", async () => {
+test("confirmed messages transition Delivered → Read without cold-start flicker and show Reading… during prefill", async () => {
   const question = message("question", "user", "A saved question");
-  const view = await chat([run("answer", "queued")], { ...chain, messages: [question] });
+  const coldStatus = {
+    tsuchi: { state: "ready", message: "" },
+    hikari: { state: "ready", message: "", model_id: "inkling-2-mini-iq4-nl", model_state: "unloaded", inference_stage: null },
+  };
+  const view = await chat(
+    [run("answer", "queued", null, question.id)],
+    { ...chain, messages: [question] },
+    null,
+    { status: coldStatus },
+  );
   assert.deepEqual(view.receipts(), ["Delivered"]);
-  await view.poll([run("answer", "completed")], {
-    ...chain, version: 2, messages: [question, message("reply", "assistant", "An answer")],
+  // Claimed in prepare() before stream opens: stays Delivered even before /status refreshes.
+  await view.poll([run("answer", "running", null, question.id, null)], { ...chain, version: 1, messages: [question] });
+  assert.deepEqual(view.receipts(), ["Delivered"]);
+  // Stream opens while cold model is still unloaded / loading: still Delivered (no flicker).
+  await view.poll([run("answer", "running", null, question.id, "2026-10-23T10:00:01Z")], { ...chain, version: 1, messages: [question] });
+  assert.deepEqual(view.receipts(), ["Delivered"]);
+  view.setStatus({
+    ...coldStatus,
+    hikari: { ...coldStatus.hikari, model_state: "loading", inference_stage: null },
   });
   assert.deepEqual(view.receipts(), ["Delivered"]);
+  assert.deepEqual(view.notices(), ["Getting the chat model ready…"]);
+  // Model finishes loading and begins prompt prefill: flips cleanly once to Read + Reading….
+  view.setStatus({
+    ...coldStatus,
+    hikari: { ...coldStatus.hikari, model_state: "ready", inference_stage: "reading" },
+  });
+  assert.deepEqual(view.receipts(), ["Read"]);
+  assert.deepEqual(view.notices(), ["Reading…"]);
+  // Normal completion persists Read.
+  await view.poll([run("answer", "completed", null, question.id, "2026-10-23T10:00:01Z")], {
+    ...chain, version: 2, messages: [question, message("reply", "assistant", "An answer")],
+  });
+  assert.deepEqual(view.receipts(), ["Read"]);
+});
+
+test("switching conversations withholds stale receipt until the new runs snapshot loads", async () => {
+  const first = message("first", "user", "Question A");
+  const view = await chat([run("A", "completed", null, first.id)], { ...chain, messages: [first] });
+  assert.deepEqual(view.receipts(), ["Read"]);
+  const failPoll = view.replaceConversation({
+    ...chain, id: "replacement", messages: [message("other", "user", "Already read elsewhere")],
+  });
+  // Before the new conversation's runs snapshot arrives, no false Delivered flash is shown.
+  assert.deepEqual(view.receipts(), []);
+  failPoll.resolve({
+    runs: [{ ...run("B", "completed", null, "other"), conversation_id: "replacement" }],
+    images: [],
+    conversation: { ...chain, id: "replacement", messages: [message("other", "user", "Already read elsewhere")] },
+  });
+  await settle();
+  view.render();
+  assert.deepEqual(view.receipts(), ["Read"]);
 });
 
 test("assistant-only history has no user delivery receipt", async () => {

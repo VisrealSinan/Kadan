@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from api.pydantic_models.inference import InferenceProgress
 from api.pydantic_models.inference_task import InferenceTask
 from api.pydantic_models.model_store import CheckpointStatus, ModelStoreStatus
 from api.services.inference import InferenceService
@@ -144,3 +145,45 @@ class LanguageLifecycleTests(unittest.IsolatedAsyncioTestCase):
         ):
             status = await service.unload()
         self.assertEqual(status["state"], "unloaded")
+
+    async def test_language_status_forwards_llm_inference_progress_only_when_ready(
+        self,
+    ):
+        service = self.service()
+        worker = service.worker.workers["text"]
+        worker.resident_model = "inkling-2-mini-iq4-nl"
+        llm_progress = InferenceProgress(
+            job_id="job-1",
+            workload="llm",
+            stage="prefill_layer",
+            value=4,
+            observed_unix_ns=123,
+        )
+        service.progress = llm_progress
+        self.assertEqual(service.language_status()["inference_progress"], llm_progress)
+
+        # Non-LLM workloads (e.g. image generation) are never exposed on language lifecycle.
+        service.progress = InferenceProgress(
+            job_id="job-2",
+            workload="image",
+            stage="denoise",
+            value=1,
+            observed_unix_ns=124,
+        )
+        self.assertIsNone(service.language_status()["inference_progress"])
+
+        # While cold-loading or unloaded, inference_progress is suppressed atomically.
+        service.progress = llm_progress
+        worker.resident_model = None
+        self.assertIsNone(service.language_status()["inference_progress"])
+
+        job = InferenceJob(InferenceTask(input={"feature": "llm"}), False)
+        job.worker = "llm"
+        job.state = JobState.LOADING
+        service.worker.jobs[job.request.id] = job
+        self.assertEqual(service.language_status()["state"], "loading")
+        self.assertIsNone(service.language_status()["inference_progress"])
+
+        job.state = JobState.RUNNING
+        self.assertEqual(service.language_status()["state"], "ready")
+        self.assertEqual(service.language_status()["inference_progress"], llm_progress)

@@ -1,7 +1,15 @@
-import type { AgentRun, Asset, ImageJob, Resource, Status } from "./types.ts";
+import type { AgentRun, Asset, ImageJob, Message, Resource, Status } from "./types.ts";
+
+export type MessageReceipt = "Sending…" | "Delivered" | "Read";
 
 export const activeRun = (run: AgentRun) => run.status === "queued" || run.status === "running";
 export const cancellableImage = (job: ImageJob) => job.status === "queued" || job.status === "running";
+
+export function isModelReadyForRead(hikari: Status["hikari"] | undefined): boolean {
+  if (hikari?.state !== "ready") return false;
+  // Subscriptions route through Hikari with model_id === null and no local residency state.
+  return hikari.model_id === null || hikari.model_state === "ready";
+}
 
 export function currentResponseOutcome(conversation: Resource, runs: AgentRun[]): AgentRun | undefined {
   const latest = runs.filter(run => run.conversation_id === conversation.id).at(-1);
@@ -11,6 +19,33 @@ export function currentResponseOutcome(conversation: Resource, runs: AgentRun[])
   return latest;
 }
 
+export function messageReceipt(
+  conversationId: string,
+  visible: Message[],
+  lastUserIndex: number,
+  outgoing: Message | null,
+  runs: AgentRun[],
+  hikari: Status["hikari"] | undefined,
+  runsLoaded = true,
+): MessageReceipt | null {
+  if (lastUserIndex < 0) return null;
+  const lastUser = visible[lastUserIndex];
+  if (!lastUser) return null;
+  if (lastUser === outgoing) return "Sending…";
+  if (!runsLoaded) return null;
+
+  const modelReady = isModelReadyForRead(hikari);
+  const readByRun = runs.some((run) => {
+    if (run.conversation_id !== conversationId) return false;
+    if (run.trigger_message_id !== lastUser.id) return false;
+    if (run.status === "completed") return !run.error;
+    if (run.status === "running") return Boolean(run.read_at) && modelReady;
+    return false;
+  });
+
+  return readByRun ? "Read" : "Delivered";
+}
+
 export function responseProgress(runs: AgentRun[], hikari: Status["hikari"] | undefined): string | null {
   if (!runs.some(activeRun)) return null;
   if (hikari?.state === "model_required" && hikari.download_state === "downloading")
@@ -18,6 +53,8 @@ export function responseProgress(runs: AgentRun[], hikari: Status["hikari"] | un
   if (!runs.some((run) => run.status === "running")) return "Response queued…";
   if (hikari?.state === "ready" && hikari.model_state === "loading")
     return "Getting the chat model ready…";
+  if (hikari?.state === "ready" && hikari.model_state === "ready" && hikari.inference_stage === "reading")
+    return "Reading…";
   return "Waiting for response…";
 }
 

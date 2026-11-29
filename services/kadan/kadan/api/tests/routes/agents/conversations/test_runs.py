@@ -140,6 +140,7 @@ def test_poll_projects_only_display_fields_from_validated_records(polling_bounda
         "trigger_job_id",
         "delivered_message_ids",
         "status",
+        "read_at",
         "error",
         "draft",
         "created_at",
