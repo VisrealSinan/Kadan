@@ -153,6 +153,16 @@ void test_logit_softmax_scoring() {
     assert(std::fabs(score_ans["value"].get<double>() - expected_mean) < 1e-9);
     assert(std::fabs(score_ans["probabilities"]["2"].get<double>() - p2) < 1e-9);
 
+    // 3b. Subset readout scoring matches full-vocabulary scoring identically.
+    const std::vector<std::uint32_t> sub_ids{10, 11, 12};
+    const std::vector<float> sub_logits{logits[10], logits[11], logits[12]};
+    const auto sub_score =
+        score_decision_subset_logits(score, sub_ids, sub_logits, {{10}, {11}, {12}});
+    assert(
+        std::fabs(sub_score["value"].get<double>() - score_ans["value"].get<double>())
+        < 1e-12
+    );
+
     // 4. Reject non-finite readout logits.
     logits[10] = std::numeric_limits<float>::quiet_NaN();
     bool rejected = false;

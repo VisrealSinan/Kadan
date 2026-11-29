@@ -235,6 +235,22 @@ void plan_device_weights_tests() {
         check(caps[0] - plan.bank_bounds[0] == 4ULL * gib);
     }
 
+    // Tight single GPU with optional boundary reserve: spare headroom between
+    // hybrid_state_reserve and state_reserve keeps the full model resident
+    // instead of evicting weights for optional GPU boundary snapshots.
+    {
+        const std::array<Bytes, 1> caps{17ULL * gib + 128 * mib};
+        const Bytes inventory = 16ULL * gib + 192 * mib;
+        const Bytes full_reserve = 1ULL * gib + 160 * mib;
+        const Bytes hybrid_reserve = 840ULL * mib;
+        const auto plan = plan_device_weights(
+            caps, inventory, full_reserve, std::nullopt, hybrid_reserve
+        );
+        check(plan.fits);
+        check(plan.weight_capacities[0] == inventory);
+        check(caps[0] - plan.bank_bounds[0] >= hybrid_reserve);
+    }
+
     // Oversubscribed dual GPU: reserves up to state_cap / 4 on state_device
     // only, protecting full-context KV mirrors while leaving the secondary GPU's
     // full capacity for weights.

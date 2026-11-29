@@ -629,6 +629,33 @@ public:
         return inkling2_loop_device_state_bytes(context_, false);
     }
 
+    Bytes device_weight_bytes() const override {
+        const auto& gguf = weights_.gguf();
+        auto tbytes = [&](const std::string& name) -> Bytes {
+            return gguf.tensor(name).bytes;
+        };
+        const auto& out_t = gguf.tensor("output.weight");
+        const Bytes out_row = out_t.bytes / n_vocab_padded;
+        Bytes total = Bytes(n_vocab_unpadded) * out_row;
+        for (const auto& l : layers_) {
+            total += tbytes(l.wq) + tbytes(l.wk) + tbytes(l.wv) + tbytes(l.wo)
+                     + tbytes(l.wgate) + tbytes(l.wrel) + tbytes(l.wsink)
+                     + tbytes(l.wffn_router) + tbytes(l.wffn_gate_up)
+                     + tbytes(l.wffn_down);
+            if (!l.is_swa)
+                total += tbytes(l.wk_conv_proj) + tbytes(l.wv_conv_proj);
+        }
+        for (const auto& ll : loop_layers_) {
+            for (std::size_t c = 0; c < loop_ctrl_count; ++c) {
+                total += tbytes(ll.ctrl_down[c]) + tbytes(ll.ctrl_gain[c])
+                         + tbytes(ll.ctrl_forget[c]);
+            }
+        }
+        // Leave modest alignment/chunking slack without locking away unused VRAM
+        // (token_embd.weight stays on CPU and is excluded).
+        return total + Bytes(16) * 1024 * 1024;
+    }
+
     void reset() override {
         if (slots_.size() != n_slots) {
             init_state();
@@ -894,6 +921,39 @@ public:
             return std::nullopt;
         InklingGpuSampleParams sp{1.0f / temperature, rng_seed, true};
         return forward_select_gpu(tokens, position, progress, {}, &sp);
+    }
+
+    std::optional<std::vector<std::vector<float>>> evaluate_decisions(
+        std::span<const unsigned> shared_prefix,
+        std::span<const std::span<const unsigned>> suffixes,
+        std::span<const std::span<const std::uint32_t>> readout_ids
+    ) override {
+        if (suffixes.empty() || suffixes.size() != readout_ids.size())
+            return std::nullopt;
+        if (!gpu_tried_) {
+            gpu_tried_ = true;
+            gpu_ = try_create_gpu_executor();
+        }
+        if (!gpu_)
+            return std::nullopt;
+        weights_.check_unchanged();
+        Vec prefix_emb;
+        if (!shared_prefix.empty())
+            prefix_emb = embed_rows(shared_prefix, 0, {});
+        std::vector<Vec> suf_embs;
+        suf_embs.reserve(suffixes.size());
+        std::vector<InklingGpuDecisionSuffix> gpu_sufs;
+        gpu_sufs.reserve(suffixes.size());
+        for (std::size_t i = 0; i < suffixes.size(); ++i) {
+            suf_embs.push_back(embed_rows(suffixes[i], shared_prefix.size(), {}));
+            gpu_sufs.push_back({suf_embs.back(), suffixes[i].size(), readout_ids[i]});
+        }
+        std::vector<std::vector<float>> out;
+        if (!gpu_->evaluate_decisions(
+                prefix_emb, shared_prefix.size(), gpu_sufs, out, weights_.cancel()
+            ))
+            return std::nullopt;
+        return out;
     }
 
     std::optional<unsigned> forward_select_gpu(

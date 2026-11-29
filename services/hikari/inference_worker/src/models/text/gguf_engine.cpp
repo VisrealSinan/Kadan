@@ -212,11 +212,14 @@ struct Engine::Impl {
             // F32 tensors; +12.5% slack keeps Placement's 90% device residency
             // threshold above the full packed footprint without locking away
             // spare VRAM needed by KV mirrors.
+            const Bytes model_gpu_weights = model->device_weight_bytes();
             const Bytes slack = p.packed / 8;
             const Bytes packed_target =
-                p.packed > std::numeric_limits<Bytes>::max() - slack
-                    ? std::numeric_limits<Bytes>::max()
-                    : p.packed + slack;
+                model_gpu_weights > 0
+                    ? model_gpu_weights
+                    : (p.packed > std::numeric_limits<Bytes>::max() - slack
+                           ? std::numeric_limits<Bytes>::max()
+                           : p.packed + slack);
             execution.compute->prepare_weights(packed_target);
             execution.resources->loaded(memory);
         } catch (...) {
@@ -736,6 +739,18 @@ Engine::step_sample(unsigned token, float temperature, std::uint64_t rng_seed) {
     }
 }
 
+std::optional<std::vector<std::vector<float>>> Engine::evaluate_decisions(
+    std::span<const unsigned> shared_prefix,
+    std::span<const std::span<const unsigned>> suffixes,
+    std::span<const std::span<const std::uint32_t>> readout_ids
+) {
+    auto& m = *impl_;
+    if (m.active || m.poisoned)
+        return std::nullopt;
+    m.execution.resume();
+    return m.model->evaluate_decisions(shared_prefix, suffixes, readout_ids);
+}
+
 bool Engine::eos(unsigned token) const {
     return impl_->model->eos(token);
 }
@@ -799,7 +814,7 @@ serving::Token Engine::prefill(
                 && m.static_tokens.size() == m.tokens) {
                 m.save_pool_entry("", true, m.static_tokens, {}, true);
             }
-            if (!last && m.boundary && m.tokens == m.boundary && m.prefix.retaining()) {
+            if (m.boundary && m.tokens == m.boundary && m.prefix.retaining()) {
                 m.save_pool_entry(
                     m.prefix.conversation(),
                     false,
@@ -870,7 +885,7 @@ std::vector<float> Engine::prefill_logits(
                 && m.static_tokens.size() == m.tokens) {
                 m.save_pool_entry("", true, m.static_tokens, {}, true);
             }
-            if (!last && m.boundary && m.tokens == m.boundary && m.prefix.retaining()) {
+            if (m.boundary && m.tokens == m.boundary && m.prefix.retaining()) {
                 m.save_pool_entry(
                     m.prefix.conversation(),
                     false,

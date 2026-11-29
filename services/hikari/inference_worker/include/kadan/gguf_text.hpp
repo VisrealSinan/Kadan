@@ -128,6 +128,14 @@ public:
     // inside the captured decode CUDA Graph; returns nullopt if unsupported.
     std::optional<serving::Token>
     step_sample(unsigned token, float temperature, std::uint64_t rng_seed);
+    // Optional isolated GPU batch decision evaluation that preserves live chat
+    // KV/boundaries/CUDA Graph without host D2H/H2D round-trips and projects
+    // only the sparse candidate readout rows. Returns nullopt if unsupported.
+    std::optional<std::vector<std::vector<float>>> evaluate_decisions(
+        std::span<const unsigned> shared_prefix,
+        std::span<const std::span<const unsigned>> suffixes,
+        std::span<const std::span<const std::uint32_t>> readout_ids
+    );
     bool eos(unsigned token) const;
     std::size_t committed_tokens() const;
     // Layer-major bounded prefill. Progress token counts commit only after all

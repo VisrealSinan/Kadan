@@ -87,6 +87,17 @@ Json score_decision_logits(
     double temperature = 1.0
 );
 
+// Equivalent to score_decision_logits using only the sparse subset of candidate
+// readout token logits (the global log-normalizer cancels identically in
+// softmax_scores).
+Json score_decision_subset_logits(
+    const DecisionQuestion& question,
+    std::span<const std::uint32_t> token_ids,
+    std::span<const float> token_logits,
+    const std::vector<std::vector<std::uint32_t>>& groups,
+    double temperature = 1.0
+);
+
 // Returns the longest common token prefix shared by all sequences (strictly less
 // than the shortest sequence so every sequence retains at least one suffix token
 // for next-token logit evaluation). Returns 0 when fewer than two sequences exist.

@@ -587,16 +587,18 @@ __global__ void inkling_output_softcap_kernel(
     const float* __restrict__ x_f32,
     float* __restrict__ logits,
     std::size_t qs_row_bytes,
-    unsigned out_dim
+    unsigned out_dim,
+    const unsigned* __restrict__ subset_ids = nullptr
 ) {
     constexpr unsigned n_blocks = G::n_embd >> 5;  // 72
     __shared__ Q8Block s_x[Kind != kWKindF32 ? n_blocks : 1];
     if constexpr (Kind != kWKindF32)
         load_q8_shared(x_q8, s_x, n_blocks);
 
-    const unsigned col = blockIdx.x * 4u + (threadIdx.x >> 5);
-    if (col >= out_dim)
+    const unsigned idx = blockIdx.x * 4u + (threadIdx.x >> 5);
+    if (idx >= out_dim)
         return;
+    const unsigned col = subset_ids ? subset_ids[idx] : idx;
     const unsigned lane = threadIdx.x & 31u;
     unsigned lo = 0, hi = n_chunks;
     while (hi - lo > 1u) {
@@ -645,7 +647,7 @@ __global__ void inkling_output_softcap_kernel(
     for (unsigned off = 16; off; off >>= 1)
         sum += __shfl_down_sync(0xffffffffu, sum, off);
     if (lane == 0u)
-        logits[col] = kFinalSoftcap * tanhf(sum * (1.0f / kFinalSoftcap));
+        logits[idx] = kFinalSoftcap * tanhf(sum * (1.0f / kFinalSoftcap));
 }
 
 // 2-stage GPU argmax + finiteness check over logits[0..n-1] (lowest-index tie break).
@@ -2084,13 +2086,31 @@ struct ScratchViews {
         const auto off_ctrl_g = l.add(rows * G::n_embd * sizeof(float));
         const auto off_ctrl_f = l.add(rows * G::n_embd * sizeof(float));
         const auto off_router = l.add(rows * G::n_experts * sizeof(float));
-        const auto off_moe_in = l.add(expert_rows * G::n_embd * sizeof(float));
-        const auto off_act = l.add(expert_rows * G::n_ff_exp * sizeof(float));
-        const auto off_in_fp16 = l.add(rows * 2 * G::n_embd * sizeof(__half));
-        const auto off_w_fp16 = l.add(G::n_embd_q * G::n_embd * sizeof(__half));
+        // Attention partials, dense FP16 GEMM staging, and MoE FFN activations
+        // have strictly disjoint lifetimes within every layer; alias them in
+        // one shared scratch union to save 50 MiB at 512-row prefill.
+        auto round256 = [](std::size_t n) {
+            return (n + 255) & ~std::size_t(255);
+        };
+        const std::size_t moe_in_bytes =
+            round256(expert_rows * G::n_embd * sizeof(float));
+        const std::size_t act_bytes =
+            round256(expert_rows * G::n_ff_exp * sizeof(float));
+        const std::size_t in_fp16_bytes =
+            round256(rows * 2 * G::n_embd * sizeof(__half));
+        const std::size_t w_fp16_bytes =
+            round256(G::n_embd_q * G::n_embd * sizeof(__half));
+        const std::size_t shared_phase_bytes = std::max(
+            {moe_in_bytes + act_bytes, in_fp16_bytes + w_fp16_bytes, kAttnPartialBytes}
+        );
+        const auto off_phase = l.add(shared_phase_bytes);
+        const auto off_moe_in = off_phase;
+        const auto off_act = off_phase + moe_in_bytes;
+        const auto off_in_fp16 = off_phase;
+        const auto off_w_fp16 = off_phase + in_fp16_bytes;
+        const auto off_partial = off_phase;
         const auto off_x_q8 = l.add(expert_rows * (G::n_embd / 32) * sizeof(Q8Block));
         const auto off_logits = l.add(G::n_vocab_unpadded * sizeof(float));
-        const auto off_partial = l.add(kAttnPartialBytes);
         const auto off_blas = l.add(kBlasWorkspaceBytes);
         const auto off_meta = l.add(kRoutingMetaBytes);
         std::size_t off_hraw[2]{}, off_hsoa[2]{}, off_hstatus = 0, off_hbe[2]{},
@@ -2341,14 +2361,13 @@ public:
             return;
         const std::size_t conv_floats =
             G::n_slots * G::n_conv_hist * G::n_conv_channels;
-        const std::size_t boundary_bytes =
-            kadan::inkling_gpu_boundary_bytes(desc_.context);
-        const std::size_t boundary_floats = boundary_bytes / sizeof(float);
         const std::size_t swa_win = std::min(desc_.context, G::n_swa_window);
         const std::size_t ring_cap = 2 * swa_win;
         const std::size_t win_start =
             valid_tokens > swa_win ? valid_tokens - swa_win : 0;
         const std::size_t count = valid_tokens - win_start;
+        const std::size_t boundary_bytes = kadan::inkling_gpu_boundary_bytes(count);
+        const std::size_t boundary_floats = boundary_bytes / sizeof(float);
         const std::size_t src_start = win_start % ring_cap;
         const std::size_t part1 = std::min(count, ring_cap - src_start);
         const std::size_t part2 = count - part1;
@@ -2370,9 +2389,16 @@ public:
                     return;
                 }
             }
-            auto* rec = arena.recurrent_state(
-                kInklingBoundaryKeyBase + slot_idx, boundary_floats, false
-            );
+            const std::uint64_t bkey = kInklingBoundaryKeyBase + slot_idx;
+            if (auto it = arena.recurrent.find(bkey);
+                it != arena.recurrent.end() && it->second.floats != boundary_floats) {
+                arena.sync_inkling_stream();
+                arena.release_recurrent(it->second);
+                arena.recurrent.erase(it);
+            }
+            auto* rec = arena.recurrent_state(bkey, boundary_floats, false);
+            if (!rec)
+                rec = arena.recurrent_state(bkey, boundary_floats, true);
             if (!rec || !rec->data) {
                 gpu_boundaries_[slot_idx] = {};
                 return;
@@ -2394,8 +2420,8 @@ public:
                 const auto& m = arena.mirrors.at(s);
                 const auto* m_keys = reinterpret_cast<const __half*>(m.data);
                 const auto* m_vals = m_keys + m.capacity * G::n_embd_k_gqa;
-                __half* dst_k = swa_dst + (swa_idx * 2) * swa_win * G::n_embd_k_gqa;
-                __half* dst_v = dst_k + swa_win * G::n_embd_k_gqa;
+                __half* dst_k = swa_dst + (swa_idx * 2) * count * G::n_embd_k_gqa;
+                __half* dst_v = dst_k + count * G::n_embd_k_gqa;
                 checked(cudaMemcpyAsync(
                     dst_k,
                     m_keys + src_start * G::n_embd_k_gqa,
@@ -2448,14 +2474,13 @@ public:
 
         const std::size_t conv_floats =
             G::n_slots * G::n_conv_hist * G::n_conv_channels;
-        const std::size_t boundary_bytes =
-            kadan::inkling_gpu_boundary_bytes(desc_.context);
-        const std::size_t boundary_floats = boundary_bytes / sizeof(float);
         const std::size_t swa_win = std::min(desc_.context, G::n_swa_window);
         const std::size_t ring_cap = 2 * swa_win;
         const std::size_t win_start =
             boundary_tokens > swa_win ? boundary_tokens - swa_win : 0;
         const std::size_t count = boundary_tokens - win_start;
+        const std::size_t boundary_bytes = kadan::inkling_gpu_boundary_bytes(count);
+        const std::size_t boundary_floats = boundary_bytes / sizeof(float);
         const std::size_t dst_start = win_start % ring_cap;
         const std::size_t part1 = std::min(count, ring_cap - dst_start);
         const std::size_t part2 = count - part1;
@@ -2506,8 +2531,8 @@ public:
                     auto* m_keys = reinterpret_cast<__half*>(m.data);
                     auto* m_vals = m_keys + m.capacity * G::n_embd_k_gqa;
                     const __half* src_k =
-                        swa_src + (swa_idx * 2) * swa_win * G::n_embd_k_gqa;
-                    const __half* src_v = src_k + swa_win * G::n_embd_k_gqa;
+                        swa_src + (swa_idx * 2) * count * G::n_embd_k_gqa;
+                    const __half* src_v = src_k + count * G::n_embd_k_gqa;
                     checked(cudaMemcpyAsync(
                         m_keys + dst_start * G::n_embd_k_gqa,
                         src_k,
@@ -3068,6 +3093,27 @@ public:
                     true,
                     is_swa ? 2 * swa_win : desc_.context
                 );
+                if (!m) {
+                    // Reclaim optional GPU boundary snapshots before ever falling
+                    // back to slower Strata execution during mirror growth.
+                    for (unsigned bi = 0; bi < G::n_gpu_boundary_slots && !m; ++bi) {
+                        const std::uint64_t bkey = kInklingBoundaryKeyBase + bi;
+                        if (auto it = arena.recurrent.find(bkey);
+                            it != arena.recurrent.end()) {
+                            arena.sync_inkling_stream();
+                            arena.release_recurrent(it->second);
+                            arena.recurrent.erase(it);
+                            gpu_boundaries_[bi] = {};
+                            m = arena.mirror(
+                                s,
+                                need_pos,
+                                G::n_embd_k_gqa,
+                                true,
+                                is_swa ? 2 * swa_win : desc_.context
+                            );
+                        }
+                    }
+                }
                 if (!m)
                     return;
                 if (m->capacity != old_cap)
@@ -3303,6 +3349,27 @@ public:
                     true,
                     is_swa ? 2 * swa_win : desc_.context
                 );
+                if (!m) {
+                    // Reclaim optional GPU boundary snapshots before ever falling
+                    // back to slower Strata execution during mirror growth.
+                    for (unsigned bi = 0; bi < G::n_gpu_boundary_slots && !m; ++bi) {
+                        const std::uint64_t bkey = kInklingBoundaryKeyBase + bi;
+                        if (auto it = arena.recurrent.find(bkey);
+                            it != arena.recurrent.end()) {
+                            arena.sync_inkling_stream();
+                            arena.release_recurrent(it->second);
+                            arena.recurrent.erase(it);
+                            gpu_boundaries_[bi] = {};
+                            m = arena.mirror(
+                                s,
+                                need_pos,
+                                G::n_embd_k_gqa,
+                                true,
+                                is_swa ? 2 * swa_win : desc_.context
+                            );
+                        }
+                    }
+                }
                 if (!m)
                     return;
                 if (m->capacity != old_cap) {
@@ -3562,6 +3629,264 @@ public:
                     require(std::isfinite(v), "h3_cuda_nonfinite_output");
             }
         }
+        return completed;
+    }
+
+    bool evaluate_decisions(
+        std::span<const float> prefix_embeddings,
+        std::size_t prefix_rows,
+        std::span<const InklingGpuDecisionSuffix> suffixes,
+        std::vector<std::vector<float>>& readout_logits_out,
+        const std::atomic_bool& cancel
+    ) override {
+        require(!cancel.load(), "h3_cuda_cancelled");
+        require(active_variant_id_ < 2u, "inkling_gpu_variant_corrupted");
+        if (suffixes.empty())
+            return false;
+        require(
+            prefix_embeddings.size() == prefix_rows * G::n_embd,
+            "inkling_gpu_decision_prefix_shape"
+        );
+        std::size_t max_len = prefix_rows;
+        std::size_t max_chunk = std::min<std::size_t>(prefix_rows, 512);
+        for (const auto& s : suffixes) {
+            if (s.rows == 0 || s.embeddings.size() != s.rows * G::n_embd
+                || s.readout_ids.empty() || s.readout_ids.size() > 256)
+                return false;
+            max_len = std::max(max_len, prefix_rows + s.rows);
+            max_chunk = std::max(max_chunk, std::min<std::size_t>(s.rows, 512));
+        }
+        // Keep isolated SWA mirrors non-wrapping across shared prefix + suffix
+        // so only the 3.66 MiB conv state needs snapshotting between questions.
+        if (max_len > 2 * G::n_swa_window || max_len > desc_.context)
+            return false;
+        for (float v : prefix_embeddings)
+            require(std::isfinite(v), "h3_cuda_nonfinite_input");
+        for (const auto& s : suffixes)
+            for (float v : s.embeddings)
+                require(std::isfinite(v), "h3_cuda_nonfinite_input");
+
+        std::size_t dec_cap = 256;
+        while (dec_cap < max_len)
+            dec_cap <<= 1;
+
+        readout_logits_out.assign(suffixes.size(), {});
+        bool completed = false;
+        run_on_state_(cancel, [&](DeviceWorkspace& ws, const std::atomic_bool& failed) {
+            auto& arena = static_cast<CudaDeviceOperations&>(ws.operations());
+            bool legacy_dirty = false;
+            if (!ensure_weights_and_params(ws, cancel, failed, &legacy_dirty))
+                return;
+            const auto dry = ScratchViews::plan(
+                std::max<std::size_t>(max_chunk, 1), arena, false, hybrid_mode_
+            );
+            if (dry.total_bytes > arena.scratch_limit)
+                return;
+            ws.ensure(dry.total_bytes);
+            const auto sv = ScratchViews::plan(
+                std::max<std::size_t>(max_chunk, 1), arena, true, hybrid_mode_
+            );
+
+            // Allocate isolated transient KV mirrors + conv + optional prefix conv
+            // snapshot without disturbing live chat KV mirrors or GPU boundaries.
+            struct DecisionOverlay {
+                CudaDeviceOperations& arena;
+                std::map<std::uint64_t, CudaDeviceOperations::KvMirror> mirrors;
+                CudaDeviceOperations::Recurrent conv{};
+                CudaDeviceOperations::Recurrent conv_snap{};
+                bool swapped = false;
+
+                ~DecisionOverlay() {
+                    if (swapped)
+                        std::swap(arena.mirrors, mirrors);
+                    for (auto& [k, m] : mirrors)
+                        arena.release_mirror(m);
+                    arena.release_recurrent(conv);
+                    arena.release_recurrent(conv_snap);
+                }
+            } overlay{arena};
+
+            const Bytes kv_slot_bytes =
+                Bytes(2) * dec_cap * G::n_embd_k_gqa * sizeof(__half);
+            for (std::size_t s = 0; s < G::n_slots; ++s) {
+                float* ptr = nullptr;
+                Handle res = 0;
+                if (!arena.admit_state(kv_slot_bytes, ptr, res))
+                    return;
+                overlay.mirrors[s] = {ptr, dec_cap, 0, G::n_embd_k_gqa, res, true};
+            }
+            const std::size_t conv_floats =
+                G::n_slots * G::n_conv_hist * G::n_conv_channels;
+            if (!arena.admit_state(
+                    conv_floats * sizeof(float),
+                    overlay.conv.data,
+                    overlay.conv.reservation
+                ))
+                return;
+            overlay.conv.floats = conv_floats;
+            if (prefix_rows > 0 && suffixes.size() > 1) {
+                if (!arena.admit_state(
+                        conv_floats * sizeof(float),
+                        overlay.conv_snap.data,
+                        overlay.conv_snap.reservation
+                    ))
+                    return;
+                overlay.conv_snap.floats = conv_floats;
+            }
+
+            cudaStream_t stream = arena.ensure_inkling_stream();
+            arena.sync_inkling_stream();
+            if (legacy_dirty)
+                checked(cuda_trace::synchronize(cudaStreamLegacy));
+
+            std::swap(arena.mirrors, overlay.mirrors);
+            overlay.swapped = true;
+
+            checked(cudaMemsetAsync(
+                overlay.conv.data, 0, conv_floats * sizeof(float), stream
+            ));
+
+            struct BlasScope {
+                cublasHandle_t h = nullptr;
+                cublasMath_t prev_mode = CUBLAS_PEDANTIC_MATH;
+                BlasScope(
+                    cublasHandle_t handle, cudaStream_t s, void* ws_ptr, bool active
+                ) {
+                    if (!active)
+                        return;
+                    h = handle;
+                    checked(cublasGetMathMode(h, &prev_mode));
+                    checked(cublasSetStream(h, s));
+                    checked(cublasSetWorkspace(h, ws_ptr, kBlasWorkspaceBytes));
+                    checked(cublasSetMathMode(h, CUBLAS_DEFAULT_MATH));
+                }
+                ~BlasScope() {
+                    if (h) {
+                        cublasSetMathMode(h, prev_mode);
+                        cublasSetStream(h, cudaStreamLegacy);
+                    }
+                }
+            } blas_scope(arena.blas, stream, sv.blas_ws, max_chunk >= 16);
+
+            auto pinned = ws.host_staging(gguf_projection_staging_bytes);
+
+            auto run_chunks = [&](std::span<const float> embs,
+                                  std::size_t total_rows,
+                                  std::size_t start_pos,
+                                  const std::span<const std::uint32_t>* subset_ids) {
+                for (std::size_t done = 0; done < total_rows;) {
+                    stop(cancel, failed);
+                    const std::size_t chunk =
+                        std::min<std::size_t>(512, total_rows - done);
+                    const bool last = done + chunk == total_rows;
+                    const std::size_t chunk_bytes = chunk * G::n_embd * sizeof(float);
+                    const float* src = embs.data() + done * G::n_embd;
+                    if (chunk_bytes <= 16384) {
+                        std::memcpy(pinned.data(), src, chunk_bytes);
+                        checked(cudaMemcpyAsync(
+                            sv.residual[0],
+                            pinned.data(),
+                            chunk_bytes,
+                            cudaMemcpyHostToDevice,
+                            stream
+                        ));
+                    } else {
+                        checked(cudaMemcpyAsync(
+                            sv.residual[0],
+                            src,
+                            chunk_bytes,
+                            cudaMemcpyHostToDevice,
+                            stream
+                        ));
+                    }
+                    const unsigned* d_sub = nullptr;
+                    unsigned sub_n = 0u;
+                    if (last && subset_ids && !subset_ids->empty()) {
+                        sub_n = unsigned(subset_ids->size());
+                        auto* p_ids =
+                            reinterpret_cast<std::uint32_t*>(pinned.data() + 16384);
+                        std::memcpy(
+                            p_ids, subset_ids->data(), sub_n * sizeof(std::uint32_t)
+                        );
+                        checked(cudaMemcpyAsync(
+                            sv.argmax_p_idx,
+                            p_ids,
+                            sub_n * sizeof(std::uint32_t),
+                            cudaMemcpyHostToDevice,
+                            stream
+                        ));
+                        d_sub = sv.argmax_p_idx;
+                    }
+                    run_eager_forward(
+                        ws,
+                        arena,
+                        sv,
+                        overlay.conv.data,
+                        nullptr,
+                        chunk,
+                        start_pos + done,
+                        d_sub != nullptr,
+                        false,
+                        {},
+                        cancel,
+                        failed,
+                        stream,
+                        d_sub,
+                        sub_n
+                    );
+                    done += chunk;
+                    for (std::size_t s = 0; s < G::n_slots; ++s)
+                        arena.mirrors[s].valid = start_pos + done;
+                }
+            };
+
+            if (prefix_rows > 0) {
+                run_chunks(prefix_embeddings, prefix_rows, 0, nullptr);
+                if (overlay.conv_snap.data) {
+                    checked(cudaMemcpyAsync(
+                        overlay.conv_snap.data,
+                        overlay.conv.data,
+                        conv_floats * sizeof(float),
+                        cudaMemcpyDeviceToDevice,
+                        stream
+                    ));
+                }
+            }
+
+            for (std::size_t qi = 0; qi < suffixes.size(); ++qi) {
+                stop(cancel, failed);
+                if (qi > 0) {
+                    if (prefix_rows > 0 && overlay.conv_snap.data) {
+                        checked(cudaMemcpyAsync(
+                            overlay.conv.data,
+                            overlay.conv_snap.data,
+                            conv_floats * sizeof(float),
+                            cudaMemcpyDeviceToDevice,
+                            stream
+                        ));
+                    } else {
+                        checked(cudaMemsetAsync(
+                            overlay.conv.data, 0, conv_floats * sizeof(float), stream
+                        ));
+                    }
+                    for (std::size_t s = 0; s < G::n_slots; ++s)
+                        arena.mirrors[s].valid = prefix_rows;
+                }
+                const auto& suf = suffixes[qi];
+                run_chunks(suf.embeddings, suf.rows, prefix_rows, &suf.readout_ids);
+                const std::size_t m = suf.readout_ids.size();
+                auto* p_out = reinterpret_cast<float*>(pinned.data() + 20480);
+                checked(cudaMemcpyAsync(
+                    p_out, sv.logits, m * sizeof(float), cudaMemcpyDeviceToHost, stream
+                ));
+                checked(cudaStreamSynchronize(stream));
+                readout_logits_out[qi].assign(p_out, p_out + m);
+                for (float v : readout_logits_out[qi])
+                    require(std::isfinite(v), "h3_cuda_nonfinite_output");
+            }
+            checked(cudaStreamSynchronize(stream));
+            completed = true;
+        });
         return completed;
     }
 
@@ -5511,7 +5836,9 @@ private:
         unsigned rows,
         bool run_argmax,
         const StepParams* d_step_params,
-        cudaStream_t stream
+        cudaStream_t stream,
+        const unsigned* d_subset_ids = nullptr,
+        unsigned subset_count = 0u
     ) const {
         // Last row only: mix(blocks, cur, out_res_query) + fused rms_norm(out_norm)
         MixStatesArgs margs{};
@@ -5530,7 +5857,10 @@ private:
         if (output_kind_ != kWKindF32)
             launch_quantize_q8(sv.inputs[0], sv.x_q8, G::n_embd, stream);
 
-        const unsigned grid = (unsigned(G::n_vocab_unpadded) + 3u) / 4u;
+        const unsigned out_dim = (d_subset_ids && subset_count > 0u)
+                                     ? subset_count
+                                     : unsigned(G::n_vocab_unpadded);
+        const unsigned grid = (out_dim + 3u) / 4u;
         if (output_kind_ == kWKindF32)
             inkling_output_softcap_kernel<kWKindF32><<<grid, 128, 0, stream>>>(
                 d_output_chunks_,
@@ -5539,7 +5869,8 @@ private:
                 sv.inputs[0],
                 sv.logits,
                 output_qs_row_bytes_,
-                unsigned(G::n_vocab_unpadded)
+                out_dim,
+                d_subset_ids
             );
         else if (output_kind_ == kWKindQ8_0)
             inkling_output_softcap_kernel<kWKindQ8_0><<<grid, 128, 0, stream>>>(
@@ -5549,7 +5880,8 @@ private:
                 sv.inputs[0],
                 sv.logits,
                 output_qs_row_bytes_,
-                unsigned(G::n_vocab_unpadded)
+                out_dim,
+                d_subset_ids
             );
         else
             inkling_output_softcap_kernel<kWKindIQ4_NL><<<grid, 128, 0, stream>>>(
@@ -5559,7 +5891,8 @@ private:
                 sv.inputs[0],
                 sv.logits,
                 output_qs_row_bytes_,
-                unsigned(G::n_vocab_unpadded)
+                out_dim,
+                d_subset_ids
             );
         checked(cudaGetLastError());
 
@@ -5734,7 +6067,9 @@ private:
         const std::function<void(const char*, std::size_t)>& progress,
         const std::atomic_bool& cancel,
         const std::atomic_bool& failed,
-        cudaStream_t stream
+        cudaStream_t stream,
+        const unsigned* d_subset_ids = nullptr,
+        unsigned subset_count = 0u
     ) const {
         float* cur = sv.residual[0];
         float* cur_alt = sv.residual[1];
@@ -5879,7 +6214,9 @@ private:
                 unsigned(rows),
                 run_argmax,
                 d_step_params,
-                stream
+                stream,
+                d_subset_ids,
+                subset_count
             );
     }
 };

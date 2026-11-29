@@ -347,6 +347,12 @@ public:
         return device_state_bytes();
     }
 
+    // Exact packed byte footprint of matrices admitted to GPU weights (0 falls
+    // back to checkpoint packed_bytes + slack in Engine).
+    virtual Bytes device_weight_bytes() const {
+        return 0;
+    }
+
     virtual void reset() = 0;
     virtual ModelState take_state() = 0;
     virtual void restore_state(ModelState) = 0;
@@ -433,6 +439,17 @@ public:
         float /*temperature*/,
         std::uint64_t /*rng_seed*/,
         const Progress& /*progress*/
+    ) {
+        return std::nullopt;
+    }
+
+    // Optional isolated GPU decision batch evaluation (leaves live chat KV,
+    // GPU boundaries, and decode CUDA Graph untouched, projecting only the
+    // sparse readout token rows). Returns std::nullopt if unsupported.
+    virtual std::optional<std::vector<std::vector<float>>> evaluate_decisions(
+        std::span<const unsigned> /*shared_prefix*/,
+        std::span<const std::span<const unsigned>> /*suffixes*/,
+        std::span<const std::span<const std::uint32_t>> /*readout_ids*/
     ) {
         return std::nullopt;
     }

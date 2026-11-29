@@ -298,32 +298,51 @@ public:
                 static_boundary = n;
         }
 
-        // Keep the state before the current turn as a reusable history prefix.
+        // Keep the state at the end of the current user prompt (before the
+        // assistant's thinking block, which is omitted from future turn prompts)
+        // as a reusable conversation checkpoint so the next turn rewinds in
+        // place on GPU instead of re-prefilling the entire current turn.
         std::size_t leading = 0;
-        if (reuse && input.conversation_id && input.messages.size() > 1) {
-            const auto earlier =
-                std::span(input.messages).first(input.messages.size() - 1);
-            const bool earlier_has_images =
-                std::any_of(earlier.begin(), earlier.end(), [](const ChatMessage& m) {
+        if (reuse && input.conversation_id) {
+            const bool any_images = std::any_of(
+                input.messages.begin(), input.messages.end(), [](const ChatMessage& m) {
                     return !m.decoded_images.empty();
-                });
-            if (!earlier_has_images) {
-                const bool all_system = std::all_of(
+                }
+            );
+            if (!any_images && prompt_tokens_ > static_boundary) {
+                leading = prompt_tokens_;
+            } else if (input.messages.size() > 1) {
+                const auto earlier =
+                    std::span(input.messages).first(input.messages.size() - 1);
+                const bool earlier_has_images = std::any_of(
                     earlier.begin(), earlier.end(), [](const ChatMessage& m) {
-                        return m.role == "system";
+                        return !m.decoded_images.empty();
                     }
                 );
-                std::vector<std::uint32_t> tokens(capacity_);
-                const auto prefix = chat_messages(
-                    earlier, byte_limit, input.tools, input.reasoning_effort, all_system
-                );
-                const auto n = tokenizer_->encode(
-                    prefix.text, tokens, cancel, byte_limit, prefix.literal_ranges
-                );
-                if (n > 0 && n < prompt_tokens_ && n != static_boundary
-                    && std::equal(tokens.begin(), tokens.begin() + n, prompt_.begin())
-                    && text::images_match_prefix(prompt_images, prompt_images, n))
-                    leading = n;
+                if (!earlier_has_images) {
+                    const bool all_system = std::all_of(
+                        earlier.begin(), earlier.end(), [](const ChatMessage& m) {
+                            return m.role == "system";
+                        }
+                    );
+                    std::vector<std::uint32_t> tokens(capacity_);
+                    const auto prefix = chat_messages(
+                        earlier,
+                        byte_limit,
+                        input.tools,
+                        input.reasoning_effort,
+                        all_system
+                    );
+                    const auto n = tokenizer_->encode(
+                        prefix.text, tokens, cancel, byte_limit, prefix.literal_ranges
+                    );
+                    if (n > 0 && n < prompt_tokens_ && n != static_boundary
+                        && std::equal(
+                            tokens.begin(), tokens.begin() + n, prompt_.begin()
+                        )
+                        && text::images_match_prefix(prompt_images, prompt_images, n))
+                        leading = n;
+                }
             }
         }
         model_->checkpoint_static_at(static_boundary);
@@ -742,6 +761,70 @@ private:
         check_cancel(cancel);
 
         model_->set_cancel(cancel);
+
+        // Fast path: evaluate all questions inside an isolated transient GPU KV
+        // overlay using readout-only output projection so live chat KV mirrors,
+        // GPU boundary snapshots, and the decode CUDA Graph stay untouched.
+        {
+            const std::size_t shared_prefix =
+                text::shared_token_prefix_length(prepared_decisions_);
+            std::vector<std::vector<std::uint32_t>> unique_ids(input.questions.size());
+            std::vector<std::span<const unsigned>> suf_spans;
+            std::vector<std::span<const std::uint32_t>> id_spans;
+            suf_spans.reserve(input.questions.size());
+            id_spans.reserve(input.questions.size());
+            for (std::size_t i = 0; i < input.questions.size(); ++i) {
+                const auto& prep = prepared_decisions_[i];
+                suf_spans.push_back(
+                    std::span<const unsigned>(prep.tokens).subspan(shared_prefix)
+                );
+                auto& ids = unique_ids[i];
+                for (const auto& grp : prep.readout_groups) {
+                    for (std::uint32_t tid : grp) {
+                        if (std::find(ids.begin(), ids.end(), tid) == ids.end())
+                            ids.push_back(tid);
+                    }
+                }
+                id_spans.push_back(ids);
+            }
+            const auto shared_span =
+                shared_prefix > 0
+                    ? std::span<const unsigned>(prepared_decisions_[0].tokens)
+                          .first(shared_prefix)
+                    : std::span<const unsigned>{};
+            std::size_t total_tokens = 0;
+            for (const auto& q : prepared_decisions_)
+                total_tokens += q.tokens.size();
+            progress_("evaluating", total_tokens);
+            InferenceTrace tracing(request.trace, "evaluate");
+            std::optional<std::vector<std::vector<float>>> subset_logits;
+            try {
+                subset_logits =
+                    model_->evaluate_decisions(shared_span, suf_spans, id_spans);
+            } catch (...) {
+                prepared_decisions_.clear();
+                request_memory_.reset();
+                throw;
+            }
+            if (subset_logits) {
+                Json answers = Json::array();
+                for (std::size_t i = 0; i < input.questions.size(); ++i) {
+                    answers.push_back(
+                        text::score_decision_subset_logits(
+                            input.questions[i],
+                            unique_ids[i],
+                            (*subset_logits)[i],
+                            prepared_decisions_[i].readout_groups
+                        )
+                    );
+                }
+                prepared_decisions_.clear();
+                request_memory_.reset();
+                last_weight_swap_ms_ = 0.0;
+                return answers;
+            }
+        }
+
         const std::string decision_conv = "__decision__:" + request.id;
 
         // Strictly preserve the active chat conversation's KV cache across

@@ -404,8 +404,8 @@ inline DeviceWeightPlan plan_device_weights(
     const Bytes state_cap = capacities[plan.state_device];
     const Bytes spare = total_cap > inventory_bytes ? total_cap - inventory_bytes : 0;
     const Bytes effective_state_reserve =
-        (spare == 0 && hybrid_state_reserve > 0)
-            ? std::min(state_reserve, hybrid_state_reserve)
+        (spare < state_reserve && hybrid_state_reserve > 0)
+            ? std::min(state_reserve, std::max(hybrid_state_reserve, spare))
             : state_reserve;
     // When the weight inventory already overflows total VRAM (`spare == 0`),
     // reserve up to 25% of the state device so full-context KV mirrors stay

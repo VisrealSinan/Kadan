@@ -365,6 +365,12 @@ struct InklingGpuSampleParams {
     bool stochastic = false;
 };
 
+struct InklingGpuDecisionSuffix {
+    std::span<const float> embeddings;  // [rows * n_embd]
+    std::size_t rows = 0;
+    std::span<const std::uint32_t> readout_ids;  // unique vocab rows to project
+};
+
 // GPU-resident Inkling 2 Mini forward executor owned by a single-GPU
 // DenseCompute when the model's packed weights + FP16 KV state fit in VRAM.
 class InklingGpuExecutor {
@@ -442,5 +448,19 @@ public:
         unsigned* argmax_out = nullptr,
         const InklingGpuSampleParams* sample_params = nullptr
     ) = 0;
+
+    // Evaluates 1..8 decision questions in an isolated transient GPU KV overlay
+    // without disturbing live chat KV mirrors, GPU boundary snapshots, or the
+    // captured decode CUDA Graph, projecting only each question's readout rows.
+    // Returns false when transient VRAM cannot be admitted (clean fallback).
+    virtual bool evaluate_decisions(
+        std::span<const float> /*prefix_embeddings*/,
+        std::size_t /*prefix_rows*/,
+        std::span<const InklingGpuDecisionSuffix> /*suffixes*/,
+        std::vector<std::vector<float>>& /*readout_logits_out*/,
+        const std::atomic_bool& /*cancel*/
+    ) {
+        return false;
+    }
 };
 }  // namespace kadan

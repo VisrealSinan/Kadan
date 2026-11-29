@@ -307,44 +307,8 @@ std::vector<double> softmax_scores(std::span<const double> scores, double temper
     return scaled;
 }
 
-Json score_decision_logits(
-    const DecisionQuestion& q,
-    std::span<const float> logits,
-    const std::vector<std::vector<std::uint32_t>>& groups,
-    double temperature
-) {
-    const std::size_t V = logits.size();
-    check(V > 0 && !groups.empty(), "decision_empty_logits");
-
-    double max_z = -std::numeric_limits<double>::infinity();
-    for (std::size_t v = 0; v < V; ++v) {
-        const double z = static_cast<double>(logits[v]);
-        if (std::isfinite(z))
-            max_z = std::max(max_z, z);
-    }
-    check(std::isfinite(max_z), "decision_nonfinite_logits");
-    double lse = 0.0;
-    for (std::size_t v = 0; v < V; ++v) {
-        const double z = static_cast<double>(logits[v]);
-        if (std::isfinite(z))
-            lse += std::exp(z - max_z);
-    }
-    const double log_denom = max_z + std::log(lse);
-
-    std::vector<double> scores(groups.size());
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-        check(!groups[g].empty(), "decision_empty_readout_group");
-        double best = -std::numeric_limits<double>::infinity();
-        for (std::uint32_t tid : groups[g]) {
-            check(tid < V, "decision_readout_token_range");
-            const double z = static_cast<double>(logits[tid]);
-            check(std::isfinite(z), "decision_nonfinite_readout_logit");
-            best = std::max(best, z - log_denom);
-        }
-        scores[g] = best;
-    }
-    const auto probs = softmax_scores(scores, temperature);
-
+namespace {
+Json format_decision_answer(const DecisionQuestion& q, std::span<const double> probs) {
     if (q.kind == DecisionQuestion::Kind::choice) {
         check(probs.size() == q.options.size(), "decision_choice_prob_count");
         Json prob_map = Json::object();
@@ -384,6 +348,82 @@ Json score_decision_logits(
         {"value", probs[0]},
         {"probabilities", {{"true", probs[0]}, {"false", probs[1]}}}
     };
+}
+}  // namespace
+
+Json score_decision_logits(
+    const DecisionQuestion& q,
+    std::span<const float> logits,
+    const std::vector<std::vector<std::uint32_t>>& groups,
+    double temperature
+) {
+    const std::size_t V = logits.size();
+    check(V > 0 && !groups.empty(), "decision_empty_logits");
+
+    double max_z = -std::numeric_limits<double>::infinity();
+    for (std::size_t v = 0; v < V; ++v) {
+        const double z = static_cast<double>(logits[v]);
+        if (std::isfinite(z))
+            max_z = std::max(max_z, z);
+    }
+    check(std::isfinite(max_z), "decision_nonfinite_logits");
+    double lse = 0.0;
+    for (std::size_t v = 0; v < V; ++v) {
+        const double z = static_cast<double>(logits[v]);
+        if (std::isfinite(z))
+            lse += std::exp(z - max_z);
+    }
+    const double log_denom = max_z + std::log(lse);
+
+    std::vector<double> scores(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        check(!groups[g].empty(), "decision_empty_readout_group");
+        double best = -std::numeric_limits<double>::infinity();
+        for (std::uint32_t tid : groups[g]) {
+            check(tid < V, "decision_readout_token_range");
+            const double z = static_cast<double>(logits[tid]);
+            check(std::isfinite(z), "decision_nonfinite_readout_logit");
+            best = std::max(best, z - log_denom);
+        }
+        scores[g] = best;
+    }
+    const auto probs = softmax_scores(scores, temperature);
+    return format_decision_answer(q, probs);
+}
+
+Json score_decision_subset_logits(
+    const DecisionQuestion& q,
+    std::span<const std::uint32_t> token_ids,
+    std::span<const float> token_logits,
+    const std::vector<std::vector<std::uint32_t>>& groups,
+    double temperature
+) {
+    check(
+        !token_ids.empty() && token_ids.size() == token_logits.size()
+            && !groups.empty(),
+        "decision_empty_logits"
+    );
+    std::vector<double> scores(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        check(!groups[g].empty(), "decision_empty_readout_group");
+        double best = -std::numeric_limits<double>::infinity();
+        for (std::uint32_t tid : groups[g]) {
+            bool found = false;
+            for (std::size_t i = 0; i < token_ids.size(); ++i) {
+                if (token_ids[i] == tid) {
+                    const double z = static_cast<double>(token_logits[i]);
+                    check(std::isfinite(z), "decision_nonfinite_readout_logit");
+                    best = std::max(best, z);
+                    found = true;
+                    break;
+                }
+            }
+            check(found, "decision_readout_token_range");
+        }
+        scores[g] = best;
+    }
+    const auto probs = softmax_scores(scores, temperature);
+    return format_decision_answer(q, probs);
 }
 
 std::size_t

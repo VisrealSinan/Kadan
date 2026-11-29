@@ -1332,14 +1332,37 @@ public:
         }
         if (m.capacity >= positions)
             return &m;
-        auto capacity = std::max<std::size_t>({positions, 2 * m.capacity, 256});
-        if (max_positions > 0 && capacity > max_positions)
-            capacity = std::max(positions, max_positions);
+        const std::size_t aligned_pos = ((positions + 255) / 256) * 256;
+        auto clamp_cap = [&](std::size_t cap) -> std::size_t {
+            if (max_positions > 0 && cap > max_positions)
+                cap = std::max(positions, max_positions);
+            return cap;
+        };
+        auto capacity =
+            clamp_cap(std::max<std::size_t>({aligned_pos, 2 * m.capacity, 256}));
         const std::size_t elem_bytes = use_fp16 ? sizeof(__half) : sizeof(float);
         float* data = nullptr;
         Handle reservation = 0;
-        if (!admit_state(Bytes(2) * capacity * width * elem_bytes, data, reservation))
-            return nullptr;
+        if (!admit_state(Bytes(2) * capacity * width * elem_bytes, data, reservation)) {
+            // Fall back to smaller growth steps before giving up when VRAM is tight.
+            const std::size_t step_cap =
+                clamp_cap(std::max<std::size_t>(aligned_pos, m.capacity + 1024));
+            if (step_cap < capacity
+                && admit_state(
+                    Bytes(2) * step_cap * width * elem_bytes, data, reservation
+                )) {
+                capacity = step_cap;
+            } else if (
+                positions < capacity
+                && admit_state(
+                    Bytes(2) * positions * width * elem_bytes, data, reservation
+                )
+            ) {
+                capacity = positions;
+            } else {
+                return nullptr;
+            }
+        }
         const auto valid = m.valid;
         if (valid) {
             auto* dst_bytes = reinterpret_cast<std::byte*>(data);
@@ -1427,6 +1450,7 @@ private:
     int device_;
     Workload workload_;
 
+public:
     // Ledger admission and allocation of request state, leaving the scratch
     // workspace room to grow.
     bool admit_state(Bytes bytes, float*& data, Handle& reservation) {
@@ -3020,10 +3044,11 @@ public:
                 best_available = available;
                 state_device_ = i;
             }
-            // LLM 512-row scratch (full-resident ~242 MiB, hybrid ~274 MiB) fits
-            // cleanly inside 384 MiB, reclaiming 640 MiB for the weight bank.
+            // LLM 512-row scratch (full-resident ~192 MiB, hybrid ~224 MiB after
+            // phase-aliased scratch) fits cleanly inside 240 MiB, reclaiming 784 MiB
+            // vs the old 1 GiB cap.
             const Bytes scratch = std::min<Bytes>(
-                workload_ == Workload::llm ? (384ULL * 1024 * 1024)
+                workload_ == Workload::llm ? (240ULL * 1024 * 1024)
                                            : (2ULL * 1024 * 1024 * 1024),
                 available
             );
