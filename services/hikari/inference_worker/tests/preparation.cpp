@@ -232,7 +232,14 @@ void runtime_weight_requirement_units() {
     ModelStore unchanged(root, data, fetch);
     const auto image_need =
         worker_requirement(kadan::Workload::image, std::nullopt, unchanged);
-    assert(image_need["preferred"] == Json::array({16 * gib + 123, floor + 123}));
+    assert(image_need["minimum"] == Json::array({4 * gib, floor}));
+    assert(image_need["preferred"] == Json::array({4 * gib + 2 * 123, floor + 123}));
+    image["estimated_bytes"] = maximum / 2;
+    catalog(data, Json::array({image}));
+    ModelStore image_overflow(root, data, fetch);
+    rejects([&] {
+        worker_requirement(kadan::Workload::image, std::nullopt, image_overflow);
+    });
     assert(!fs::exists(root) && transfers == 0);
 }
 

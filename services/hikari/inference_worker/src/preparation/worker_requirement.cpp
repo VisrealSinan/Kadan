@@ -12,8 +12,6 @@ constexpr Bytes gib = 1024ULL * 1024 * 1024;
 constexpr Bytes device_headroom = compute_context_bytes + 2 * gib;
 // ChatEngine keeps this much host memory free beside its plan.
 constexpr Bytes text_host_headroom = 4 * gib;
-// Engine admission floors, from each engine's load().
-constexpr Bytes image_host_floor = 16 * gib;
 
 std::string default_model(Workload workload, const ModelStore& store) {
     switch (workload) {
@@ -94,10 +92,22 @@ Json worker_requirement(
             device_headroom
         );
     case Workload::image:
+        // The host weight cache uses at most half the RAM left after request
+        // and staging envelopes (image_weight_cache_bytes), so preferring
+        // 2 * weights + floor lets machines with ample RAM cache the entire
+        // checkpoint without raising the 4 GiB admission floor.
+        static_assert(
+            (std::numeric_limits<Bytes>::max() - image_host_floor) / 2
+            <= std::numeric_limits<Bytes>::max() - device_headroom
+        );
+        preparation_check(
+            weights <= (std::numeric_limits<Bytes>::max() - image_host_floor) / 2,
+            "Image weight inventory overflows its memory requirement"
+        );
         return footprint(
             model,
             image_host_floor,
-            weights + image_host_floor,
+            2 * weights + image_host_floor,
             device_headroom,
             weights + device_headroom,
             device_headroom

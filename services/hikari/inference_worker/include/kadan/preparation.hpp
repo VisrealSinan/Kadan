@@ -126,6 +126,11 @@ private:
     std::map<std::string, GgufAssetValidation> gguf_validations_;
 };
 
+// Minimum host RAM floor for the native FLUX.2 Klein 4B image worker
+// (metadata, request buffers, and single-stage tensor staging; host weight
+// caching scales adaptively above this floor).
+inline constexpr Bytes image_host_floor = 4ULL * 1024 * 1024 * 1024;
+
 // What a worker needs before the API grants its budget, from the catalog or,
 // for a downloaded language model, its GGUF plan. Reads metadata only.
 // {"model", "minimum": [host, device], "preferred": [host, device],
