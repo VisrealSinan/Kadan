@@ -48,6 +48,7 @@ Opening a thread shows its title, project, and status at the top, with **Snooze*
 When you ask your Kadan agent in **Chat** to investigate a project or make code changes, it can start and manage native Work threads for you (using **Inkling (Local)** or any connected external assistant) and reply with a direct link that opens the thread inside Kadan.
 
 - **Automatic updates:** When an agent-started Work thread finishes, fails, stops, or pauses for a question or approval, Kadan automatically wakes your agent in the same chat conversation to report the result or relay the question. Background agent-started Inkling Work turns yield priority to your live chat so normal conversation stays responsive.
+- **Autonomous runs from Routines:** Work threads started by a background [Routine](routines.md) always run in **Full access** mode so they never stall waiting in **Needs input** for approval prompts, and any clarifying questions are answered by the routine itself using your saved context (stopping cleanly and messaging you in chat only if a genuine blocker requires your input).
 - **Optional T3 Code plugin:** If you prefer using an external T3 Code server, the [T3 Code plugin](plugins.md) remains available under **Plugins** and can be used alongside or instead of native Work.
 
 ## Validation status
