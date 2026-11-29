@@ -8,7 +8,6 @@ Downloading, loading and successful generation are separate states. Requests can
 | --- | --- |
 | [Inference operations](inference.md) | Automatic model loading, memory sharing, priorities and conversation prefix reuse. |
 | [Model settings and downloads](model-settings.md) | Fixed model assignments, licenses, and downloads managed from Kadan Server's AI models. |
-| [Subscription language providers](subscriptions.md) | Bring a Claude or ChatGPT subscription and switch chat or images between this computer and the subscription. |
 | [Model loading and context](model-lifecycle.md) | Check readiness, manage context limits and explicitly load or unload language models. |
 | [Decisions](decisions.md) | Evaluate choices, scores and criteria in a single pass using the language model. |
 | [Image generation](image-generation.md) | Generate artwork from descriptions and inspect progress and results. |

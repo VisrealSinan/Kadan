@@ -106,7 +106,3 @@ fails; there is no CPU execution fallback.
 and `unload` seconds per component and the automatically chosen device.
 cuBLAS uses `CUBLAS_PEDANTIC_MATH` (`CUBLAS_COMPUTE_32F_PEDANTIC`), keeping TF32
 and reduced-precision BF16 reduction disabled.
-
-## Subscription generation branch
-
-On this branch, generation can be routed before native submission to the [Codex subscription image backend](subscriptions.md#image-generation-backend-on-this-branch). Local generation, source/reference editing, pet stages, and the native image runtime retain the contracts above. The subscription backend does not enter worker scheduling, download checks or physical memory admission. UI integration and owner validation remain pending; this does not establish behavior on master.

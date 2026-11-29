@@ -9,7 +9,7 @@ Switching takes effect immediately; nothing needs restarting. Kadan Server's [ma
 
 Kadan installed before this change keeps doing what it did: a computer that ran Kadan Server keeps hosting with its existing data, and a Kadan app pointed at another computer keeps connecting to it.
 
-Starting Kadan Server and downloading model checkpoints are separate steps. Open **AI models** in Kadan Server after startup to download the models you need; startup never runs inference or acquires models automatically. Downloads, license acknowledgements and subscription choices all happen there.
+Starting Kadan Server and downloading model checkpoints are separate steps. Open **AI models** in Kadan Server after startup to download the models you need; startup never runs inference or acquires models automatically. Downloads and license acknowledgements happen there.
 
 On Windows, Kadan runs as a native desktop app and manages its own background services. Running AI models locally on Windows requires a compatible NVIDIA graphics card and separately downloaded models. Finishing a download confirms the files are complete and verified, though individual requests still depend on available memory.
 

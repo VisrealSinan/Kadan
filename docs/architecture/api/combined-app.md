@@ -51,8 +51,7 @@ shared request tracing strip or keep that prefix explicitly.
   `http.route`, so the service remains identifiable.
 - **Dependencies.** One Python 3.14 environment (`services/api/requirements.txt`)
   holds every service's pins; keep it in step with each service's own
-  requirements file. The image also carries the Claude Code and Codex CLIs for
-  Hikari's subscription providers.
+  requirements file.
 - **Migrations.** `hikari-migrate` runs Hikari's Alembic migrations from the same
   image before `api` starts.
 
