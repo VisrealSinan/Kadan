@@ -24,7 +24,10 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4, uuid5
 
 from ..api.config import ServiceError
-from ..api.pydantic_models.routines import ROUTINE_RUN_ORIGIN_CONVERSATION_ID
+from ..api.pydantic_models.routines import (
+    ROUTINE_RUN_ORIGIN_CONVERSATION_ID,
+    serialize_routine_event_content,
+)
 from ..api.pydantic_models.work import (
     WorkProject,
     WorkRun,
@@ -319,7 +322,7 @@ class WorkRunner:
                         "id": str(event_id),
                         "idempotency_key": f"work:{thread.id}:{event_id}",
                         "kind": "work",
-                        "content": json.dumps(enriched, ensure_ascii=False),
+                        "content": serialize_routine_event_content(enriched),
                         "data": enriched,
                     },
                 )

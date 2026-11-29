@@ -92,7 +92,7 @@ class RoutineScheduler:
         chat_runs_cache: list[AgentRun] | None,
         work_runs_cache: list[WorkRun] | None,
         work_threads_cache: dict[UUID, WorkThread | None],
-    ) -> tuple[bool, list[AgentRun], list[WorkRun]]:
+    ) -> tuple[bool, list[AgentRun], list[WorkRun] | None]:
         """Return whether the agent has active/queued chat, routine, or Work activity."""
         if chat_runs_cache is None:
             raw_chat = await self.services.json_request(
@@ -104,13 +104,13 @@ class RoutineScheduler:
             run.agent_key == agent_key and run.status in {"queued", "running"}
             for run in chat_runs_cache
         ):
-            return True, chat_runs_cache, work_runs_cache or []
+            return True, chat_runs_cache, work_runs_cache
 
         running_page = await self.services.routines.list_routine_runs(
             agent_key, bucket="running", limit=1
         )
         if running_page.total > 0 or running_page.items:
-            return True, chat_runs_cache, work_runs_cache or []
+            return True, chat_runs_cache, work_runs_cache
 
         if work_runs_cache is None:
             try:

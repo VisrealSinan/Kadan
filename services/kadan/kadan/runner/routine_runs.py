@@ -719,29 +719,46 @@ class RoutineRuns:
         error: str | None | object = _UNSET,
     ) -> RoutineRun:
         async with self._lock_for(run.id):
-            current = await self.owned(run)
-            lease_expires_at = (
-                datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)
-                if status == "running"
-                else None
-            )
-            fields: dict[str, Any] = {
-                "status": status,
-                "worker_id": self.owner,
-                "lease_expires_at": lease_expires_at,
-                "expected_version": current.version,
-            }
-            if transcript is not None:
-                fields["transcript"] = transcript
-            if append_transcript is not None:
-                fields["append_transcript"] = append_transcript
-            if consume_event_ids:
-                fields["consume_event_ids"] = consume_event_ids
-            if error is not _UNSET:
-                fields["error"] = error
-            payload = RoutineRunUpdate(**fields)
-            return await self.services.routines.update_routine_run(
-                current.agent_key, current.id, payload
+            for attempt in range(WRITE_ATTEMPTS):
+                current = await self.owned(run)
+                lease_expires_at = (
+                    datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)
+                    if status == "running"
+                    else None
+                )
+                fields: dict[str, Any] = {
+                    "status": status,
+                    "worker_id": self.owner,
+                    "lease_expires_at": lease_expires_at,
+                    "expected_version": current.version,
+                }
+                if transcript is not None:
+                    fields["transcript"] = transcript
+                if append_transcript is not None:
+                    fields["append_transcript"] = append_transcript
+                if consume_event_ids:
+                    fields["consume_event_ids"] = consume_event_ids
+                if error is not _UNSET:
+                    fields["error"] = error
+                payload = RoutineRunUpdate(**fields)
+                try:
+                    return await self.services.routines.update_routine_run(
+                        current.agent_key, current.id, payload
+                    )
+                except ServiceError as update_error:
+                    # A concurrent follow-up event (POST .../events) increments `version`
+                    # on an active run without revoking ownership. Re-check ownership and
+                    # retry with the fresh version; genuine lease loss or cancellation
+                    # raises `lease_lost` on the next `self.owned(run)` check.
+                    if (
+                        update_error.status != 409
+                        or is_lease_lost(update_error)
+                        or transcript is not None
+                        or attempt == WRITE_ATTEMPTS - 1
+                    ):
+                        raise
+            raise ServiceError(
+                "Routine run update conflicted repeatedly.", 409, "version_conflict"
             )
 
     async def renew_lease(self, run: RoutineRun) -> None:
@@ -944,7 +961,9 @@ class RoutineRuns:
     ) -> list[RoutineTranscriptEntry]:
         instruction_file = Path(self.services.settings.agent_instruction_file)
         try:
-            instructions = await asyncio.to_thread(instruction_file.read_text)
+            instructions = await asyncio.to_thread(
+                instruction_file.read_text, encoding="utf-8"
+            )
         except UnicodeError as error:
             raise ServiceError(
                 f"The shared agent instructions file {instruction_file} could not "

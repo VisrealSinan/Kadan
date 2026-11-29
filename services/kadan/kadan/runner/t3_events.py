@@ -10,7 +10,10 @@ from uuid import UUID, uuid5
 
 from ..api.config import ServiceError
 from ..api.pydantic_models.mcp import McpServerRecord, T3ThreadWatch
-from ..api.pydantic_models.routines import ROUTINE_RUN_ORIGIN_CONVERSATION_ID
+from ..api.pydantic_models.routines import (
+    ROUTINE_RUN_ORIGIN_CONVERSATION_ID,
+    serialize_routine_event_content,
+)
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -320,7 +323,7 @@ class T3ThreadEvents:
                         "id": str(event_id),
                         "idempotency_key": f"t3:{watch.id}:{event_id}",
                         "kind": "t3",
-                        "content": json.dumps(payload, ensure_ascii=False),
+                        "content": serialize_routine_event_content(payload),
                         "data": payload,
                     },
                 )

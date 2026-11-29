@@ -1183,6 +1183,10 @@ def test_schedule_helpers_grace_windows_lateness_and_fuzzy_jitter():
     interval_30 = RecurringFixedSchedule(cadence="interval", interval_minutes=30)
     assert recurring_grace_window(interval_30) == timedelta(minutes=15)
 
+    # Long intervals (> 4 hours) must be capped at 2 hours so stale runs do not fire late.
+    interval_12h = RecurringFixedSchedule(cadence="interval", interval_minutes=720)
+    assert recurring_grace_window(interval_12h) == timedelta(hours=2)
+
     assert format_lateness_trigger_reason(timedelta(seconds=30)) == "scheduled"
     assert format_lateness_trigger_reason(timedelta(seconds=119)) == "scheduled"
     assert format_lateness_trigger_reason(timedelta(seconds=120)) == "late_catchup:2m"
@@ -2258,3 +2262,423 @@ def test_agent_md_documents_routines_and_cadence_rules():
     assert "cancel_routine" in text
     assert "only_when_idle" in text
     assert "constantly be doing some work" in text
+
+
+# ── Review Fix Regression Tests ──────────────────────────────────────────────
+
+
+def test_routine_run_update_retries_on_concurrent_event_version_conflict(tmp_path):
+    """A concurrent follow-up event bumping run.version during update/renew_lease must not fail the run."""
+
+    async def scenario():
+        async with _tsuchi_harness(tmp_path) as env:
+            run = await env.services.routines.create_routine_run(
+                env.agent_key,
+                RoutineRunCreate(
+                    source="routine",
+                    routine_title_snapshot="Concurrent event resilience",
+                    trigger_reason="scheduled",
+                    instructions_snapshot="Do work while events arrive.",
+                ),
+            )
+            claimed = await env.services.routines.claim_routine_run(
+                env.runner_id, worker_id=env.worker_id
+            )
+            assert claimed is not None
+
+            original_update = env.services.routines.update_routine_run
+            injected_once = False
+
+            async def racing_update(key, run_id, value):
+                nonlocal injected_once
+                if not injected_once:
+                    injected_once = True
+                    # Simulate a follow-up event arriving right between owned() and PUT.
+                    await env.services.routines.enqueue_routine_run_event(
+                        key,
+                        run_id,
+                        RoutineRunEventInput(
+                            kind="work",
+                            content='{"event_type":"thread_settled","status":"completed"}',
+                            data={"event_type": "thread_settled"},
+                        ),
+                    )
+                return await original_update(key, run_id, value)
+
+            env.services.routines.update_routine_run = racing_update  # type: ignore[method-assign]
+
+            # 1) Lease renewal update survives the 409 version conflict and succeeds cleanly.
+            renewed = await env.services.routine_runs.update(claimed, status="running")
+            assert injected_once is True
+            assert renewed.status == "running"
+            assert renewed.worker_id == env.worker_id
+            assert len(renewed.events) == 1
+
+            # 2) Appending transcript entry survives a concurrent 409 version conflict too.
+            injected_once = False
+            appended = await env.services.routine_runs.update(
+                renewed,
+                status="running",
+                append_transcript=[
+                    RoutineMessageEntry(role="assistant", content="Step recorded.")
+                ],
+            )
+            assert injected_once is True
+            assert appended.status == "running"
+            assert any(
+                isinstance(e, RoutineMessageEntry) and e.content == "Step recorded."
+                for e in appended.transcript
+            )
+
+            # Verify zero failure heads-ups were posted to primary chat.
+            primary, _ = await env.services.conversations.conversation(
+                env.agent_key, env.conversation.id
+            )
+            assert primary.messages == []
+
+            # 3) Genuine cancellation still raises lease_lost immediately (not retried as version conflict).
+            await env.services.routines.stop_routine_run(env.agent_key, run.id)
+            env.services.routines.update_routine_run = original_update  # type: ignore[method-assign]
+            try:
+                await env.services.routine_runs.update(appended, status="running")
+                raise AssertionError("Expected lease_lost ServiceError")
+            except ServiceError as err:
+                assert err.status == 409 and err.code == "lease_lost"
+
+    asyncio.run(scenario())
+
+
+def test_scheduler_work_runs_cache_not_poisoned_by_earlier_busy_agent(tmp_path):
+    """An early chat-busy return for agent-a must not skip Work idle checks for agent-b in the same tick."""
+
+    async def scenario():
+        worker_id = uuid4()
+        runner_id = "runner-1"
+        due = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+        now = datetime.now(UTC)
+
+        routine_a = AgentRoutine(
+            id=uuid4(),
+            agent_key="agent-a",
+            title="Agent A idle check",
+            instructions="Check A.",
+            schedule=OnceTimerSchedule(duration_seconds=60, run_at=due),
+            only_when_idle=True,
+            next_run_at=due,
+            version=1,
+            created_at=now,
+            updated_at=now,
+        )
+        routine_b = AgentRoutine(
+            id=uuid4(),
+            agent_key="agent-b",
+            title="Agent B idle check",
+            instructions="Check B.",
+            schedule=OnceTimerSchedule(duration_seconds=60, run_at=due),
+            only_when_idle=True,
+            next_run_at=due,
+            version=1,
+            created_at=now,
+            updated_at=now,
+        )
+        work_thread_id = uuid4()
+        work_runs_fetched = 0
+        triggered_routines: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal work_runs_fetched
+            path = request.url.path
+            if path == f"/api/runners/{runner_id}/due-routines":
+                return httpx.Response(
+                    200,
+                    json=[
+                        routine_a.model_dump(mode="json"),
+                        routine_b.model_dump(mode="json"),
+                    ],
+                )
+            if path == "/api/agent-runs":
+                # agent-a is busy in chat; agent-b has no chat runs.
+                chat_run_a = AgentRun(
+                    id=uuid4(),
+                    agent_key="agent-a",
+                    conversation_id=uuid4(),
+                    status="running",
+                    owner_id=worker_id,
+                    lease_expires_at=now + timedelta(seconds=60),
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                return httpx.Response(200, json=[chat_run_a.model_dump(mode="json")])
+            if path == "/api/agents/agent-b/routine-runs":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [],
+                        "total": 0,
+                        "has_more": False,
+                        "next_cursor": None,
+                        "unread_failed_count": 0,
+                    },
+                )
+            if path == "/api/work/runs":
+                work_runs_fetched += 1
+                active_work = WorkRun(
+                    id=uuid4(),
+                    thread_id=work_thread_id,
+                    ordinal=1,
+                    mode="send",
+                    prompt="Coding task",
+                    status="running",
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                return httpx.Response(200, json=[active_work.model_dump(mode="json")])
+            if path == f"/api/work/threads/{work_thread_id}":
+                thread = WorkThread(
+                    id=work_thread_id,
+                    project_id=uuid4(),
+                    title="User work thread",
+                    harness="inkling",
+                    origin_agent_key=None,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                return httpx.Response(200, json=thread.model_dump(mode="json"))
+            if path.endswith("/trigger"):
+                triggered_routines.append(path)
+                return httpx.Response(500)
+            return httpx.Response(404)
+
+        settings = Settings(
+            tsuchi_url="http://tsuchi.test",
+            hikari_url="http://hikari.test",
+            agent_instruction_file=str(AGENT_MD_PATH),
+            _env_file=None,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            services = RunnerServices(client, settings, worker_id, runner_id=runner_id)
+            count = await services.routine_scheduler.tick(now=due)
+            assert count == 0
+            assert work_runs_fetched == 1
+            assert triggered_routines == []
+
+    asyncio.run(scenario())
+
+
+def test_routine_image_cancel_and_stopped_run_fence_hikari(tmp_path):
+    """Closing ImageJobs or stopping the routine run must fence Hikari and avoid stranding active runs."""
+
+    async def scenario():
+        cancelled_hikari_requests: list[str] = []
+        gen_started = asyncio.Event()
+        gen_release = asyncio.Event()
+
+        class _SlowHikariTransport(httpx.AsyncBaseTransport):
+            def __init__(self, tsuchi: _MockTsuchi):
+                self.tsuchi = tsuchi
+
+            async def handle_async_request(
+                self, request: httpx.Request
+            ) -> httpx.Response:
+                if request.url.host == "tsuchi.test":
+                    return self.tsuchi.handle(request)
+                if request.url.path == "/v1/images/generations":
+                    gen_started.set()
+                    await gen_release.wait()
+                    return httpx.Response(
+                        200,
+                        json={
+                            "image": {
+                                "images_base64": [_tiny_png_b64()],
+                                "mime_type": "image/png",
+                            }
+                        },
+                    )
+                if request.url.path.startswith(
+                    "/v1/images/requests/"
+                ) and request.url.path.endswith("/cancel"):
+                    req_id = request.url.path.removeprefix(
+                        "/v1/images/requests/"
+                    ).removesuffix("/cancel")
+                    cancelled_hikari_requests.append(req_id)
+                    return httpx.Response(200, json={"status": "cancelled"})
+                return httpx.Response(404)
+
+        worker_id = uuid4()
+        tsuchi = _MockTsuchi(
+            runner_id="runner-1", worker_id=worker_id, agent_key="kadan"
+        )
+        settings = Settings(
+            tsuchi_url="http://tsuchi.test",
+            hikari_url="http://hikari.test",
+            agent_instruction_file=str(AGENT_MD_PATH),
+            _env_file=None,
+        )
+        async with httpx.AsyncClient(transport=_SlowHikariTransport(tsuchi)) as client:
+            services = RunnerServices(client, settings, worker_id, runner_id="runner-1")
+
+            # Case 1: ImageJobs.close() during active generation -> fences Hikari AND delivers failed event.
+            run1 = await services.routines.create_routine_run(
+                "kadan",
+                RoutineRunCreate(
+                    source="routine",
+                    routine_title_snapshot="Artwork job",
+                    trigger_reason="scheduled",
+                    instructions_snapshot="Generate art.",
+                ),
+            )
+            # Simulate run1 having yielded to completed while awaiting image event.
+            claimed1 = await services.routines.claim_routine_run(
+                "runner-1", worker_id=worker_id
+            )
+            assert claimed1 is not None
+            await services.routine_runs.update(claimed1, status="completed")
+
+            job_id_1 = uuid4()
+            expected_req_1 = str(uuid5(job_id_1, "request"))
+            services.images.submit_routine_image(
+                agent_key="kadan",
+                routine_run_id=run1.id,
+                job_id=job_id_1,
+                prompt="Sunset",
+            )
+            await gen_started.wait()
+            await services.images.close()
+
+            assert expected_req_1 in cancelled_hikari_requests
+            reloaded1 = await services.routines.get_routine_run("kadan", run1.id)
+            assert reloaded1.status == "queued"
+            assert len(reloaded1.events) == 1
+            assert reloaded1.events[0].kind == "image"
+            assert reloaded1.events[0].data["status"] == "failed"
+
+            # Case 2: Routine run stopped (status='cancelled') while image is generating ->
+            # watcher cancels generation, fences Hikari, and does NOT enqueue a follow-up event.
+            gen_started.clear()
+            services.images.routine_cancel_poll_seconds = 0.02
+            run2 = await services.routines.create_routine_run(
+                "kadan",
+                RoutineRunCreate(
+                    source="routine",
+                    routine_title_snapshot="Stopped artwork job",
+                    trigger_reason="scheduled",
+                    instructions_snapshot="Generate art.",
+                ),
+            )
+            job_id_2 = uuid4()
+            expected_req_2 = str(uuid5(job_id_2, "request"))
+            services.images.submit_routine_image(
+                agent_key="kadan",
+                routine_run_id=run2.id,
+                job_id=job_id_2,
+                prompt="Forest",
+            )
+            await gen_started.wait()
+            await services.routines.stop_routine_run("kadan", run2.id)
+            task2 = services.images.routine_tasks.get(job_id_2)
+            if task2 is not None:
+                await asyncio.wait_for(task2, timeout=2.0)
+
+            assert expected_req_2 in cancelled_hikari_requests
+            reloaded2 = await services.routines.get_routine_run("kadan", run2.id)
+            assert reloaded2.status == "cancelled"
+            assert reloaded2.events == []
+
+    asyncio.run(scenario())
+
+
+def test_oversized_routine_event_payloads_are_clamped_and_utf8_instructions_supported(
+    tmp_path,
+):
+    """Oversized Work/T3 event payloads clamp <= 20000 chars and non-ASCII UTF-8 AGENT.md loads cleanly."""
+
+    async def scenario():
+        async with _tsuchi_harness(tmp_path) as env:
+            # 1) Non-ASCII UTF-8 instructions file loads cleanly on all platforms.
+            utf8_file = tmp_path / "AGENT_UTF8.md"
+            utf8_file.write_text(
+                "Instructions with UTF-8: café — naïve — 日本語",
+                encoding="utf-8",
+            )
+            env.services.settings.agent_instruction_file = str(utf8_file)
+            run = await env.services.routines.create_routine_run(
+                env.agent_key,
+                RoutineRunCreate(
+                    source="routine",
+                    routine_title_snapshot="UTF-8 & clamping",
+                    trigger_reason="scheduled",
+                    instructions_snapshot="Test context and events.",
+                ),
+            )
+            ctx = await env.services.routine_runs.context(run)
+            assert "café — naïve — 日本語" in ctx[0].content
+
+            # 2) Oversized Work routine wakeup (>25,000 chars) clamps cleanly <= 20,000 chars.
+            project_dir = tmp_path / "proj-clamp"
+            project_dir.mkdir()
+            project = await env.services.work.create_project(
+                WorkProjectCreate(title="ClampRepo", root_path=str(project_dir))
+            )
+            work_thread, _ = await env.services.work.create_thread(
+                WorkThreadCreate(
+                    project_id=project.id,
+                    title="Huge output",
+                    harness="inkling",
+                    model_options={"permission_mode": "full_auto"},
+                ),
+                origin_agent_key=env.agent_key,
+                origin_conversation_id=ROUTINE_RUN_ORIGIN_CONVERSATION_ID,
+                origin_run_id=run.id,
+            )
+            work_runner = WorkRunner(env.services)
+            huge_text = "A" * 25000
+            delivered_work = await work_runner._emit_chat_wakeup(
+                work_thread,
+                event_id=uuid4(),
+                payload={
+                    "event_type": "thread_settled",
+                    "status": "completed",
+                    "message": huge_text,
+                },
+            )
+            assert delivered_work is True
+
+            # 3) Oversized T3 routine wakeup (>25,000 chars) clamps cleanly <= 20,000 chars.
+            t3_watch = T3ThreadWatch(
+                id=uuid4(),
+                server_id=uuid4(),
+                thread_id="t3-huge",
+                origin_agent_key=env.agent_key,
+                origin_conversation_id=ROUTINE_RUN_ORIGIN_CONVERSATION_ID,
+                origin_run_id=run.id,
+                status="watching",
+                version=1,
+                created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
+            )
+            t3_events = T3ThreadEvents(env.services)
+            delivered_t3 = await t3_events._queue_event(
+                t3_watch,
+                event_id=uuid4(),
+                payload={
+                    "event_type": "thread_settled",
+                    "status": "completed",
+                    "thread_id": "t3-huge",
+                    "message": "B" * 25000,
+                },
+            )
+            assert delivered_t3 is True
+
+            updated_run = await env.services.routines.get_routine_run(
+                env.agent_key, run.id
+            )
+            assert len(updated_run.events) == 2
+            for ev in updated_run.events:
+                assert len(ev.content) <= 20000
+                parsed = json.loads(ev.content)
+                assert parsed["truncated"] is True
+
+    asyncio.run(scenario())

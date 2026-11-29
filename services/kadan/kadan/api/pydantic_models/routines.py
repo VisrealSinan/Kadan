@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID, uuid4
 
 from pydantic import (
@@ -28,6 +29,60 @@ from .resources import AgentKey
 # route to `/api/agents/{key}/routine-runs/{origin_run_id}/events` instead of
 # primary chat.
 ROUTINE_RUN_ORIGIN_CONVERSATION_ID = UUID("00000000-0000-4000-8000-000000000001")
+MAX_ROUTINE_EVENT_CONTENT_CHARS = 20000
+
+
+def serialize_routine_event_content(
+    payload: dict[str, Any], *, max_chars: int = MAX_ROUTINE_EVENT_CONTENT_CHARS
+) -> str:
+    """Serialize a routine event payload into JSON guaranteed <= max_chars."""
+    serialized = json.dumps(payload, ensure_ascii=False, default=str)
+    if len(serialized) <= max_chars:
+        return serialized
+
+    compact: dict[str, Any] = {"truncated": True}
+    for key in (
+        "event_type",
+        "status",
+        "thread_id",
+        "thread_title",
+        "thread_url",
+        "thread_link",
+        "harness",
+        "request_id",
+        "job_id",
+        "asset_id",
+    ):
+        if key in payload and payload[key] is not None:
+            value = payload[key]
+            compact[key] = value[:1000] if isinstance(value, str) else value
+
+    base = json.dumps(compact, ensure_ascii=False, default=str)
+    remaining = max_chars - len(base) - 64
+    if remaining > 0:
+        for text_key in ("message", "prompt", "error", "question"):
+            if text_key not in payload or payload[text_key] is None:
+                continue
+            raw_val = (
+                payload[text_key]
+                if isinstance(payload[text_key], str)
+                else json.dumps(payload[text_key], ensure_ascii=False, default=str)
+            )
+            if remaining <= 32:
+                break
+            excerpt = raw_val[: min(len(raw_val), max(0, remaining // 2))]
+            compact[text_key] = excerpt
+            candidate = json.dumps(compact, ensure_ascii=False, default=str)
+            if len(candidate) > max_chars:
+                compact.pop(text_key, None)
+                break
+            remaining = max_chars - len(candidate) - 32
+
+    final = json.dumps(compact, ensure_ascii=False, default=str)
+    if len(final) <= max_chars:
+        return final
+    return final[:max_chars]
+
 
 RecurringCadence = Literal["interval", "daily", "weekdays", "weekly", "monthly"]
 RoutineRunSource = Literal["routine", "heartbeat"]

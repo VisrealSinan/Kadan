@@ -366,7 +366,10 @@ def recurring_grace_window(
     """Relevance grace window for catching up a missed recurring run once after wake."""
     if schedule.cadence == "interval":
         assert schedule.interval_minutes is not None
-        return timedelta(seconds=(schedule.interval_minutes * 60) / 2)
+        return min(
+            timedelta(hours=2),
+            timedelta(seconds=(schedule.interval_minutes * 60) / 2),
+        )
     return timedelta(hours=2)
 
 
