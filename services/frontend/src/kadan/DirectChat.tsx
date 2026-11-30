@@ -536,7 +536,10 @@ export default function DirectChat({
 
   function toggleCard(event: React.MouseEvent<HTMLButtonElement>) {
     if (event.detail > 1) {
-      if (event.detail === 2 && restingMood === "idle") react("happy");
+      if (event.detail === 2 && restingMood === "idle") {
+        setCard(false);
+        react("happy");
+      }
       return;
     }
     if (!card) react("waving");

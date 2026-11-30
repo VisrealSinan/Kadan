@@ -172,14 +172,16 @@ export default function Pet({
 export function useMood(resting: PetState, expression: ChatPetExpression = {}, sheet?: PetSheet) {
   const [reaction, setReaction] = useState<{ state: PetState; until: number } | null>(null);
   const [now, setNow] = useState(Date.now);
-  const state = resolveChatPetState(resting, expression, now);
-  const nextExpiry = nextPetExpiry(now, expression.expression?.expires_at, expression.pulseUntil);
+  const clock = Math.max(now, Date.now());
+  const state = resolveChatPetState(resting, expression, clock);
+  const nextExpiry = nextPetExpiry(clock, expression.expression?.expires_at, expression.pulseUntil);
 
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(2_147_483_647, Math.max(0, nextExpiry - Date.now())));
+    const delay = Math.min(2_147_483_647, Math.max(1, nextExpiry - Date.now() + 1));
+    const timer = setTimeout(() => setNow(Date.now()), delay);
     return () => clearTimeout(timer);
-  }, [nextExpiry]);
+  }, [nextExpiry, now]);
 
   useEffect(() => {
     if (!reaction) return;
