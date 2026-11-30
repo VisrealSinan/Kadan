@@ -1296,13 +1296,13 @@ struct CtrlDecodeArgs {
     const __half* forget_sc[3];
     std::size_t forget_rb[3];
     int forget_kind[3];
-    float* gate_buf;  // [count, 128]
+    float* gate_buf;  // [count, 64]
     unsigned count;
 };
 
 // Fused decode loop-control stage 1: RMSNorm(src)||RMSNorm(msg) -> SMEM Q8 -> m_down!
 // Processes all `count` targets (3 for Q/K/V, 1 for FFN) in ONE launch.
-// Grid: dim3(128/8 = 16, count), Block: 256 threads (8 warps = 8 cols).
+// Grid: dim3(64/8 = 8, count), Block: 256 threads (8 warps = 8 cols).
 template <bool IsF32>
 __global__ void inkling_ctrl_down_decode_kernel(CtrlDecodeArgs args) {
     __shared__ float s_red[8];
@@ -1385,41 +1385,47 @@ __global__ void inkling_ctrl_down_decode_kernel(CtrlDecodeArgs args) {
     }
 }
 
-// Fused decode loop-control stage 2: quantize gate[k][0..127] in SMEM -> project
+// Fused decode loop-control stage 2: quantize gate[k][0..63] in SMEM -> project
 // gain & forget -> blend (1 - tanh(f))*src + tanh(g)*msg in ONE launch!
 // Grid: dim3(2304/4 = 576, count), Block: 128 threads (4 warps = 4 cols).
 __global__ void inkling_ctrl_up_blend_decode_kernel(CtrlDecodeArgs args) {
-    __shared__ Q8Block s_gq[4];
-    __shared__ float s_gf[128];
+    static_assert(G::loop_gate_rank == 64);
+    constexpr unsigned kGateBlocks = unsigned(G::loop_gate_rank >> 5);  // 2
+    __shared__ Q8Block s_gq[kGateBlocks];
+    __shared__ float s_gf[G::loop_gate_rank];
     const unsigned k = blockIdx.y;
     const unsigned t = threadIdx.x;
     const unsigned warp = t >> 5;
     const unsigned lane = t & 31u;
-    const float gv = args.gate_buf[k * G::loop_gate_rank + t];
-    s_gf[t] = gv;
-    warp_quantize_q8_store(gv, s_gq + warp);
+    if (t < G::loop_gate_rank) {
+        const float gv = args.gate_buf[k * G::loop_gate_rank + t];
+        s_gf[t] = gv;
+        warp_quantize_q8_store(gv, s_gq + warp);
+    }
     __syncthreads();
 
     const unsigned col = blockIdx.x * 4u + warp;
     if (col >= G::n_embd)
         return;
 
-    auto dot_128 = [&](const unsigned char* qs,
-                       const __half* sc,
-                       std::size_t rb,
-                       int kind) -> float {
+    auto dot_gate = [&](const unsigned char* qs,
+                        const __half* sc,
+                        std::size_t rb,
+                        int kind) -> float {
         const unsigned char* wrow = qs + std::size_t(col) * rb;
         float sum = 0.0f;
         if (kind == kWKindF32) {
-            const auto* wf = reinterpret_cast<const float4*>(wrow);
-            const auto* xf = reinterpret_cast<const float4*>(s_gf);
-            const float4 w = wf[lane], x = xf[lane];
-            sum = fmaf(w.x, x.x, fmaf(w.y, x.y, fmaf(w.z, x.z, w.w * x.w)));
+            if (lane < (G::loop_gate_rank >> 2)) {
+                const auto* wf = reinterpret_cast<const float4*>(wrow);
+                const auto* xf = reinterpret_cast<const float4*>(s_gf);
+                const float4 w = wf[lane], x = xf[lane];
+                sum = fmaf(w.x, x.x, fmaf(w.y, x.y, fmaf(w.z, x.z, w.w * x.w)));
+            }
         } else {
             const unsigned grp = lane >> 2;
             const unsigned sub = lane & 3u;
-            if (grp < 4u) {
-                const __half* sc_row = sc + std::size_t(col) * 4u;
+            if (grp < kGateBlocks) {
+                const __half* sc_row = sc + std::size_t(col) * kGateBlocks;
                 int32_t w0, w1;
                 const float wd =
                     (kind == kWKindIQ4_NL)
@@ -1444,8 +1450,8 @@ __global__ void inkling_ctrl_up_blend_decode_kernel(CtrlDecodeArgs args) {
     };
 
     const float g_val =
-        dot_128(args.gain_qs[k], args.gain_sc[k], args.gain_rb[k], args.gain_kind[k]);
-    const float f_val = dot_128(
+        dot_gate(args.gain_qs[k], args.gain_sc[k], args.gain_rb[k], args.gain_kind[k]);
+    const float f_val = dot_gate(
         args.forget_qs[k], args.forget_sc[k], args.forget_rb[k], args.forget_kind[k]
     );
     if (lane == 0u) {
