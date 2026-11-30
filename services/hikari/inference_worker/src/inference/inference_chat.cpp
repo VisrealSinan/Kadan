@@ -794,7 +794,7 @@ private:
                             ids.push_back(tid);
                     }
                 }
-                id_spans.push_back(ids);
+                id_spans.emplace_back(ids);
             }
             const auto shared_span =
                 shared_prefix > 0
