@@ -1118,13 +1118,17 @@ def test_heartbeat_wakeup_enqueues_idempotent_run_enforces_cooldown_and_keeps_ro
             assert len(routine_runs) == 1
             assert routine_runs[0].routine_id == scheduled_routine.id
 
-            # 3. Still in cooldown at t0 + 14m
+            # 3. Still in cooldown at t0 + 14m and t0 + 15m (run finished at t0 + 20s)
             t_still_cool = t0 + timedelta(minutes=14)
             assert await hb.tick(now=t_still_cool) == 0
             assert len(fake.calls) == 1
 
-            # 4. At t0 + 15m (900s): cooldown expired -> evaluates and wakes again!
-            t_after_cool = t0 + timedelta(minutes=15)
+            t_still_cool_after_start = t0 + timedelta(minutes=15)
+            assert await hb.tick(now=t_still_cool_after_start) == 0
+            assert len(fake.calls) == 1
+
+            # 4. At the next interval after finished_at + 15m (t0 + 16m): cooldown expired -> wakes!
+            t_after_cool = t0 + timedelta(minutes=16)
             assert await hb.tick(now=t_after_cool) == 1
             assert len(fake.calls) == 2
             assert len(tsuchi.created_runs) == 2
@@ -1458,3 +1462,139 @@ def test_serve_starts_and_closes_heartbeat_cleanly(monkeypatch):
 
     asyncio.run(check())
     assert events == ["set_provider", "start", "runner_run", "close"]
+
+
+def test_heartbeat_cooldown_counts_from_long_run_completion():
+    async def check():
+        tsuchi = _MockHeartbeatTsuchi(["nova"])
+        t0 = datetime(2026, 11, 29, 18, 0, tzinfo=UTC)
+        client, services = _make_services(tsuchi)
+        fake = _ScriptedDecisionInference(
+            lambda _: {"should_wake": 0.90, "has_pending_followup": 0.85}
+        )
+        hb = AgentHeartbeat(services, agent_keys=lambda: ["nova"], inference=fake)
+
+        async with client:
+            # First wake at t0.
+            assert await hb.tick(now=t0) == 1
+            assert len(tsuchi.created_runs) == 1
+            run = tsuchi.created_runs[0]
+
+            # Simulate a long-running wake run that finishes 12 minutes later.
+            finished = t0 + timedelta(minutes=12)
+            tsuchi.routine_runs[run.id] = run.model_copy(
+                update={
+                    "status": "completed",
+                    "finished_at": finished,
+                    "updated_at": finished,
+                }
+            )
+
+            # At t0 + 15m (only 3m after completion): must still be in cooldown!
+            t_after_start_window = t0 + timedelta(minutes=15)
+            assert await hb.tick(now=t_after_start_window) == 0
+            assert len(fake.calls) == 1
+            assert tsuchi.heartbeat_states["nova"].last_decision_reason == "cooldown"
+
+            # At finished + 14m (t0 + 26m): still in cooldown!
+            assert await hb.tick(now=finished + timedelta(minutes=14)) == 0
+            assert len(fake.calls) == 1
+
+            # At finished + 15m (t0 + 27m): full post-completion cooldown elapsed -> wakes!
+            assert await hb.tick(now=finished + timedelta(minutes=15)) == 1
+            assert len(fake.calls) == 2
+            assert len(tsuchi.created_runs) == 2
+
+    asyncio.run(check())
+
+
+def test_heartbeat_defers_while_local_inkling_work_is_active():
+    questions = {q["key"]: q for q in build_heartbeat_decision_questions()}
+    assert "Work thread" in questions["should_wake"]["falseWhen"]
+    assert "Work thread" in questions["has_pending_followup"]["falseWhen"]
+
+    async def check():
+        tsuchi = _MockHeartbeatTsuchi(["nova"])
+        t0 = datetime(2026, 11, 29, 18, 0, tzinfo=UTC)
+        project_id = uuid4()
+        active_inkling = WorkThread(
+            id=uuid4(),
+            project_id=project_id,
+            title="Fix memory allocator",
+            harness="inkling",
+            run_status="running",
+            bucket="working",
+            origin_agent_key="nova",
+            pending_requests=[],
+            version=1,
+            created_at=t0 - timedelta(minutes=5),
+            updated_at=t0 - timedelta(seconds=10),
+        )
+        tsuchi.work_threads = [active_inkling]
+        client, services = _make_services(tsuchi)
+        fake = _ScriptedDecisionInference(
+            lambda _: {"should_wake": 0.90, "has_pending_followup": 0.85}
+        )
+        hb = AgentHeartbeat(services, agent_keys=lambda: ["nova"], inference=fake)
+
+        async with client:
+            # 1. Actively running local Inkling Work thread defers Heartbeat cleanly.
+            assert await hb.tick(now=t0) == 0
+            assert len(fake.calls) == 0
+            assert tsuchi.pulse_events == []
+
+            # 2. If the local Inkling Work thread pauses waiting on user input,
+            #    Heartbeat is allowed to evaluate again.
+            tsuchi.work_threads = [
+                active_inkling.model_copy(
+                    update={
+                        "run_status": "waiting",
+                        "pending_requests": [
+                            WorkPendingRequest(
+                                id="req-1",
+                                kind="question",
+                                prompt="Approve schema change?",
+                                status="pending",
+                                created_at=t0,
+                            )
+                        ],
+                    }
+                )
+            ]
+            assert await hb.tick(now=t0 + timedelta(minutes=1)) == 1
+            assert len(fake.calls) == 1
+
+            # 3. External-harness Work threads (e.g. Claude) do not contend with
+            #    local Inkling GPU, so Heartbeat is not suppressed by them.
+            tsuchi.routine_runs.clear()
+            tsuchi.heartbeat_states["nova"] = tsuchi.heartbeat_states[
+                "nova"
+            ].model_copy(update={"last_wake_at": None})
+            tsuchi.work_threads = [
+                active_inkling.model_copy(
+                    update={"harness": "claude", "run_status": "running"}
+                )
+            ]
+            assert await hb.tick(now=t0 + timedelta(minutes=3)) == 1
+            assert len(fake.calls) == 2
+
+            # 4. If a local Inkling Work thread becomes active mid-evaluation,
+            #    Heartbeat skips enqueuing the wake-up and clears its pulse.
+            tsuchi.routine_runs.clear()
+            tsuchi.heartbeat_states["nova"] = tsuchi.heartbeat_states[
+                "nova"
+            ].model_copy(update={"last_wake_at": None})
+            tsuchi.work_threads = []
+            tsuchi.pulse_events.clear()
+
+            def activate_local_work(_: str) -> dict[str, float]:
+                tsuchi.work_threads = [active_inkling]
+                return {"should_wake": 0.95, "has_pending_followup": 0.90}
+
+            hb.inference = _ScriptedDecisionInference(activate_local_work)
+            runs_before = len(tsuchi.created_runs)
+            assert await hb.tick(now=t0 + timedelta(minutes=5)) == 0
+            assert len(tsuchi.created_runs) == runs_before
+            assert tsuchi.pulse_events[-1][:2] == ("nova", False)
+
+    asyncio.run(check())

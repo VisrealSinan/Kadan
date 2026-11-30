@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "../src/models/text/gguf_model.hpp"
+#include "kadan/gguf_text.hpp"
 #include "kadan/inkling_gpu.hpp"
 
 namespace {
@@ -490,6 +491,15 @@ void hybrid_host_cache_lru_and_variant_eviction() {
         weights.hybrid_host_cache_stats() == std::pair<kadan::Bytes, std::size_t>{0, 0},
         "hybrid_cache_cleared"
     );
+    // reset_placement() clears both hybrid host cache and Strata placement cleanly.
+    weights.set_ram_budget(128);
+    (void)weights.read_or_cache_host_slice("blk.6.ffn_gate_up_exps.weight", 0, cancel);
+    check(weights.hybrid_host_cache_stats().second == 1, "reset_placement_seeded");
+    weights.reset_placement(nullptr);
+    check(
+        weights.hybrid_host_cache_stats() == std::pair<kadan::Bytes, std::size_t>{0, 0},
+        "reset_placement_cleared"
+    );
     weights.set_ram_budget(0);
     auto uncached =
         weights.read_or_cache_host_slice("blk.6.ffn_gate_up_exps.weight", 2, cancel);
@@ -498,6 +508,110 @@ void hybrid_host_cache_lru_and_variant_eviction() {
         weights.hybrid_host_cache_stats() == std::pair<kadan::Bytes, std::size_t>{0, 0},
         "hybrid_cache_zero_budget_empty"
     );
+}
+
+void chat_host_memory_plan_scales_checkpoint_pool_and_swap_headroom() {
+    constexpr std::size_t gib = 1024ULL * 1024 * 1024;
+    // Representative Inkling 2 Mini IQ4_NL 65K-context plan figures.
+    const std::size_t one_slot = 2212ULL << 20;       // ~2.16 GiB
+    const std::size_t base_host = 5450ULL << 20;      // ~5.32 GiB
+    const std::size_t packed = 20170ULL << 20;        // ~19.70 GiB
+    const std::size_t device_state = 1350ULL << 20;   // ~1.32 GiB (Q8_0 KV)
+    const std::size_t variant_delta = 4064ULL << 20;  // ~3.97 GiB (34 tensors)
+
+    auto make_plan = [&]() {
+        return Plan{
+            65536,
+            base_host,
+            packed,
+            704,
+            packed,
+            0,
+            device_state,
+            one_slot,
+            variant_delta
+        };
+    };
+
+    // 1. Roomy host RAM (48 GiB) + 24 GiB full-resident GPU:
+    //    expands CheckpointPool to 4 slots AND leaves >= 2*delta + 2 GiB spare
+    //    so variant hot-swap chooses pinned_host_ram (~200 ms) over stream_repack.
+    {
+        auto p = make_plan();
+        const std::size_t avail_host = 48ULL * gib;
+        plan_chat_host_memory(p, avail_host, 24ULL * gib);
+        check(p.checkpoint_pool == kMaxCheckpointPoolSlots * one_slot, "roomy_pool_4x");
+        check(
+            p.host == base_host + (kMaxCheckpointPoolSlots - 1) * one_slot,
+            "roomy_host_expanded"
+        );
+        check(p.host + p.cache <= avail_host, "roomy_within_budget");
+        const std::size_t spare_host = avail_host - (p.host + p.cache);
+        check(
+            kadan::select_inkling_swap_tier(variant_delta, 0, spare_host)
+                == kadan::InklingSwapTier::pinned_host_ram,
+            "roomy_pinned_swap_tier"
+        );
+    }
+
+    // 2. Moderate host RAM (28 GiB) + 24 GiB full-resident GPU:
+    //    prioritizes 4-slot CheckpointPool and pinned swap headroom ahead of
+    //    unneeded host weight cache since weights already fit in VRAM.
+    {
+        auto p = make_plan();
+        const std::size_t avail_host = 28ULL * gib;
+        plan_chat_host_memory(p, avail_host, 24ULL * gib);
+        check(
+            p.checkpoint_pool == kMaxCheckpointPoolSlots * one_slot, "moderate_pool_4x"
+        );
+        const std::size_t spare_host = avail_host - (p.host + p.cache);
+        check(
+            kadan::select_inkling_swap_tier(variant_delta, 0, spare_host)
+                == kadan::InklingSwapTier::pinned_host_ram,
+            "moderate_pinned_swap_tier"
+        );
+    }
+
+    // 3. Hybrid 12 GiB GPU + 28 GiB host RAM:
+    //    protects offloaded hybrid expert weight cache first, then expands pool.
+    {
+        auto p = make_plan();
+        const std::size_t avail_host = 28ULL * gib;
+        const std::size_t avail_gpu = 12ULL * gib;
+        plan_chat_host_memory(p, avail_host, avail_gpu);
+        const std::size_t expected_offload =
+            packed - (avail_gpu - (device_state + kFullGpuResidencyCushionBytes));
+        check(p.cache >= expected_offload, "hybrid_protects_weight_cache");
+        check(p.checkpoint_pool > one_slot, "hybrid_still_expands_pool");
+        check(
+            p.host + p.cache + kChatHostHeadroomBytes <= avail_host,
+            "hybrid_keeps_headroom"
+        );
+    }
+
+    // 4. Tight 14 GiB host RAM + 12 GiB GPU:
+    //    gives all excess to hybrid weight cache and keeps 1-slot pool unchanged.
+    {
+        auto p = make_plan();
+        const std::size_t avail_host = 14ULL * gib;
+        plan_chat_host_memory(p, avail_host, 12ULL * gib);
+        check(p.checkpoint_pool == one_slot, "tight_keeps_1x_pool");
+        check(p.host == base_host, "tight_host_unchanged");
+        check(
+            p.cache == avail_host - base_host - kChatHostHeadroomBytes,
+            "tight_all_excess_to_hybrid_cache"
+        );
+    }
+
+    // 5. Below headroom: zeroes cache without mutating base host/pool.
+    {
+        auto p = make_plan();
+        plan_chat_host_memory(p, base_host + gib, 24ULL * gib);
+        check(
+            p.cache == 0 && p.host == base_host && p.checkpoint_pool == one_slot,
+            "below_headroom_safe"
+        );
+    }
 }
 }  // namespace
 
@@ -508,6 +622,7 @@ int main() {
         round_trip();
         inkling_gpu_geometry_and_scratch();
         hybrid_host_cache_lru_and_variant_eviction();
+        chat_host_memory_plan_scales_checkpoint_pool_and_swap_headroom();
         std::cout << "Same-instance text state round trips passed; no inference\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

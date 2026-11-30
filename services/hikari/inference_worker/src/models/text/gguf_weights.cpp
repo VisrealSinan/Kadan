@@ -979,6 +979,20 @@ void GgufWeights::clear_hybrid_host_cache() const {
     hybrid_cache_used_ = 0;
 }
 
+void GgufWeights::reset_placement(DenseCompute* compute) const {
+    clear_hybrid_host_cache();
+    const auto evicted = placement_.evict_all();
+    ram_.clear();
+    budgeted_ = false;
+    if (compute && !evicted.device_evicted.empty()) {
+        std::vector<WeightIdentity> retired;
+        retired.reserve(evicted.device_evicted.size());
+        for (const auto& slice : evicted.device_evicted)
+            retired.push_back(tensor_identity(slice.tensor, slice.expert));
+        compute->release_weights(retired);
+    }
+}
+
 std::pair<Bytes, std::size_t> GgufWeights::hybrid_host_cache_stats() const {
     std::lock_guard lock(hybrid_cache_mutex_);
     return {hybrid_cache_used_, hybrid_cache_.size()};

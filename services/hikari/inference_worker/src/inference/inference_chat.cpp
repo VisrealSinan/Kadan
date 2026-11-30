@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <random>
 #include <vector>
@@ -90,12 +91,20 @@ public:
             throw AdmissionWait("chat_host_headroom");
         const auto plan = media_plan(available);
         auto layout = text::plan(root.c_str(), capacity_, &cancel);
-        constexpr Bytes headroom = 4ULL * 1024 * 1024 * 1024;
-        if (layout.host + headroom > available[0])
+        if (layout.host + text::kChatHostHeadroomBytes > available[0])
             throw AdmissionWait("text_host_headroom");
-        // Remaining host memory holds weight slices that do not fit in VRAM.
-        layout.cache =
-            std::min<Bytes>(layout.packed, available[0] - layout.host - headroom);
+        Bytes available_gpu = 0;
+        for (int device : plan.devices) {
+            const std::size_t index = std::size_t(device) + 1;
+            if (index < available.size()) {
+                const Bytes dev_bytes = available[index];
+                available_gpu =
+                    dev_bytes > std::numeric_limits<Bytes>::max() - available_gpu
+                        ? std::numeric_limits<Bytes>::max()
+                        : available_gpu + dev_bytes;
+            }
+        }
+        text::plan_chat_host_memory(layout, available[0], available_gpu);
         const auto variant = inkling_model_variant(request.model);
         const std::string initial_variant =
             variant ? std::string(inkling_variant_name(*variant)) : std::string();

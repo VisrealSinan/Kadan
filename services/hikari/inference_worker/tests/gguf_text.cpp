@@ -387,6 +387,21 @@ void placement() {
             && after_swap.ram_slices == 1,
         "swap_shared_retained"
     );
+
+    // Full eviction (used on GPU executor fallback/recovery) clears both pinned
+    // and non-pinned slices across VRAM and RAM so the other tier can re-admit.
+    const auto all_evicted = swap.evict_all();
+    check(
+        all_evicted.device_evicted.size() == 1 && all_evicted.ram_evicted.size() == 1,
+        "evict_all_counts"
+    );
+    const auto empty = swap.stats();
+    check(
+        empty.device == 0 && empty.device_slices == 0 && empty.ram == 0
+            && empty.ram_slices == 0,
+        "evict_all_zeroed"
+    );
+    check(swap.use({"blk.0.attn_q.weight", 0}, 100, true).device, "evict_all_readmit");
 }
 
 void activations() {

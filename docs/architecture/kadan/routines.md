@@ -121,12 +121,12 @@ Schedule models (`RoutineSchedule`, discriminated on `kind`) and calculations li
 
 - **Cadence and thresholds:**
   - Interval: `60s` default (`KADAN_HEARTBEAT_INTERVAL_SECONDS`), checked against persisted `last_heartbeat_at` with an internal poll ceiling of `10s`.
-  - Post-wake cooldown: `900s` (15 minutes) default (`KADAN_HEARTBEAT_COOLDOWN_SECONDS`), persisted durably via `last_wake_at`. During cooldown, ticks record `last_heartbeat_at` and `last_decision_reason="cooldown"` without calling Hikari Decisions or pulsing the pet.
+  - Post-wake cooldown: `900s` (15 minutes) default (`KADAN_HEARTBEAT_COOLDOWN_SECONDS`), persisted durably via `last_wake_at` and anchored to `max(last_wake_at, latest_settled_heartbeat.finished_at)` so long-running wake runs still enforce a full 15-minute cooldown after completion. During cooldown, ticks record `last_heartbeat_at` and `last_decision_reason="cooldown"` without calling Hikari Decisions or pulsing the pet.
   - Ephemeral pet pulse: `HEARTBEAT_PULSE_TTL_SECONDS = 6`.
   - Wake thresholds: `should_wake >= 0.75` (`HEARTBEAT_WAKE_THRESHOLD`); wake category selected from `has_pending_followup`, `has_authorized_proactive_work`, and `should_check_in` (defaulting to `check_in` if the highest category score is `< 0.50`).
-- **Global interactive suppression and safe preemption:**
-  - Before evaluating any agent, `tick()` requires Hikari `inference_status().state == "ready"` and zero active or queued interactive chat runs globally across `GET /api/agent-runs`.
-  - `_evaluate_agent()` re-checks `_active_chat_agent_keys()` immediately after `evaluate_decisions()` returns so a user message arriving mid-evaluation cancels any wake-up and clears the pulse.
+- **Global interactive and local-Work suppression and safe preemption:**
+  - Before evaluating any agent, `tick()` requires Hikari `inference_status().state == "ready"`, zero active or queued interactive chat runs globally across `GET /api/agent-runs`, and zero actively running local `inkling` Work threads without pending user requests (`GET /api/work/threads`) so Heartbeat does not compete with local coding runs for GPU throughput or KV cache capacity.
+  - `_evaluate_agent()` re-checks `_active_chat_agent_keys()` and `_has_active_local_work()` immediately after `evaluate_decisions()` returns so interactive chat or local Work starting mid-evaluation cancels any wake-up and clears the pulse.
   - Both `AgentRunner` and `AgentRuns` invoke `heartbeat.preempt()` when interactive chat starts, cancelling any in-flight evaluation task and scheduling best-effort pulse clearing for live idle pulses without duplicating cleanup on a task that is already cancelling.
 - **Bounded newest-first state snapshot (`build_heartbeat_state_snapshot`):**
   - Strictly bounded to `<= 7000` characters (`MAX_HEARTBEAT_STATE_CHARS`; `AgentInference.evaluate_decisions` enforces `<= 7500` state chars and `<= 15800` serialized JSON chars to stay inside Hikari's 8000 / 16000 limits).

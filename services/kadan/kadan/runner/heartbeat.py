@@ -53,6 +53,7 @@ LATE_NIGHT_START_HOUR = 23
 LATE_NIGHT_END_HOUR = 7
 LATE_NIGHT_ACTIVE_GRACE = timedelta(minutes=20)
 ACTIVE_WORK_STATUSES = frozenset({"queued", "preparing", "running", "waiting"})
+LOCAL_WORK_HARNESSES = frozenset({"inkling"})
 
 _CORE_MEMORIES_BUDGET = 1350
 _COMPACTED_SUMMARY_BUDGET = 900
@@ -233,10 +234,11 @@ def build_heartbeat_decision_questions() -> list[dict[str, Any]]:
                 "and it is NOT already covered by an upcoming scheduled routine or recent run."
             ),
             "falseWhen": (
-                "No action is needed right now, the conversation is settled, an upcoming "
-                "scheduled routine or recent run already covers it, waking would be unrequested "
-                "busywork or spam, or it is late-night local quiet hours without recent user chat "
-                "or explicit urgency."
+                "No action is needed right now, the conversation is settled, an active "
+                "background Work thread is already running with no pending requests, an "
+                "upcoming scheduled routine or recent run already covers it, waking would "
+                "be unrequested busywork or spam, or it is late-night local quiet hours "
+                "without recent user chat or explicit urgency."
             ),
         },
         {
@@ -251,7 +253,9 @@ def build_heartbeat_decision_questions() -> list[dict[str, Any]]:
                 "from the user or a completed/failed task awaiting follow-up now."
             ),
             "falseWhen": (
-                "There is no concrete pending follow-up or open commitment needing action now."
+                "There is no concrete pending follow-up or open commitment needing action "
+                "now, or the referenced Work thread is still actively running without "
+                "pending requests."
             ),
         },
         {
@@ -718,6 +722,46 @@ class AgentHeartbeat:
         runs = [AgentRun.model_validate(item) for item in raw_runs]
         return {run.agent_key for run in runs if run.status in {"queued", "running"}}
 
+    async def _has_active_local_work(self) -> bool:
+        """Return True if a local Inkling Work thread is actively running without waiting on input."""
+        work_client = getattr(self.services, "work", None)
+        if work_client is None:
+            return False
+        try:
+            threads = await work_client.list_threads(limit=20)
+        except ServiceError as error:
+            logger.debug("Heartbeat could not check active Work threads: %s", error)
+            return False
+        return any(
+            thread.harness in LOCAL_WORK_HARNESSES
+            and thread.run_status in ACTIVE_WORK_STATUSES
+            and not any(req.status == "pending" for req in thread.pending_requests)
+            for thread in threads
+        )
+
+    async def _latest_settled_heartbeat_finished_at(
+        self, agent_key: str
+    ) -> datetime | None:
+        """Return the completion timestamp of the newest settled heartbeat run, if any."""
+        try:
+            settled = await self.services.routines.list_routine_runs(
+                agent_key, bucket="settled", source="heartbeat", limit=1
+            )
+        except ServiceError as error:
+            if error.status != 404:
+                logger.debug(
+                    "Heartbeat could not read latest settled run for %s: %s",
+                    agent_key,
+                    error,
+                )
+            return None
+        if not settled.items:
+            return None
+        latest = settled.items[0]
+        if latest.finished_at is None:
+            return None
+        return latest.finished_at.astimezone(UTC)
+
     async def _set_pulse_best_effort(self, agent_key: str) -> bool:
         try:
             await self.services.routines.update_heartbeat_pulse(
@@ -829,14 +873,15 @@ class AgentHeartbeat:
                 build_heartbeat_decision_questions(),
             )
 
-            # Re-check interactive chat activity right before acting so any user message
-            # that arrived during evaluation cancels this heartbeat wake-up cleanly.
+            # Re-check interactive chat and local Work activity right before acting so
+            # any user message or local coding run that started during evaluation cancels
+            # this heartbeat wake-up cleanly.
             active_chat_agents = await self._active_chat_agent_keys()
-            if active_chat_agents:
+            if active_chat_agents or await self._has_active_local_work():
                 if pulsed:
                     await self._clear_pulse_best_effort(agent_key)
                 logger.info(
-                    "Heartbeat skipped wake-up for agent=%s because interactive chat became active",
+                    "Heartbeat skipped wake-up for agent=%s because interactive chat or local Work became active",
                     agent_key,
                 )
                 return False
@@ -931,6 +976,8 @@ class AgentHeartbeat:
         active_chat_agents = await self._active_chat_agent_keys()
         if active_chat_agents:
             return 0
+        if await self._has_active_local_work():
+            return 0
         evaluated_count = 0
         soonest_wait: float | None = None
 
@@ -975,9 +1022,18 @@ class AgentHeartbeat:
                 continue
 
             if hb_state.last_wake_at is not None:
-                since_wake = (
-                    current - hb_state.last_wake_at.astimezone(UTC)
-                ).total_seconds()
+                cooldown_anchor = hb_state.last_wake_at.astimezone(UTC)
+                since_wake = (current - cooldown_anchor).total_seconds()
+                if since_wake >= self.cooldown_seconds:
+                    latest_finished = await self._latest_settled_heartbeat_finished_at(
+                        agent_key
+                    )
+                    if (
+                        latest_finished is not None
+                        and latest_finished > cooldown_anchor
+                    ):
+                        cooldown_anchor = latest_finished
+                        since_wake = (current - cooldown_anchor).total_seconds()
                 if since_wake < self.cooldown_seconds:
                     try:
                         await self.services.routines.update_heartbeat_state(

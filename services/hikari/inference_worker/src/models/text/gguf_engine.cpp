@@ -47,14 +47,27 @@ std::unique_ptr<GgufWeights> load(const char* root, const std::atomic_bool* canc
     return weights;
 }
 
-// The live state and the compacted checkpoint pool budget, each bounded by one
-// full-context state plus its token buffer.
-std::size_t host_bytes(const std::string& name, std::size_t context) {
+// One full-context live state plus its token buffer (the base unit of the host
+// CheckpointPool budget).
+std::size_t checkpoint_slot_bytes(const std::string& name, std::size_t context) {
     need(
         context && context <= serving::max_resident_capacity, "gguf_text_context_bound"
     );
-    return fixed_bytes
-           + 2 * (architecture(name).state(context) + context * sizeof(unsigned));
+    return architecture(name).state(context) + context * sizeof(unsigned);
+}
+
+// Total packed bytes of Inkling variant-differing tensors (attn_output and
+// ffn_down_exps on the modified physical layers) used to size pinned host
+// hot-swap headroom.
+std::size_t variant_delta_bytes(const GgufWeights& weights) {
+    std::size_t total = 0;
+    const auto& gguf = weights.gguf();
+    for (std::size_t i = 0; i < gguf.tensor_count(); ++i) {
+        const auto& tensor = gguf.tensor_at(i);
+        if (is_inkling_variant_tensor(tensor.name))
+            total += tensor.bytes;
+    }
+    return total;
 }
 }  // namespace
 
@@ -83,14 +96,17 @@ void validate_config(
 Plan plan(const char* root, std::size_t context, const std::atomic_bool* cancel) {
     const auto weights = load(root, cancel);
     const auto name = weights->gguf().string("general.architecture");
+    const std::size_t one_slot = checkpoint_slot_bytes(name, context);
     return {
         context,
-        host_bytes(name, context),
+        fixed_bytes + 2 * one_slot,
         weights->packed_bytes(),
         weights->gguf().tensor_count(),
         weights->execution_bytes(),
         0,
-        architecture(name).device_state(context)
+        architecture(name).device_state(context),
+        one_slot,
+        variant_delta_bytes(*weights)
     };
 }
 
@@ -185,16 +201,20 @@ struct Engine::Impl {
             prefix = Prefix(p.context);
             weights = load(root, cancel);
             const auto name = weights->gguf().string("general.architecture");
+            const std::size_t one_slot = checkpoint_slot_bytes(name, p.context);
+            const std::size_t pool_budget =
+                p.checkpoint_pool ? p.checkpoint_pool : one_slot;
             need(
-                weights->packed_bytes() == p.packed
+                pool_budget >= one_slot
+                    && pool_budget <= std::numeric_limits<std::size_t>::max()
+                                          - fixed_bytes - one_slot
+                    && weights->packed_bytes() == p.packed
                     && weights->gguf().tensor_count() == p.tensors
                     && weights->execution_bytes() == p.execution_weights
-                    && host_bytes(name, p.context) == p.host,
+                    && fixed_bytes + one_slot + pool_budget == p.host,
                 "gguf_text_preflight_changed"
             );
-            pool = CheckpointPool(
-                architecture(name).state(p.context) + p.context * sizeof(unsigned)
-            );
+            pool = CheckpointPool(pool_budget);
             weights->set_ram_budget(p.cache);
             model = architecture(name).model(
                 *weights,

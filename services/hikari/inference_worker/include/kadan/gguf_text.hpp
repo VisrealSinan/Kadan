@@ -1,6 +1,8 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -36,13 +38,88 @@ struct ImageSpan {
 // Returns the exact number of Inkling 2 vision tokens a PNG image produces.
 std::size_t image_token_count(std::span<const std::uint8_t> png_bytes);
 
-// host covers metadata, parameters, state and scratch. cache is host RAM for
-// weight slices that do not win VRAM residency; zero streams them from disk.
-// device_state is the full-context GPU KV/recurrent/parameter state envelope.
+// host covers metadata, parameters, live state, checkpoint_pool, and scratch.
+// cache is host RAM for weight slices that do not win VRAM residency; zero
+// streams them from disk. device_state is the full-context GPU KV/recurrent/
+// parameter state envelope. checkpoint_pool is the host CheckpointPool budget
+// (at least one full-context state slot; expanded up to kMaxCheckpointPoolSlots
+// when spare host RAM is available). variant_delta is the packed byte size of
+// Inkling variant-differing tensors used to keep pinned-host swap headroom.
 struct Plan {
-    std::size_t context, host, packed, tensors, execution_weights, cache = 0,
-                                                                   device_state = 0;
+    std::size_t context, host, packed, tensors, execution_weights,
+        cache = 0, device_state = 0, checkpoint_pool = 0, variant_delta = 0;
 };
+
+inline constexpr std::size_t kMaxCheckpointPoolSlots = 4;
+inline constexpr std::size_t kChatHostHeadroomBytes = 4ULL * 1024 * 1024 * 1024;
+// Extra VRAM cushion above packed weights + full device state before treating
+// the model as fully GPU-resident (covers runtime scratch, vision & alignment).
+inline constexpr std::size_t kFullGpuResidencyCushionBytes = 1536ULL * 1024 * 1024;
+
+// Sizes `layout.checkpoint_pool`, `layout.host`, and `layout.cache` from the
+// worker's available host RAM and GPU VRAM budgets:
+//  1. Small-VRAM hybrid systems keep priority host RAM (`layout.cache`) for
+//     weights that do not fit in VRAM.
+//  2. Concurrent conversations get up to `kMaxCheckpointPoolSlots` full-context
+//     state slots in CheckpointPool instead of evicting each other at 1 slot.
+//  3. Variant hot-swaps retain `2 * variant_delta` unreserved host RAM above
+//     headroom so `select_inkling_swap_tier()` picks `pinned_host_ram` rather
+//     than falling back to slow disk `stream_repack`.
+//  4. Remaining host RAM goes to `layout.cache` (capped at `layout.packed`).
+inline void plan_chat_host_memory(
+    Plan& layout, std::size_t available_host_bytes, std::size_t available_gpu_bytes
+) {
+    if (layout.host > available_host_bytes
+        || available_host_bytes - layout.host < kChatHostHeadroomBytes) {
+        layout.cache = 0;
+        return;
+    }
+    std::size_t excess = available_host_bytes - layout.host - kChatHostHeadroomBytes;
+
+    const std::size_t device_overhead =
+        layout.device_state > std::numeric_limits<std::size_t>::max()
+                                  - kFullGpuResidencyCushionBytes
+            ? std::numeric_limits<std::size_t>::max()
+            : layout.device_state + kFullGpuResidencyCushionBytes;
+    const std::size_t usable_vram = available_gpu_bytes > device_overhead
+                                        ? available_gpu_bytes - device_overhead
+                                        : 0;
+    const std::size_t priority_weight_cache =
+        layout.packed > usable_vram ? layout.packed - usable_vram : 0;
+
+    // 1. Protect hybrid offloaded weights first so small-VRAM systems never regress.
+    const std::size_t base_cache = std::min(priority_weight_cache, excess);
+    excess -= base_cache;
+
+    // 2. Expand CheckpointPool up to kMaxCheckpointPoolSlots (base already has 1).
+    const std::size_t one_slot = layout.checkpoint_pool;
+    if (one_slot > 0 && kMaxCheckpointPoolSlots > 1) {
+        const std::size_t extra_slots = kMaxCheckpointPoolSlots - 1;
+        const std::size_t max_extra_pool =
+            one_slot > std::numeric_limits<std::size_t>::max() / extra_slots
+                ? std::numeric_limits<std::size_t>::max()
+                : one_slot * extra_slots;
+        const std::size_t extra_pool = std::min(max_extra_pool, excess);
+        layout.checkpoint_pool += extra_pool;
+        layout.host += extra_pool;
+        excess -= extra_pool;
+    }
+
+    // 3. Keep 2 * variant_delta unreserved in host RAM (above the 4 GiB headroom)
+    //    so Inkling variant hot-swaps select pinned_host_ram (~200 ms) instead of
+    //    disk stream_repack (~1.2 s).
+    const std::size_t swap_reserve =
+        layout.variant_delta > std::numeric_limits<std::size_t>::max() / 2
+            ? std::numeric_limits<std::size_t>::max()
+            : layout.variant_delta * 2;
+    const std::size_t reserved_for_swap = std::min(swap_reserve, excess);
+    excess -= reserved_for_swap;
+
+    // 4. Give any remaining host RAM to the weight cache (capped at packed).
+    const std::size_t extra_cache =
+        layout.packed > base_cache ? std::min(layout.packed - base_cache, excess) : 0;
+    layout.cache = base_cache + extra_cache;
+}
 
 Plan plan(
     const char* root, std::size_t context, const std::atomic_bool* cancel = nullptr

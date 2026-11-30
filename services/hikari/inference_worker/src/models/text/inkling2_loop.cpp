@@ -676,8 +676,17 @@ public:
                 std::fill(slot.conv.begin(), slot.conv.end(), 0.0f);
             }
         }
-        if (gpu_)
+        if (gpu_) {
             gpu_->reset();
+        } else if (gpu_fallback_recoverable_) {
+            // A prior request fell back to Strata due to transient/large-context
+            // VRAM pressure after GPU execution had already worked on this device.
+            // Retire Strata's AoS slices so the next request cleanly recovers the
+            // GPU-resident executor instead of staying permanently degraded.
+            weights_.reset_placement(&compute_);
+            gpu_tried_ = false;
+            gpu_fallback_recoverable_ = false;
+        }
         gpu_valid_tokens_ = 0;
         host_state_stale_ = false;
         gpu_needs_upload_ = false;
@@ -999,17 +1008,12 @@ public:
             )) {
             if (rows > 1)
                 weights_.check_unchanged();
+            gpu_succeeded_once_ = true;
             gpu_valid_tokens_ = position + rows;
             host_state_stale_ = true;
             return chosen;
         }
-        if (host_state_stale_) {
-            ensure_all_host_kv(context_);
-            gpu_->sync_to_host(slots_, gpu_valid_tokens_, weights_.cancel());
-            host_state_stale_ = false;
-        }
-        gpu_.reset();
-        weights_.clear_hybrid_host_cache();
+        fall_back_to_strata();
         return std::nullopt;
     }
 
@@ -1052,19 +1056,14 @@ public:
                 )) {
                 if (rows > 1)
                     weights_.check_unchanged();
+                gpu_succeeded_once_ = true;
                 gpu_valid_tokens_ = position + rows;
                 host_state_stale_ = true;
                 return gpu_logits;
             }
-            // Device could not grow state; sync back to host and fall back cleanly to
-            // Strata.
-            if (host_state_stale_) {
-                ensure_all_host_kv(context_);
-                gpu_->sync_to_host(slots_, gpu_valid_tokens_, weights_.cancel());
-                host_state_stale_ = false;
-            }
-            gpu_.reset();
-            weights_.clear_hybrid_host_cache();
+            // Device could not grow state; sync back to host, release stranded
+            // SoA weights from the shared bank, and fall back cleanly to Strata.
+            fall_back_to_strata();
         }
 
         // Precompute full-attention log-scale tau(pos) for this chunk.
@@ -2533,7 +2532,27 @@ private:
 
     std::vector<EmbedCacheEntry> embed_cache_;
 
+    void fall_back_to_strata() {
+        if (host_state_stale_ && gpu_) {
+            ensure_all_host_kv(context_);
+            gpu_->sync_to_host(slots_, gpu_valid_tokens_, weights_.cancel());
+            host_state_stale_ = false;
+        }
+        if (gpu_) {
+            gpu_->release_weights();
+            gpu_.reset();
+        }
+        weights_.clear_hybrid_host_cache();
+        weights_.reset_placement();
+        gpu_valid_tokens_ = 0;
+        gpu_needs_upload_ = false;
+        if (gpu_succeeded_once_)
+            gpu_fallback_recoverable_ = true;
+    }
+
     bool gpu_tried_ = false;
+    bool gpu_succeeded_once_ = false;
+    bool gpu_fallback_recoverable_ = false;
     bool host_state_stale_ = false;
     bool gpu_needs_upload_ = false;
     std::size_t gpu_valid_tokens_ = 0;

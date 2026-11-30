@@ -165,10 +165,30 @@ Json worker_requirement(
     const Bytes pinned =
         (layout.packed > off_gpu ? layout.packed - off_gpu : 0) + vision_bytes;
     const Bytes device_state = layout.device_state ? layout.device_state : layout.host;
+    auto sat_add = [](Bytes a, Bytes b) {
+        return a > std::numeric_limits<Bytes>::max() - b
+                   ? std::numeric_limits<Bytes>::max()
+                   : a + b;
+    };
+    auto sat_mul = [](Bytes a, std::size_t factor) {
+        return factor > 0 && a > std::numeric_limits<Bytes>::max() / factor
+                   ? std::numeric_limits<Bytes>::max()
+                   : a * factor;
+    };
+    const Bytes extra_pool_pref =
+        sat_mul(layout.checkpoint_pool, text::kMaxCheckpointPoolSlots - 1);
+    const Bytes swap_cache_pref = sat_mul(layout.variant_delta, 2);
+    const Bytes host_pref = sat_add(
+        sat_add(
+            sat_add(layout.host, layout.packed),
+            sat_add(vision_bytes, text_host_headroom)
+        ),
+        sat_add(extra_pool_pref, swap_cache_pref)
+    );
     return footprint(
         model,
         layout.host + vision_bytes + text_host_headroom,
-        layout.host + layout.packed + vision_bytes + text_host_headroom,
+        host_pref,
         pinned + device_state + device_headroom,
         layout.packed + vision_bytes + device_state + device_headroom,
         device_headroom

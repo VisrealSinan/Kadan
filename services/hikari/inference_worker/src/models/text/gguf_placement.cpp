@@ -100,6 +100,22 @@ Placement::Decision Placement::evict_tensor(std::string_view tensor_name) {
     return decision;
 }
 
+Placement::Decision Placement::evict_all() {
+    Decision decision;
+    for (const auto& [key, slot] : slots_) {
+        if (slot.device)
+            decision.device_evicted.push_back(key);
+        if (slot.ram)
+            decision.ram_evicted.push_back(key);
+    }
+    slots_.clear();
+    device_order_.clear();
+    ram_order_.clear();
+    device_used_ = 0;
+    ram_used_ = 0;
+    return decision;
+}
+
 Placement::Stats Placement::stats() const {
     Stats result{device_used_, ram_used_, 0, 0};
     for (const auto& [key, slot] : slots_) {

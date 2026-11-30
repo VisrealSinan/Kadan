@@ -164,6 +164,11 @@ public:
     // to Strata's Placement cache).
     void clear_hybrid_host_cache() const;
 
+    // Resets Strata's Placement state and host slice cache; when `compute` is
+    // non-null, also retires every Strata-tracked slice from its device bank so
+    // a subsequent GPU-resident executor starts with a clean weight bank.
+    void reset_placement(DenseCompute* compute = nullptr) const;
+
     // Returns current cached bytes and slice count in the hybrid host RAM cache.
     std::pair<Bytes, std::size_t> hybrid_host_cache_stats() const;
 

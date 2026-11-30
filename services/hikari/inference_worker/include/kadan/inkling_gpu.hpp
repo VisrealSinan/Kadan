@@ -411,6 +411,11 @@ public:
     // Resets GPU-resident KV/conv validity (invalidates any captured decode graph).
     virtual void reset() = 0;
 
+    // Releases GPU-resident SoA weights, mirrors, and variant slabs before
+    // falling back to Strata so orphaned SoA tiles do not starve AoS admission.
+    virtual void release_weights() {
+    }
+
     // Copies the 40 active FP16 SWA windows and 48 F32 short-conv states on GPU
     // (D2D) into boundary slot `slot_idx` (< n_gpu_boundary_slots) at `valid_tokens`,
     // tagged with `variant_id` so boundaries never leak across weight variants.

@@ -4492,6 +4492,20 @@ public:
         });
     }
 
+    void release_weights() override {
+        for (auto& b : gpu_boundaries_)
+            b = {};
+        variant_cache_initialized_ = false;
+        variant_cached_ = {false, false};
+        d_out_norm_ = nullptr;
+        output_chunk_count_ = 0;
+        std::atomic_bool no_cancel{false};
+        run_on_state_(no_cancel, [&](DeviceWorkspace& ws, const std::atomic_bool&) {
+            auto& arena = static_cast<CudaDeviceOperations&>(ws.operations());
+            arena.release_weights();
+        });
+    }
+
     void save_boundary(
         unsigned slot_idx,
         std::size_t valid_tokens,
