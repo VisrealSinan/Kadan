@@ -471,6 +471,26 @@ PET_STEP_NAMES = (
         for frame in range(count)
     ),
 )
+PET_EXPRESSIVE_DURATIONS = {
+    "drowsy": (220, 180, 260, 220, 180, 260),
+    "sleeping": (320, 260, 260, 320, 260, 260),
+    "dreaming": (280, 200, 180, 280, 200, 240),
+    "stretching": (180, 180, 260, 220, 180, 240),
+    "reading": (220, 180, 180, 220, 180, 220),
+    "writing": (150, 150, 150, 150, 150, 240),
+    "happy": (140, 130, 130, 140, 130, 220),
+    "proud": (180, 150, 160, 180, 150, 260),
+    "excited": (110, 110, 110, 110, 110, 180),
+    "laughing": (120, 120, 120, 120, 120, 220),
+    "flirty": (180, 160, 180, 180, 160, 260),
+    "shy": (180, 160, 160, 180, 160, 260),
+    "caring": (200, 180, 180, 200, 180, 260),
+    "confused": (180, 160, 180, 180, 160, 260),
+    "startled": (100, 120, 140, 140, 220),
+    "smug": (180, 160, 160, 180, 160, 260),
+    "sad": (220, 200, 220, 220, 200, 280),
+    "annoyed": (160, 140, 160, 160, 140, 240),
+}
 PET_STRIP_STEP_NAMES = ("base", *PET_FRAME_COUNTS.keys())
 PetReferenceMode = Literal["template_strips", "single_image", "character_sheet"]
 PetStatus = Literal[
@@ -488,7 +508,7 @@ def pet_step_order(reference_mode: PetReferenceMode) -> tuple[str, ...]:
 
 class PetAnimation(Model):
     name: str
-    row: int = Field(ge=0, le=8)
+    row: int = Field(ge=0, le=28)
     durations: list[Annotated[int, Field(ge=16, le=10000)]] = Field(
         min_length=1, max_length=8
     )
@@ -496,25 +516,31 @@ class PetAnimation(Model):
 
 class PetManifest(Model):
     schema_version: Literal[1] = 1
-    sprite_version: Literal[1, 2] = 2
+    sprite_version: Literal[1, 2, 3] = 2
     atlas_asset_id: UUID
     # Imported atlases have no generated base artwork.
     base_asset_id: UUID | None = None
     cell_width: Literal[192] = 192
     cell_height: Literal[208] = 208
     columns: Literal[8] = 8
-    rows: Literal[9, 11] = 11
+    rows: Literal[9, 11, 29] = 11
     pixelated: bool = False
-    animations: list[PetAnimation] = Field(min_length=9, max_length=9)
+    animations: list[PetAnimation] = Field(min_length=9, max_length=27)
 
     @model_validator(mode="after")
     def canonical_rows(self) -> Self:
-        if [(item.name, item.row) for item in self.animations] != list(
-            zip(PET_ANIMATIONS, range(9), strict=True)
+        expected = list(enumerate(PET_ANIMATIONS))
+        if self.sprite_version == 3:
+            expected.extend(enumerate(PET_EXPRESSIVE_DURATIONS, start=11))
+        if [(item.row, item.name) for item in self.animations] != expected:
+            raise ValueError("Pet animations must use the canonical atlas rows")
+        if any(
+            tuple(item.durations) != PET_EXPRESSIVE_DURATIONS[item.name]
+            for item in self.animations[9:]
         ):
-            raise ValueError("Pet animations must use the nine canonical atlas rows")
-        if self.rows != (11 if self.sprite_version == 2 else 9):
-            raise ValueError("v1 pet atlases have 9 rows and v2 atlases have 11")
+            raise ValueError("Expressive pet animations must use canonical timings")
+        if self.rows != {1: 9, 2: 11, 3: 29}[self.sprite_version]:
+            raise ValueError("Pet atlas row count must match its sprite version")
         if self.atlas_asset_id == self.base_asset_id:
             raise ValueError("Pet atlas and base artwork must be separate assets")
         return self
@@ -559,11 +585,15 @@ class PetState(Model):
     status: PetStatus = "queued"
     stage: str = Field(default="queued", min_length=1, max_length=500)
     completed_steps: int = Field(default=0, ge=0, le=75)
-    total_steps: Literal[12, 74, 75] = 74
+    total_steps: Literal[12, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 74, 75] = (
+        74
+    )
     error: str | None = Field(default=None, max_length=10000)
     cancel_requested: bool = False
     steps: list[PetStep] = Field(default_factory=list, max_length=75)
     parent_pet_id: UUID | None = None
+    preserved_atlas_id: UUID | None = None
+    preserved_row_repairs: dict[str, str] = Field(default_factory=dict)
     rejections: list[PetRejection] = Field(default_factory=list)
     manifest: PetManifest | None = None
     pending_step_name: str | None = Field(default=None, max_length=100)
@@ -603,6 +633,30 @@ class PetState(Model):
     def valid_progress(self) -> Self:
         sheet_mode = self.reference_mode == "character_sheet"
         step_order = pet_step_order(self.reference_mode)
+        if self.preserved_atlas_id is not None:
+            if (
+                self.origin != "generated"
+                or self.parent_pet_id is None
+                or self.reference_mode != "template_strips"
+                or not self.steps
+                or not self.preserved_row_repairs.keys() <= set(PET_FRAME_COUNTS)
+            ):
+                raise ValueError(
+                    "An upgrade needs its parent atlas and saved base artwork"
+                )
+            step_order = (
+                "base",
+                *(
+                    name
+                    for name in PET_FRAME_COUNTS
+                    if name in self.preserved_row_repairs
+                ),
+                *PET_EXPRESSIVE_DURATIONS,
+            )
+        elif self.preserved_row_repairs:
+            raise ValueError("Preserved row repairs require a saved version 2 atlas")
+        elif self.reference_mode == "template_strips" and self.total_steps == 30:
+            step_order = (*step_order, *PET_EXPRESSIVE_DURATIONS)
         if self.total_steps != len(step_order):
             raise ValueError("Pet total steps must match its reference mode")
         if self.completed_steps != len(self.steps):
@@ -706,8 +760,13 @@ class PetState(Model):
                 or self.pending_step_name is not None
             ):
                 raise ValueError("Ready pets require every step and an atlas manifest")
-            if self.manifest.sprite_version != 2:
-                raise ValueError("Generated pets use the v2 atlas")
+            sprite_version = (
+                3 if self.preserved_atlas_id or self.total_steps == 30 else 2
+            )
+            if self.manifest.sprite_version != sprite_version:
+                raise ValueError("Pet atlas version must match its generation steps")
+            if self.manifest.atlas_asset_id == self.preserved_atlas_id:
+                raise ValueError("An upgrade needs a separate atlas asset")
             if self.manifest.base_asset_id != base.output_asset_id:
                 raise ValueError("Manifest must reference the generated base artwork")
             if self.manifest.atlas_asset_id in image_ids | provenance_ids:
@@ -722,6 +781,8 @@ class PetState(Model):
         refs.update(step.raw_asset_id for step in history)
         refs.update(step.provenance_asset_id for step in history)
         refs.update(step.source_asset_id for step in history if step.source_asset_id)
+        if self.preserved_atlas_id:
+            refs.add(self.preserved_atlas_id)
         if self.manifest:
             refs.add(self.manifest.atlas_asset_id)
             if self.manifest.base_asset_id:

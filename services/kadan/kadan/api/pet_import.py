@@ -20,6 +20,7 @@ MAX_ZIP_MEMBERS = 64
 ATLAS_VERSIONS = {
     (COLUMNS * CELL[0], 9 * CELL[1]): 1,
     (COLUMNS * CELL[0], 11 * CELL[1]): 2,
+    (COLUMNS * CELL[0], 29 * CELL[1]): 3,
 }
 IMAGE_SUFFIXES = (".webp", ".png")
 
@@ -31,14 +32,14 @@ class CodexPetJson(BaseModel):
     id: str | None = Field(default=None, max_length=200)
     displayName: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
-    spriteVersionNumber: Literal[1, 2] | None = None
+    spriteVersionNumber: Literal[1, 2, 3] | None = None
     spritesheetPath: str | None = Field(default=None, max_length=500)
 
 
 class ImportedPet(BaseModel):
     name: str
     description: str
-    sprite_version: Literal[1, 2]
+    sprite_version: Literal[1, 2, 3]
     atlas: bytes
 
     @property
@@ -46,8 +47,8 @@ class ImportedPet(BaseModel):
         return f"{self.name}\n{self.description}" if self.description else self.name
 
 
-def prepare_atlas(data: bytes) -> tuple[bytes, Literal[1, 2]]:
-    """Validate a v1 or v2 Codex atlas and return it as lossless WebP."""
+def prepare_atlas(data: bytes) -> tuple[bytes, Literal[1, 2, 3]]:
+    """Validate a v1, v2, or v3 Codex atlas and return it as lossless WebP."""
     try:
         with Image.open(BytesIO(data)) as image:
             if image.format not in {"PNG", "WEBP"}:
@@ -59,7 +60,7 @@ def prepare_atlas(data: bytes) -> tuple[bytes, Literal[1, 2]]:
                 width, height = image.size
                 raise ValueError(
                     f"The spritesheet is {width}x{height}; Codex pets are "
-                    "1536x1872 (v1) or 1536x2288 (v2)"
+                    "1536x1872 (v1), 1536x2288 (v2), or 1536x6032 (v3)"
                 )
             atlas = image.convert("RGBA")
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:

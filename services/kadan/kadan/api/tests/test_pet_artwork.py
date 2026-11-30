@@ -6,10 +6,12 @@ from PIL import Image, ImageDraw
 from kadan.api.pet_artwork import (
     BACKGROUND,
     CELL,
+    EXPRESSIVE_ROWS,
     ROWS,
     SOURCE_CELL,
     STILL_SIZE,
     STRIP_SIZE,
+    V3_ROWS,
     assemble_atlas,
     assemble_atlas_from_strips,
     character_sheet_prompt,
@@ -231,7 +233,7 @@ def synthetic_strip(row, *, lifted_index=None):
     draw = ImageDraw.Draw(strip)
     slot = STRIP_SIZE[0] / row.frame_count
     for index in range(row.frame_count):
-        cx = int(round((index + 0.5) * slot))
+        cx = round((index + 0.5) * slot)
         lift = 60 if lifted_index == index else 0
         # Vary silhouette slightly per frame so animation validation passes.
         draw.rectangle(
@@ -247,7 +249,7 @@ def synthetic_strip(row, *, lifted_index=None):
 def test_checked_in_pose_templates_have_expected_dimensions_and_valid_silhouettes():
     still = Image.open(BytesIO(template_bytes("still")))
     assert still.size == STILL_SIZE
-    for row in ROWS:
+    for row in V3_ROWS:
         raw = template_bytes(row.name)
         strip = Image.open(BytesIO(raw))
         assert strip.size == STRIP_SIZE
@@ -324,5 +326,38 @@ def test_assemble_atlas_from_strips_builds_exact_v2_webp():
         atlas.crop((192 * 7, 208 * 10, 1536, 2288)).getchannel("A").getbbox()
         is not None
     )
-    with pytest.raises(ValueError, match="11 animation"):
+    with pytest.raises(ValueError, match="missing required strips"):
         assemble_atlas_from_strips({k: v for k, v in strips.items() if k != "look-1"})
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_expressive_atlas_assembly_preserves_prefix_and_leaves_unused_cells_empty(
+    upgrade,
+):
+    prefix = Image.new("RGBA", (1536, 2288), (37, 84, 201, 0))
+    prefix.putpixel((28, 94), (222, 111, 66, 255))
+    stream = BytesIO()
+    prefix.save(stream, format="WEBP", lossless=True, exact=True)
+    strips = {
+        row.name: prepare_strip(synthetic_strip(row), row)
+        for row in (EXPRESSIVE_ROWS if upgrade else V3_ROWS)
+    }
+    atlas = assemble_atlas_from_strips(
+        strips, sprite_version=3, preserved_atlas=stream.getvalue() if upgrade else None
+    )
+    with Image.open(BytesIO(atlas)) as image:
+        assert (image.size, image.mode) == ((1536, 6032), "RGBA")
+        if upgrade:
+            assert image.crop((0, 0, *prefix.size)).tobytes() == prefix.tobytes()
+        for row in EXPRESSIVE_ROWS:
+            y = row.index * CELL[1]
+            for index in range(row.frame_count):
+                x = index * CELL[0]
+                assert (
+                    image.crop((x, y, x + CELL[0], y + CELL[1]))
+                    .getchannel("A")
+                    .getbbox()
+                )
+            assert not any(
+                image.crop((row.frame_count * CELL[0], y, 1536, y + CELL[1])).tobytes()
+            )

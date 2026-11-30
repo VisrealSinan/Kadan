@@ -27,14 +27,14 @@ class PetAnimation(BaseModel):
 
 class PetManifest(BaseModel):
     schema_version: Literal[1] = 1
-    sprite_version: Literal[1, 2] = 2
+    sprite_version: Literal[1, 2, 3] = 2
     atlas_asset_id: UUID
     # Imported atlases have no generated base artwork.
     base_asset_id: UUID | None = None
     cell_width: Literal[192] = 192
     cell_height: Literal[208] = 208
     columns: Literal[8] = 8
-    rows: Literal[9, 11] = 11
+    rows: Literal[9, 11, 29] = 11
     pixelated: bool = False
     animations: list[PetAnimation]
 
@@ -73,12 +73,16 @@ class PetState(BaseModel):
     ] = "queued"
     stage: str = "queued"
     completed_steps: int = 0
-    total_steps: Literal[12, 74, 75] = 74
+    total_steps: Literal[12, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 74, 75] = (
+        74
+    )
     error: str | None = None
     cancel_requested: bool = False
     steps: list[PetStep] = Field(default_factory=list)
     rejections: list[PetRejection] = Field(default_factory=list)
     parent_pet_id: UUID | None = None
+    preserved_atlas_id: UUID | None = None
+    preserved_row_repairs: dict[str, str] = Field(default_factory=dict)
     manifest: PetManifest | None = None
     owner_id: UUID | None = None
     lease_expires_at: datetime | None = None
@@ -109,11 +113,15 @@ class PetState(BaseModel):
     @model_validator(mode="after")
     def valid_pending_frames(self) -> Self:
         expected_steps = (
-            12
-            if self.reference_mode == "template_strips"
-            else (75 if self.reference_mode == "character_sheet" else 74)
+            {19 + len(self.preserved_row_repairs)}
+            if self.preserved_atlas_id is not None
+            else {
+                "template_strips": {12, 30},
+                "character_sheet": {75},
+                "single_image": {74},
+            }[self.reference_mode]
         )
-        if self.total_steps != expected_steps:
+        if self.total_steps not in expected_steps:
             raise ValueError("Pet total steps must match its reference mode")
         if (self.pending_step_name is None) != (self.pending_request_id is None):
             raise ValueError(

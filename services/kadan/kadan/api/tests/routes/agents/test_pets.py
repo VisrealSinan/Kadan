@@ -92,3 +92,16 @@ def test_import_route_rejects_invalid_package_before_storage(monkeypatch):
     assert raised.value.__cause__ is error
     parse_package.assert_awaited_once_with(pets.read_package, [("pet.json", b"{}")])
     import_atlas.assert_not_awaited()
+
+
+def test_upgrade_route_queues_revision_with_caller_uuid():
+    upgrade = AsyncMock(return_value=sentinel.saved_upgrade)
+    req = request(AsyncMock())
+    req.app.state.services.pets.upgrade = upgrade
+    upgrade_id = UUID(int=3)
+    value = pets.PetUpgrade(id=upgrade_id, expected_version=2)
+    assert (
+        asyncio.run(pets.upgrade_pet("andrew", PET_ID, value, req))
+        is sentinel.saved_upgrade
+    )
+    upgrade.assert_awaited_once_with("andrew", PET_ID, upgrade_id, 2)

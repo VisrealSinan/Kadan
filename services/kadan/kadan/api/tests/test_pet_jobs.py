@@ -10,7 +10,13 @@ from uuid import UUID, uuid4, uuid5
 import pytest
 
 from kadan.api.config import ServiceError
-from kadan.api.pet_artwork import ROWS, SOURCE_CELL
+from kadan.api.pet_artwork import (
+    EXPRESSIVE_ROWS,
+    ROWS,
+    SOURCE_CELL,
+    V3_ROWS,
+    template_bytes,
+)
 from kadan.api.pet_client import PetClient
 from kadan.api.pydantic_models.pets import (
     GeneratedImage,
@@ -1015,13 +1021,13 @@ def test_initial_pet_artwork_uses_local_generation_without_provider_override():
     asyncio.run(run())
 
 
-def test_template_strips_generates_still_and_eleven_strips_with_dual_references(
-    monkeypatch,
+@pytest.mark.parametrize("scenario", ["legacy", "fresh", "upgrade", "repair"])
+def test_template_strips_generate_only_required_rows_with_dual_references(
+    monkeypatch, scenario
 ):
     async def run():
         pets, services, job = await setup_running("template_strips")
         assert job.reference_mode == "template_strips"
-        assert job.total_steps == 12
         assert IMAGE_MODEL == "flux.2-klein-4b"
 
         assets = {}
@@ -1033,6 +1039,75 @@ def test_template_strips_generates_still_and_eleven_strips_with_dual_references(
         async def content(key, asset_id):
             return assets[asset_id]
 
+        expected_rows = ROWS
+        if scenario != "legacy":
+            job = await pets.save(job, total_steps=30)
+            expected_rows = V3_ROWS
+        if scenario in {"upgrade", "repair"}:
+            base = PetStep(
+                name="base",
+                output_asset_id=uuid4(),
+                raw_asset_id=uuid4(),
+                provenance_asset_id=uuid4(),
+                prompt="Saved base",
+                request_id=uuid4(),
+                model_id=IMAGE_MODEL,
+                seed=77,
+            )
+            assets[base.output_asset_id] = PNG
+            if scenario == "upgrade":
+                prefix_id = uuid4()
+                assets[prefix_id] = b"saved-v2-atlas"
+                job = await pets.save(
+                    job,
+                    total_steps=19,
+                    steps=[base],
+                    completed_steps=1,
+                    parent_pet_id=uuid4(),
+                    preserved_atlas_id=prefix_id,
+                )
+                pending = PetPendingFrame(name="drowsy", request_id=uuid4(), seed=77)
+                job = await pets.save(
+                    job,
+                    status="interrupted",
+                    owner_id=None,
+                    lease_expires_at=None,
+                    **pets.pending_state([pending]),
+                )
+                job = await pets.resume(KEY, job.id)
+                assert job.pending_images == [pending]
+                job = await pets.save(
+                    job,
+                    status="running",
+                    owner_id=pets.owner,
+                    lease_expires_at=datetime.now(UTC) + timedelta(seconds=60),
+                )
+                pets.saved_generation = AsyncMock(
+                    return_value=(
+                        PNG,
+                        GeneratedImage(
+                            model_id=IMAGE_MODEL,
+                            seeds=[77],
+                            images_base64=[base64.b64encode(PNG).decode()],
+                            mime_type="image/png",
+                        ),
+                    )
+                )
+                expected_rows = EXPRESSIVE_ROWS[1:]
+            else:
+                kept = [base]
+                for row in V3_ROWS:
+                    if row.name != "dreaming":
+                        step = base.model_copy(
+                            update={"name": row.name, "output_asset_id": uuid4()}
+                        )
+                        kept.append(step)
+                        assets[step.output_asset_id] = PNG
+                job = await pets.save(job, steps=kept, completed_steps=len(kept))
+                expected_rows = tuple(
+                    row for row in EXPRESSIVE_ROWS if row.name == "dreaming"
+                )
+
         pets.upload = upload
         pets.content = content
         pets.prepare_output = AsyncMock(side_effect=lambda job, raw, row, frame: raw)
@@ -1042,7 +1117,11 @@ def test_template_strips_generates_still_and_eleven_strips_with_dual_references(
         )
         assembled = {}
 
-        def fake_assemble(strips):
+        def fake_assemble(strips, *, sprite_version=2, preserved_atlas=None):
+            assert sprite_version == (2 if scenario == "legacy" else 3)
+            assert preserved_atlas == (
+                b"saved-v2-atlas" if scenario == "upgrade" else None
+            )
             assembled.update(strips)
             return b"RIFFatlasWEBP"
 
@@ -1087,21 +1166,33 @@ def test_template_strips_generates_still_and_eleven_strips_with_dual_references(
         await pets.generate(job)
 
         finished = services.jobs[job.id]
+        if scenario == "upgrade":
+            assert pets.saved_generation.await_count == 1
+            assert pets.saved_generation.await_args.args[1] == pending.request_id
+            assert finished.steps[1].request_id == pending.request_id
         assert finished.status == "ready"
-        assert finished.completed_steps == 12
-        assert len(calls) == 12
-        # First call is the base still conditioned on still.png at 768x832.
-        assert calls[0]["width"] == 768
-        assert calls[0]["height"] == 832
-        assert calls[0]["source"].startswith(b"\x89PNG\r\n\x1a\n")
-        assert calls[0]["reference_images"] is None
-        # Remaining 11 calls are horizontal strips at 1536x512 conditioned on [template, magenta_still].
-        for strip_call in calls[1:]:
+        assert finished.completed_steps == job.total_steps
+        assert finished.manifest.sprite_version == (2 if scenario == "legacy" else 3)
+        if scenario in {"legacy", "fresh"}:
+            still_call = calls.pop(0)
+            assert (still_call["width"], still_call["height"]) == (768, 832)
+            assert still_call["reference_images"] is None
+        assert len(calls) == len(expected_rows)
+        assert {call["source"] for call in calls} == {
+            template_bytes(row.name) for row in expected_rows
+        }
+        for strip_call in calls:
             assert strip_call["width"] == 1536
             assert strip_call["height"] == 512
             assert strip_call["source"].startswith(b"\x89PNG\r\n\x1a\n")
             assert strip_call["reference_images"] == [b"\x89PNG\r\n\x1a\nmagenta-still"]
             assert strip_call["model_id"] == "flux.2-klein-4b"
-        assert set(assembled.keys()) == {row.name for row in ROWS}
+        atlas_rows = {
+            "legacy": ROWS,
+            "fresh": V3_ROWS,
+            "upgrade": EXPRESSIVE_ROWS,
+            "repair": V3_ROWS,
+        }
+        assert set(assembled) == {row.name for row in atlas_rows[scenario]}
 
     asyncio.run(run())

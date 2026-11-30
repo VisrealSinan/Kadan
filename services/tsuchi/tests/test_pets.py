@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from tsuchi.config import StorageError
 from tsuchi.models import (
     PET_ANIMATIONS,
+    PET_EXPRESSIVE_DURATIONS,
     PET_STEP_NAMES,
     PET_STRIP_STEP_NAMES,
     AgentInput,
@@ -83,12 +84,18 @@ def claim(repository, pet):
     )
 
 
-def ready_pet(repository, reference_mode="single_image"):
-    pet = claim(
-        repository,
-        repository.create_pet("alpha", uuid4(), "Watercolor fox", reference_mode),
-    )
+def ready_pet(repository, reference_mode="single_image", *, legacy_strips=False):
+    pet = repository.create_pet("alpha", uuid4(), "Watercolor fox", reference_mode)
+    if legacy_strips:
+        # Save the shape written by older releases before reloading it from SQLite.
+        with repository.connect(write=True) as db:
+            repository._save_pet(db, pet.model_copy(update={"total_steps": 12}))
+        pet = repository.get_pet("alpha", pet.id)
+    pet = claim(repository, pet)
     names = pet_step_order(reference_mode)
+    expressive = reference_mode == "template_strips" and not legacy_strips
+    if expressive:
+        names = (*names, *PET_EXPRESSIVE_DURATIONS)
     steps = [
         PetStep(
             name=name,
@@ -114,6 +121,8 @@ def ready_pet(repository, reference_mode="single_image"):
             pet.owner_id,
         )
     manifest = PetManifest(
+        sprite_version=3 if expressive else 2,
+        rows=29 if expressive else 11,
         atlas_asset_id=artwork(repository).id,
         base_asset_id=next(
             step.output_asset_id for step in steps if step.name == "base"
@@ -121,6 +130,13 @@ def ready_pet(repository, reference_mode="single_image"):
         animations=[
             PetAnimation(name=name, row=row, durations=[100] * 8)
             for row, name in enumerate(PET_ANIMATIONS)
+        ]
+        + [
+            PetAnimation(name=name, row=row, durations=durations)
+            for row, (name, durations) in enumerate(
+                PET_EXPRESSIVE_DURATIONS.items(), start=11
+            )
+            if expressive
         ],
     )
     return repository.update_pet(
@@ -1514,7 +1530,7 @@ def test_imported_pet_cannot_carry_generation_history():
 
 
 def test_manifest_rows_match_sprite_version():
-    with pytest.raises(ValidationError, match="9 rows"):
+    with pytest.raises(ValidationError, match="row count must match"):
         PetManifest.model_validate(
             {**imported_manifest(uuid4()).model_dump(), "sprite_version": 1}
         )
@@ -1523,11 +1539,11 @@ def test_manifest_rows_match_sprite_version():
 def test_template_strips_is_default_and_maps_row_and_frame_repairs(repository):
     created = repository.create_pet("beta", uuid4(), "A tiny wizard")
     assert created.reference_mode == "template_strips"
-    assert created.total_steps == 12
+    assert created.total_steps == 30
     assert len(PET_STRIP_STEP_NAMES) == 12
     assert PET_STRIP_STEP_NAMES[0] == "base"
     assert PET_STRIP_STEP_NAMES[1:] == (*PET_ANIMATIONS, "look-0", "look-1")
-    ready = ready_pet(repository, "template_strips")
+    ready = ready_pet(repository, "template_strips", legacy_strips=True)
     assert ready.total_steps == 12
     assert len(ready.steps) == 12
     # Both strip names ("waving") and legacy frame names ("running/3") target the parent strip.
@@ -1551,3 +1567,67 @@ def test_template_strips_is_default_and_maps_row_and_frame_repairs(repository):
         repository.revise_pet(
             "alpha", ready.id, uuid4(), ready.version, ["base"], "Cannot replace base"
         )
+
+
+@pytest.mark.parametrize("mode", ["template_strips", "single_image", "character_sheet"])
+def test_upgrade_reuses_saved_base_and_preserves_parent_through_cancel_and_resume(
+    repository, mode
+):
+    parent = ready_pet(repository, mode, legacy_strips=mode == "template_strips")
+    repository.select_pet("alpha", parent.id)
+    upgrade_id = uuid4()
+    job = repository.upgrade_pet("alpha", parent.id, upgrade_id, parent.version)
+    assert job.parent_pet_id == parent.id
+    assert job.preserved_atlas_id == parent.manifest.atlas_asset_id
+    assert job.steps == [step for step in parent.steps if step.name == "base"]
+    assert (job.completed_steps, job.total_steps) == (1, 19)
+    cancelled = repository.update_pet(
+        "alpha",
+        job.id,
+        state(job, status="cancelled", cancel_requested=True),
+        job.version,
+    )
+    resumed = repository.update_pet(
+        "alpha",
+        job.id,
+        state(cancelled, status="queued", cancel_requested=False),
+        cancelled.version,
+    )
+    assert (
+        repository.upgrade_pet("alpha", parent.id, upgrade_id, parent.version)
+        == resumed
+    )
+    assert repository.get_pet("alpha", parent.id) == parent
+    assert repository.selected_pet("alpha") == parent
+    assert resumed.asset_references() >= {
+        job.preserved_atlas_id,
+        parent.manifest.base_asset_id,
+    }
+
+
+def test_upgrade_rejects_imports_and_existing_v3_candidates(repository):
+    source = ready_pet(repository, "template_strips")
+    imported = repository.import_pet(
+        "alpha",
+        uuid4(),
+        "Imported fox",
+        PetManifest(
+            atlas_asset_id=artwork(repository).id,
+            animations=source.manifest.animations[:9],
+        ),
+    )
+    with pytest.raises(StorageError, match="saved original artwork"):
+        repository.upgrade_pet("alpha", imported.id, uuid4(), imported.version)
+    with pytest.raises(StorageError, match="already uses version 3"):
+        repository.upgrade_pet("alpha", source.id, uuid4(), source.version)
+
+
+def test_expressive_repair_preserves_unaffected_checkpoints(repository):
+    source = ready_pet(repository, "template_strips")
+    revision = repository.revise_pet(
+        "alpha", source.id, uuid4(), source.version, ["dreaming"], "Show a cloud"
+    )
+    assert revision.total_steps == 30
+    assert revision.steps == [step for step in source.steps if step.name != "dreaming"]
+    assert revision.rejections[-1].step.name == "dreaming"
+    assert repository.get_pet("alpha", source.id) == source
