@@ -1,5 +1,5 @@
-use crate::supervisor::ServerSupervisor;
 use crate::host_updater::AppUpdater;
+use crate::supervisor::ServerSupervisor;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -208,7 +208,9 @@ mod tests {
     async fn control_server_requires_bearer_token_and_tracks_desktop_state() {
         let updater = Arc::new(AppUpdater::new(std::env::temp_dir()));
         let supervisor = Arc::new(ServerSupervisor::new(ServerConfig::default(), None, None));
-        let endpoint = start_control_server(updater, supervisor, None).await.unwrap();
+        let endpoint = start_control_server(updater, supervisor, None)
+            .await
+            .unwrap();
         let client = reqwest::Client::new();
 
         // Rejects missing auth.

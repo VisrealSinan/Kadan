@@ -257,10 +257,7 @@ pub fn detect_install_kind() -> (InstallKind, Option<String>) {
         }
         return (
             InstallKind::Unsupported,
-            Some(
-                "Automatic updates work when running from the Kadan app bundle."
-                    .to_string(),
-            ),
+            Some("Automatic updates work when running from the Kadan app bundle.".to_string()),
         );
     }
 
@@ -321,7 +318,9 @@ fn match_github_asset(
             continue;
         }
         let asset_arm = low.contains("aarch64") || low.contains("arm64");
-        if asset_arm != is_arm && (low.contains("x86_64") || low.contains("amd64") || low.contains("x64") || asset_arm) {
+        if asset_arm != is_arm
+            && (low.contains("x86_64") || low.contains("amd64") || low.contains("x64") || asset_arm)
+        {
             continue;
         }
         return Some(ReleaseAssetInfo {
@@ -482,7 +481,8 @@ impl AppUpdater {
                 published_at: None,
                 can_self_update: install_kind != InstallKind::Unsupported,
                 install_kind: install_kind.as_str().to_string(),
-                reason: reason.or_else(|| Some("No published releases were found yet.".to_string())),
+                reason: reason
+                    .or_else(|| Some("No published releases were found yet.".to_string())),
                 staged_version: guard.staged.as_ref().map(|s| s.version.clone()),
                 desktop,
                 server_asset: None,
@@ -514,7 +514,12 @@ impl AppUpdater {
             .iter()
             .find(|a| a.name == "release-manifest.json")
         {
-            if let Ok(mresp) = self.client.get(&manifest_asset.browser_download_url).send().await {
+            if let Ok(mresp) = self
+                .client
+                .get(&manifest_asset.browser_download_url)
+                .send()
+                .await
+            {
                 if mresp.status().is_success() {
                     manifest = mresp.json::<ReleaseManifest>().await.ok();
                 }
@@ -550,8 +555,7 @@ impl AppUpdater {
                 .as_ref()
                 .and_then(|m| m.apps.get("kadan"))
                 .and_then(|plat_map| {
-                    platform_manifest_key(&install_kind)
-                        .and_then(|key| plat_map.get(&key).cloned())
+                    platform_manifest_key(&install_kind).and_then(|key| plat_map.get(&key).cloned())
                 });
             from_manifest.or_else(|| match_github_asset(&release.assets, "kadan", &install_kind))
         } else {
@@ -561,7 +565,10 @@ impl AppUpdater {
         let server_update_available = is_newer_version(&self.current_version, &resolved_version);
         let can_self_update = install_kind != InstallKind::Unsupported
             && (!server_update_available || server_asset.is_some());
-        if server_update_available && install_kind != InstallKind::Unsupported && server_asset.is_none() {
+        if server_update_available
+            && install_kind != InstallKind::Unsupported
+            && server_asset.is_none()
+        {
             reason = Some(
                 "This release does not include an automatic update package for this platform."
                     .to_string(),
@@ -590,7 +597,10 @@ impl AppUpdater {
         })
     }
 
-    pub async fn stage_update(&self, target_version: Option<String>) -> Result<StageResult, String> {
+    pub async fn stage_update(
+        &self,
+        target_version: Option<String>,
+    ) -> Result<StageResult, String> {
         {
             let mut guard = self.state.lock().unwrap();
             guard.phase = "checking".to_string();
@@ -637,8 +647,9 @@ impl AppUpdater {
                     target_version: latest,
                     server_staged: false,
                     desktop_update_available: true,
-                    message: "Kadan is already up to date here; ready to update connected Kadan apps."
-                        .to_string(),
+                    message:
+                        "Kadan is already up to date here; ready to update connected Kadan apps."
+                            .to_string(),
                 });
             }
             return Err(format!(
@@ -675,14 +686,22 @@ impl AppUpdater {
                         target_version: latest,
                         server_staged: true,
                         desktop_update_available: desktop_needs_update,
-                        message: format!("Update {} is already downloaded and verified.", existing.version),
+                        message: format!(
+                            "Update {} is already downloaded and verified.",
+                            existing.version
+                        ),
                     });
                 }
             }
         }
 
         let (install_kind, _) = detect_install_kind();
-        let staging_dir = self.data_dir.lock().unwrap().join("updates").join("staging");
+        let staging_dir = self
+            .data_dir
+            .lock()
+            .unwrap()
+            .join("updates")
+            .join("staging");
         tokio::fs::create_dir_all(&staging_dir)
             .await
             .map_err(|e| format!("Could not prepare update folder: {e}"))?;
@@ -700,7 +719,8 @@ impl AppUpdater {
             guard.message = Some(format!("Downloading Kadan {latest}…"));
         }
 
-        let download_result = download_and_verify(&self.client, &asset, &part_path, &final_path).await;
+        let download_result =
+            download_and_verify(&self.client, &asset, &part_path, &final_path).await;
         if let Err(err) = download_result {
             let _ = tokio::fs::remove_file(&part_path).await;
             let mut guard = self.state.lock().unwrap();
@@ -811,7 +831,9 @@ impl AppUpdater {
                 }
             });
         } else if !should_update_desktop {
-            return Err("No staged server update or connected desktop update is pending.".to_string());
+            return Err(
+                "No staged server update or connected desktop update is pending.".to_string(),
+            );
         }
 
         let message = match (server_restarting, should_update_desktop) {
@@ -877,7 +899,8 @@ pub async fn download_and_verify(
         let actual = hex::encode(hasher.finalize());
         if !actual.eq_ignore_ascii_case(expected.trim()) {
             return Err(
-                "Downloaded update failed integrity verification and was not installed.".to_string(),
+                "Downloaded update failed integrity verification and was not installed."
+                    .to_string(),
             );
         }
     }
@@ -988,8 +1011,8 @@ fn install_and_relaunch(staged: &StagedUpdate) -> Result<(), String> {
                 let parent = app_bundle
                     .parent()
                     .ok_or_else(|| "Could not locate Applications folder.".to_string())?;
-                let extract_dir = std::env::temp_dir()
-                    .join(format!("kadan-extract-{}", std::process::id()));
+                let extract_dir =
+                    std::env::temp_dir().join(format!("kadan-extract-{}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&extract_dir);
                 std::fs::create_dir_all(&extract_dir)
                     .map_err(|e| format!("Could not create extract directory: {e}"))?;
@@ -1011,7 +1034,9 @@ fn install_and_relaunch(staged: &StagedUpdate) -> Result<(), String> {
                             (p.extension().and_then(|x| x.to_str()) == Some("app")).then_some(p)
                         })
                     })
-                    .ok_or_else(|| "Update archive did not contain an application bundle.".to_string())?;
+                    .ok_or_else(|| {
+                        "Update archive did not contain an application bundle.".to_string()
+                    })?;
                 let backup = parent.join(".KadanServer.app.old");
                 let _ = std::fs::remove_dir_all(&backup);
                 std::fs::rename(&app_bundle, &backup)
@@ -1132,7 +1157,10 @@ mod tests {
         let payload = b"kadan-release-binary-bytes";
         let expected_sha = hex::encode(Sha256::digest(payload));
 
-        let app = Router::new().route("/pkg.AppImage", get(move || async move { payload.as_slice() }));
+        let app = Router::new().route(
+            "/pkg.AppImage",
+            get(move || async move { payload.as_slice() }),
+        );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {

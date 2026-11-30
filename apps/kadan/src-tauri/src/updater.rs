@@ -230,7 +230,9 @@ fn match_desktop_asset(
             continue;
         }
         let asset_arm = low.contains("aarch64") || low.contains("arm64");
-        if asset_arm != is_arm && (low.contains("x86_64") || low.contains("amd64") || low.contains("x64") || asset_arm) {
+        if asset_arm != is_arm
+            && (low.contains("x86_64") || low.contains("amd64") || low.contains("x64") || asset_arm)
+        {
             continue;
         }
         return Some(ReleaseAssetInfo {
@@ -307,7 +309,11 @@ pub async fn check_for_update() -> Result<DesktopUpdateCheck, String> {
         .map_err(|e| format!("Could not read release information: {e}"))?;
 
     let mut manifest: Option<ReleaseManifest> = None;
-    if let Some(m) = release.assets.iter().find(|a| a.name == "release-manifest.json") {
+    if let Some(m) = release
+        .assets
+        .iter()
+        .find(|a| a.name == "release-manifest.json")
+    {
         if let Ok(mresp) = client.get(&m.browser_download_url).send().await {
             if mresp.status().is_success() {
                 manifest = mresp.json::<ReleaseManifest>().await.ok();
@@ -318,7 +324,13 @@ pub async fn check_for_update() -> Result<DesktopUpdateCheck, String> {
     let latest_version = manifest
         .as_ref()
         .map(|m| m.version.clone())
-        .unwrap_or_else(|| release.tag_name.trim().trim_start_matches(['v', 'V']).to_string());
+        .unwrap_or_else(|| {
+            release
+                .tag_name
+                .trim()
+                .trim_start_matches(['v', 'V'])
+                .to_string()
+        });
     let release_tag = manifest
         .as_ref()
         .map(|m| m.tag.clone())
@@ -360,7 +372,9 @@ pub async fn check_for_update() -> Result<DesktopUpdateCheck, String> {
     })
 }
 
-pub async fn download_and_install(app_handle: Option<tauri::AppHandle>) -> Result<DesktopInstallResponse, String> {
+pub async fn download_and_install(
+    app_handle: Option<tauri::AppHandle>,
+) -> Result<DesktopInstallResponse, String> {
     let check = check_for_update().await?;
     if !check.update_available {
         return Ok(DesktopInstallResponse {
@@ -371,9 +385,9 @@ pub async fn download_and_install(app_handle: Option<tauri::AppHandle>) -> Resul
         });
     }
     if !check.can_self_update {
-        return Err(check
-            .reason
-            .unwrap_or_else(|| "Automatic updates are not supported for this installation.".to_string()));
+        return Err(check.reason.unwrap_or_else(|| {
+            "Automatic updates are not supported for this installation.".to_string()
+        }));
     }
     let asset = check
         .asset
@@ -456,7 +470,8 @@ async fn download_and_verify(
         let actual = hex::encode(hasher.finalize());
         if !actual.eq_ignore_ascii_case(expected.trim()) {
             return Err(
-                "Downloaded update failed integrity verification and was not installed.".to_string(),
+                "Downloaded update failed integrity verification and was not installed."
+                    .to_string(),
             );
         }
     }
@@ -521,7 +536,8 @@ fn install_and_relaunch(install_kind: &InstallKind, staged_path: &Path) -> Resul
                 let current_exe = std::env::current_exe()
                     .map_err(|e| format!("Could not locate current executable: {e}"))?;
                 let pid = std::process::id();
-                let script_path = std::env::temp_dir().join(format!("kadan-desktop-update-{pid}.ps1"));
+                let script_path =
+                    std::env::temp_dir().join(format!("kadan-desktop-update-{pid}.ps1"));
                 let installer = staged_path.to_string_lossy().replace('\'', "''");
                 let exe_str = current_exe.to_string_lossy().replace('\'', "''");
                 let script_self = script_path.to_string_lossy().replace('\'', "''");
@@ -589,7 +605,9 @@ fn install_and_relaunch(install_kind: &InstallKind, staged_path: &Path) -> Resul
                             (p.extension().and_then(|x| x.to_str()) == Some("app")).then_some(p)
                         })
                     })
-                    .ok_or_else(|| "Update archive did not contain an application bundle.".to_string())?;
+                    .ok_or_else(|| {
+                        "Update archive did not contain an application bundle.".to_string()
+                    })?;
                 let backup = parent.join(".Kadan.app.old");
                 let _ = std::fs::remove_dir_all(&backup);
                 std::fs::rename(&app_bundle, &backup)
