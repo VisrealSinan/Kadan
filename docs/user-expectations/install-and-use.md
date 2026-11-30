@@ -3,9 +3,11 @@
 Kadan is one desktop app that runs directly on your computer without a separate database. In **Settings → Kadan Server → Change**, it offers two choices:
 
 - **This computer:** Kadan runs everything here, including its AI models. Closing the window keeps it running in the system tray so your agent and other devices can still use it; choose **Quit Kadan** from the tray to stop it. This is the default for a new install.
-- **Another computer:** Kadan uses the services of Kadan running on another computer, such as a home server with a strong graphics card. Paste that computer's address (shown on its Kadan Server **Home** and **Settings**), test the connection and save it; saved addresses can be picked again later. Nothing heavy runs on this computer, and closing the window quits Kadan.
+- **Another computer:** Kadan uses the services of Kadan running on another computer, such as a home server with a strong graphics card. Paste that computer's address (shown on its Kadan Server **Home** and **Settings**), test the connection, and save it. You can choose saved addresses again later. Sign in to make this computer and its project folders available for [Work](kadan/work.md).
 
-Switching takes effect immediately; nothing needs restarting. Kadan Server's [management pages](kadan-server/overview.md) (Home, AI models, Your agent, Activity and Settings) open from **Settings → Kadan Server → Open Kadan Server**, and in any browser at the hosting computer's address followed by `/server`. When this computer hosts, Kadan Server's Settings also starts and stops Kadan's services, restarts parts of it, changes network access, the port, the data folder and starting with the computer, and shows logs.
+Switching takes effect immediately. Kadan Server's [management pages](kadan-server/overview.md) open from **Settings → Kadan Server → Open Kadan Server** and are also available in a signed-in browser. On the hosting computer, Kadan Server's Settings lets you manage its services, network access, data folder, and startup preferences, and view logs.
+
+When you connect to another computer, closing the window keeps Kadan in the system tray by default. Once signed in, the tray shows **Available for Work**. Choose **Open Kadan** to reopen the window or **Quit Kadan** to stop Work on this computer and take it offline. To quit automatically when you close the window, turn off **Keep this computer available for Work in the background** under **Settings → Computers**. The same settings page lets you view and manage the computers registered with your Kadan Server.
 
 Kadan installed before this change keeps doing what it did: a computer that ran Kadan Server keeps hosting with its existing data, and a Kadan app pointed at another computer keeps connecting to it.
 

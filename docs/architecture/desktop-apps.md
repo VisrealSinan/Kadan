@@ -13,7 +13,17 @@ Settings saved before the merge have no `mode`. A client pointed at a loopback a
 
 Both modes share the embedded loopback reverse proxy (`proxy.rs`, `axum` + `reqwest` + `tokio-tungstenite`, bound to `127.0.0.1:<ephemeral>`). It serves the built `services/frontend/dist`, injects `window.__KADAN_DESKTOP__ = true`, and relays `/kadan/*`, `/tsuchi/*` and `/hikari/*` (REST, SSE, uploads, downloads and WebSockets) to `ProxyState::upstream()`, which resolves the mode on every request. Serving from `http://127.0.0.1` keeps the webview in a secure context even when the other computer is plain `http://192.168.x.x`, so microphone capture works for voice input.
 
-Changing the mode through `PUT /__kadan_desktop__/config` starts or stops the local services immediately and repoints the local Work sidecar, so no restart is needed.
+Changing the mode through `PUT /__kadan_desktop__/config` starts or stops the local services immediately and retargets the local Work sidecar.
+
+## Connected Work computers
+
+`computer_config.rs` persists the installation's `machine_id` and `keep_available_in_background`, which defaults to `true`. Work device credentials are stored per server address in `work-device-tokens.dat`. The file uses owner-only `0600` permissions on Unix and Windows DPAPI through `windows-sys` on Windows.
+
+`work_computer.rs` observes an owner sign-in in Connect mode, registers the desktop as a Work computer, and calls `POST /kadan/api/auth/work-device-token` to mint its persistent device credential. It passes the computer identity, active server, and appropriate authentication to the local Work sidecar. On a server switch it disconnects the old sidecar before loading the credential for the new server. Revocation stops the authenticated sidecar and prevents the same browser session from silently minting a replacement. A fresh sign-in can register the computer again. See [Owner authentication](kadan/owner-auth.md#work-device-sessions).
+
+`proxy.rs` forwards `/kadan/api/work/*` to Kadan Server as the shared Work API. It keeps `/kadan/api/work/harnesses/{harness}/sign-in` and its `/submit` route on the local sidecar so assistant sign-in flows use the desktop's CLI. It serves native controls under `/__kadan_desktop__/*`, including `GET /__kadan_desktop__/work-computer` for identity and status and `PUT /__kadan_desktop__/work-computer` for the background preference.
+
+`lib.rs` hides the window on close. In Host mode, and in Connect mode with a server selected and background availability enabled, the app stays in the tray. `tray.rs` updates the availability label based on mode, sign-in, and the preference, and offers **Open Kadan** and **Quit Kadan**. On exit, the desktop stops the sidecar before sending the offline update so a final heartbeat cannot overwrite it. A normal quit retains the device credential for the next launch.
 
 ## Hosting: supervising Kadan's services
 
@@ -25,7 +35,7 @@ Changing the mode through `PUT /__kadan_desktop__/config` starts or stops the lo
 
 The web pages control hosting through native endpoints on the same proxy, which keeps every flow in the web UI: `GET /__kadan_desktop__/host` (mode, service status, settings, hardware), `PUT /__kadan_desktop__/host/settings` (network access, port, data folder, start with the app, launch at login through `tauri-plugin-autostart`), `POST …/host/start`, `…/host/stop`, `…/host/restart` and `GET …/host/logs`. Kadan Server's [Settings](../user-expectations/kadan-server/settings.md) page shows them only inside the app.
 
-While hosting, closing the window hides it and the tray icon (`tray.rs`: **Open Kadan**, **Quit Kadan**) keeps Kadan reachable; quitting stops the services. In `connect` mode, closing the window quits.
+Quitting the host desktop stops its supervised services.
 
 ## Bundling
 
