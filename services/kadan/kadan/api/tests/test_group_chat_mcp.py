@@ -560,13 +560,13 @@ def test_mcp_streamable_http_auth_identity_handoff_and_turn_cap():
         )
         assert notif.status_code == 202
 
-        # tools/list exposes all 4 Group Chat tools and 3 dedicated Direct Chat tools for external agents.
+        # The chat tool surface remains available alongside Work.
         tools = client.post(
             "/mcp/group-chat",
             headers=headers,
             json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         ).json()["result"]["tools"]
-        assert {t["name"] for t in tools} == {
+        assert {t["name"] for t in tools if not t["name"].startswith("work_")} == {
             "group_chat_list_participants",
             "group_chat_read_messages",
             "group_chat_send_message",

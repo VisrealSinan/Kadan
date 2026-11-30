@@ -672,7 +672,7 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
                 == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
             )
             assert manifest["name"] == "kadan-group-chat"
-            assert manifest["version"] == "1.3.2"
+            assert manifest["version"] == "1.4.0"
             assert "direct chat" in manifest["description"]
             assert manifest["author"] == {"name": "Kadan"}
             # Agent Plugins 1.0 uses a closed schema with fixed root skills/ and mcp.json.
@@ -713,6 +713,19 @@ def test_chatgpt_plugin_zip_download_and_repo_bundle_schema():
             assert "direct_chat_read_messages" in skill
             assert "direct_chat_wait_for_messages" in skill
             assert "group_chat.turn_requested" in skill
+            assert "manage Work threads" in manifest["description"]
+            for work_instruction in (
+                "work_list_machines",
+                "auth_status: ready",
+                "ask which computer",
+                "work_browse_folders",
+                "work_add_project",
+                "work_wait_for_thread",
+                "work_read_thread",
+                "work.thread_updated",
+                "[Title](#work/<id>)",
+            ):
+                assert work_instruction in skill
 
         # Arbitrary ?public_url= query parameters are ignored; the active Funnel URL is always used.
         override_res = client.get(
@@ -1295,18 +1308,19 @@ def test_oauth_public_https_hardening_pkce_redirects_csrf_dcr_rate_limits_and_mc
         tsuchi.tokens_by_hash[hash_group_chat_token(raw_part_token)] = next(
             iter(tsuchi.participants)
         )
-        mcp_413 = client.post(
-            "/mcp/group-chat",
-            headers={
-                **fwd,
-                "Authorization": f"Bearer {raw_part_token}",
-                "Content-Type": "application/json",
-            },
-            content=b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"'
-            + (b"a" * 70000)
-            + b'"}}',
-        )
-        assert mcp_413.status_code == 413
+        prefix = b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"'
+        suffix = b'"}}'
+        for size, expected_status in ((128 * 1024, 200), (128 * 1024 + 1, 413)):
+            result = client.post(
+                "/mcp/group-chat",
+                headers={
+                    **fwd,
+                    "Authorization": f"Bearer {raw_part_token}",
+                    "Content-Type": "application/json",
+                },
+                content=prefix + (b"a" * (size - len(prefix) - len(suffix))) + suffix,
+            )
+            assert result.status_code == expected_status
 
         # 9. Upstream 5xx errors from Tsuchi never leak internal URLs or details to public callers.
         def _failing_tsuchi(request: httpx.Request) -> httpx.Response:

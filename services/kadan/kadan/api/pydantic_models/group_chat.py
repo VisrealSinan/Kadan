@@ -19,7 +19,7 @@ from .pets import PetRef
 
 GroupChatParticipantKind = Literal["kadan_agent", "external_agent"]
 GroupChatSenderKind = Literal["user", "kadan_agent", "external_agent"]
-GroupChatEventName = Literal["group_chat.turn_requested"]
+GroupChatEventName = Literal["group_chat.turn_requested", "work.thread_updated"]
 GroupChatSubscriptionStatus = Literal["active", "expired", "failed", "revoked"]
 GroupChatDeliveryStatus = Literal["pending", "delivered", "failed", "dropped"]
 GroupChatRoomKind = Literal["group", "direct"]
@@ -129,7 +129,7 @@ class GroupChatWebhookDelivery(BaseModel):
     room_id: UUID
     participant_id: UUID
     seq: int = Field(ge=1)
-    message_id: UUID
+    message_id: UUID | None = None
     payload: dict[str, JsonValue] = Field(default_factory=dict)
     attempts: int = Field(default=0, ge=0)
     next_attempt_at: datetime

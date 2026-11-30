@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 from uuid import UUID, uuid5
 
 from ..api.config import ServiceError
@@ -720,7 +721,7 @@ class WorkClient:
         raw = await self.services.json_request(
             "Tsuchi",
             "POST",
-            f"/api/work/threads/{thread_id}/pending-requests/{request_id}/respond",
+            f"/api/work/threads/{thread_id}/pending-requests/{quote(request_id, safe='')}/respond",
             json=req.model_dump(mode="json", exclude_none=True),
         )
         return WorkThread.model_validate(raw)

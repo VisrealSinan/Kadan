@@ -78,6 +78,10 @@ def summarize_participant_status(
             active_subscriptions=0,
         )
 
+    # The room's push indicator describes tagging, which has its own subscription.
+    subscriptions = [
+        sub for sub in subscriptions if sub.event_name == "group_chat.turn_requested"
+    ]
     active_live = [
         sub
         for sub in subscriptions

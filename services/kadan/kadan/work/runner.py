@@ -852,6 +852,7 @@ class WorkRunner:
                             f"/api/work/threads/{thread.id}/pending-requests",
                             json={
                                 "id": req_id,
+                                "run_id": str(run.id),
                                 "kind": pending_kind,
                                 "title": event.title,
                                 "prompt": event.text,
