@@ -17,7 +17,7 @@ namespace {
 // Checkpoint metadata, cached parameters and bounded chunk activations.
 // Prefill reads nearly every routed expert once per chunk, so long chunks
 // spread that pass over more tokens, as llama.cpp's 512-token micro-batches do.
-constexpr std::size_t fixed_bytes = 1024ULL << 20, chunk_rows = 512;
+constexpr std::size_t fixed_bytes = 1024ULL << 20, chunk_rows = 1024;
 
 struct Architecture {
     void (*bind)(GgufWeights&);
