@@ -16,10 +16,12 @@ from kadan_tracing import job_span, traced
 
 from ..api.config import ServiceError
 from ..api.pet_artwork import (
+    EXPRESSIVE_ROWS,
     ROWS,
     SOURCE_CELL,
     STILL_SIZE,
     STRIP_SIZE,
+    V3_ROWS,
     PetRow,
     assemble_atlas,
     assemble_atlas_from_strips,
@@ -465,8 +467,11 @@ class PetJobs(PetClient):
             (entry for entry in reversed(job.rejections) if entry.step.name == name),
             None,
         )
-        if rejected and not canonical:
-            prompt += f" Correction requested for this frame: {rejected.reason}"
+        correction = (
+            rejected.reason if rejected else job.preserved_row_repairs.get(name)
+        )
+        if correction and not canonical:
+            prompt += f" Correction requested for this pose: {correction}"
         output = None
         recovered = (
             await self.saved_generation(job, pending.request_id)
@@ -586,10 +591,18 @@ class PetJobs(PetClient):
     @traced("kadan.pet_jobs.generate")
     async def generate(self, job: PetJob) -> None:
         strip_mode = job.reference_mode == "template_strips"
+        sprite_version = 3 if job.preserved_atlas_id or job.total_steps == 30 else 2
         if strip_mode:
+            if job.preserved_atlas_id is not None:
+                rows = (
+                    *(row for row in ROWS if row.name in job.preserved_row_repairs),
+                    *EXPRESSIVE_ROWS,
+                )
+            else:
+                rows = V3_ROWS if sprite_version == 3 else ROWS
             items: list[tuple[PetRow | None, int]] = [
                 (None, 0),
-                *((row, -2) for row in ROWS),
+                *((row, -2) for row in rows),
             ]
         else:
             frames = [(row, frame) for row in ROWS for frame in range(row.frame_count)]
@@ -714,7 +727,17 @@ class PetJobs(PetClient):
                 for step in job.steps
                 if step.name != "base"
             }
-            atlas = await asyncio.to_thread(assemble_atlas_from_strips, strips)
+            prefix = (
+                await self.content(job.agent_key, job.preserved_atlas_id)
+                if job.preserved_atlas_id is not None
+                else None
+            )
+            atlas = await asyncio.to_thread(
+                assemble_atlas_from_strips,
+                strips,
+                sprite_version=sprite_version,
+                preserved_atlas=prefix,
+            )
         else:
             frames = {
                 step.name: await self.content(job.agent_key, step.output_asset_id)
@@ -725,13 +748,18 @@ class PetJobs(PetClient):
         atlas_id = uuid5(job.id, "atlas")
         await self.upload(job, atlas_id, "atlas", atlas, "image/webp")
         manifest = PetManifest(
+            sprite_version=sprite_version,
+            rows=29 if sprite_version == 3 else 11,
             atlas_asset_id=atlas_id,
             base_asset_id=next(
                 step.output_asset_id for step in job.steps if step.name == "base"
             ),
             animations=[
                 {"name": row.name, "row": row.index, "durations": list(row.durations)}
-                for row in ROWS[:9]
+                for row in (
+                    *ROWS[:9],
+                    *(EXPRESSIVE_ROWS if sprite_version == 3 else ()),
+                )
             ],
         )
         await self.owned_update(

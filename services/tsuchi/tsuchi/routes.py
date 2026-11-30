@@ -141,6 +141,11 @@ from .repository import Repository
 from .services import FileStorage, inline_media, safe_filename
 
 
+class PetUpgrade(Model):
+    id: UUID
+    expected_version: int = Field(ge=1)
+
+
 class PetCreate(Model):
     id: UUID
     prompt: str = Field(min_length=1, max_length=10000)
@@ -498,6 +503,12 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     @router.post("/agents/{key}/pets/imports", response_model=PetJob, status_code=201)
     def import_pet(key: AgentKey, value: PetImport):
         return repository.import_pet(key, value.id, value.prompt, value.manifest)
+
+    @router.post(
+        "/agents/{key}/pets/{pet_id}/upgrade-v3", response_model=PetJob, status_code=201
+    )
+    def upgrade_pet(key: AgentKey, pet_id: UUID, value: PetUpgrade):
+        return repository.upgrade_pet(key, pet_id, value.id, value.expected_version)
 
     @router.post(
         "/agents/{key}/pets/{pet_id}/revisions", response_model=PetJob, status_code=201

@@ -1,14 +1,14 @@
 """Prepare reference-conditioned pet frames/strips and validate their fixed atlas layout.
 
 These checks establish image structure, not character identity or pose quality.
-Template-strip generation (the default) produces one canonical still followed by
-11 horizontal animation/look strips conditioned on checked-in pose templates and
-that still, then slices and packs them into the v2 1536x2288 WebP atlas.
+Template-strip generation uses a canonical still and checked-in pose templates.
+The v3 atlas appends expressive rows to the v2 animation and look layout.
 """
 
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -207,7 +207,108 @@ ROWS = (
     ),
 )
 
-ROWS_BY_NAME = {row.name: row for row in ROWS}
+EXPRESSIVE_ACTIONS = (
+    (
+        "drowsy",
+        (220, 180, 260, 220, 180, 260),
+        "Heavy half-lidded eyes, big yawn, sleepy head nod",
+    ),
+    (
+        "sleeping",
+        (320, 260, 260, 320, 260, 260),
+        "Curled up or tucked in, closed eyes, slow peaceful breathing",
+    ),
+    (
+        "dreaming",
+        (280, 200, 180, 280, 200, 240),
+        "Curled up asleep, subtle twitch, glowing dream cloud or sparks",
+    ),
+    (
+        "stretching",
+        (180, 180, 260, 220, 180, 240),
+        "Big arms-up, arched-back wake-up stretch and relaxed settle",
+    ),
+    (
+        "reading",
+        (220, 180, 180, 220, 180, 220),
+        "Nose in a tiny open book or scroll, eyes scanning",
+    ),
+    (
+        "writing",
+        (150, 150, 150, 150, 150, 240),
+        "Intently scribbling on a tiny notepad with a quill",
+    ),
+    (
+        "happy",
+        (140, 130, 130, 140, 130, 220),
+        "Bright closed-eye smile, cheerful bounce or shimmy, tiny joy sparkles",
+    ),
+    (
+        "proud",
+        (180, 150, 160, 180, 150, 260),
+        "Chest puffed, hands on hips, confident chin-up grin",
+    ),
+    (
+        "excited",
+        (110, 110, 110, 110, 110, 180),
+        "Rapid bouncy hops, starry eyes, raised waving arms",
+    ),
+    (
+        "laughing",
+        (120, 120, 120, 120, 120, 220),
+        "Head tilted back, giggling shake, happy squeezed eyes",
+    ),
+    (
+        "flirty",
+        (180, 160, 180, 180, 160, 260),
+        "Playful wink, gentle blush, tiny heart or sparkle, slight hip or head tilt",
+    ),
+    (
+        "shy",
+        (180, 160, 160, 180, 160, 260),
+        "Deep blush, fidgeting fingertips, bashful glance away",
+    ),
+    (
+        "caring",
+        (200, 180, 180, 200, 180, 260),
+        "Soft warm smile, leaning in or opening up into a comforting posture",
+    ),
+    (
+        "confused",
+        (180, 160, 180, 180, 160, 260),
+        "Tilted head, furrowed brow, quizzical look, tiny question mark",
+    ),
+    (
+        "startled",
+        (100, 120, 140, 140, 220),
+        "Quick upward hop, wide eyes, tiny exclamation mark, quick settle",
+    ),
+    (
+        "smug",
+        (180, 160, 160, 180, 160, 260),
+        "Cheeky side-eye smirk, mischievous chuckle or paws rubbing together",
+    ),
+    (
+        "sad",
+        (220, 200, 220, 220, 200, 280),
+        "Droopy posture or ears, watery downcast eyes, slow sigh",
+    ),
+    (
+        "annoyed",
+        (160, 140, 160, 160, 140, 240),
+        "Puffed cheeks or crossed arms, furrowed brow, grumpy huff or tap",
+    ),
+)
+EXPRESSIVE_ROWS = tuple(
+    PetRow(
+        name=name, index=index, durations=durations, poses=(action,) * len(durations)
+    )
+    for index, (name, durations, action) in enumerate(
+        EXPRESSIVE_ACTIONS, start=len(ROWS)
+    )
+)
+V3_ROWS = (*ROWS, *EXPRESSIVE_ROWS)
+ROWS_BY_NAME = {row.name: row for row in V3_ROWS}
 VALID_TEMPLATE_NAMES = frozenset({"still", *ROWS_BY_NAME})
 
 STRIP_ACTIONS = {
@@ -225,7 +326,7 @@ STRIP_ACTIONS = {
 }
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=len(VALID_TEMPLATE_NAMES))
 def template_bytes(name: str) -> bytes:
     if name not in VALID_TEMPLATE_NAMES:
         raise ValueError(f"Unknown pet template: {name}")
@@ -244,7 +345,7 @@ def strip_base_prompt(description: str) -> str:
 
 
 def strip_prompt(description: str, row: PetRow) -> str:
-    action = STRIP_ACTIONS[row.name]
+    action = STRIP_ACTIONS[row.name] if row.index < len(ROWS) else row.poses[0]
     extra_motif = (
         " Keep the small terracotta potted green sprout prop from the first reference in each frame."
         if row.name == "running"
@@ -483,7 +584,7 @@ def _find_strip_cuts(alpha: Image.Image, frame_count: int) -> list[int]:
     slot = width / frame_count
     radius = max(4, int(slot * 0.28))
     for i in range(1, frame_count):
-        center = int(round(i * slot))
+        center = round(i * slot)
         lo = max(cuts[-1] + 8, center - radius)
         hi = min(width - 8 * (frame_count - i), center + radius)
         best_x = center
@@ -521,7 +622,13 @@ def slice_strip(strip_image: Image.Image, row: PetRow) -> list[Image.Image]:
 
     max_w = max(b[2] - b[0] for _, b in segments)
     max_h = max(b[3] - b[1] for _, b in segments)
-    if row.name in GROUNDED_ROWS:
+    grounded = row.name in GROUNDED_ROWS or (
+        row.index >= len(ROWS) and row.name not in {"happy", "excited", "startled"}
+    )
+    if row.name in {"sleeping", "dreaming"}:
+        # Keep curled poses at the template strip scale instead of filling the cell.
+        scale = min(176.0 / max_w, 192.0 / max_h, CELL[1] / STRIP_SIZE[1])
+    elif grounded:
         scale = min(176.0 / max_w, 192.0 / max_h)
     else:
         min_top = min(b[1] for _, b in segments)
@@ -539,7 +646,7 @@ def slice_strip(strip_image: Image.Image, row: PetRow) -> list[Image.Image]:
         scaled = crop.resize((rw, rh), Image.Resampling.LANCZOS)
         cell = Image.new("RGBA", CELL, (0, 0, 0, 0))
         px = (CELL[0] - rw) // 2
-        if row.name in GROUNDED_ROWS:
+        if grounded:
             py = baseline_y - rh
         else:
             lift = round((max_bottom - bottom) * scale)
@@ -568,20 +675,54 @@ def prepare_strip(png: bytes, row: PetRow) -> bytes:
     return _encode(strip)
 
 
-def assemble_atlas_from_strips(strips: dict[str, bytes]) -> bytes:
-    """Slice all 11 prepared row strips and pack the v2 1536x2288 WebP atlas."""
-    expected = set(ROWS_BY_NAME)
-    if set(strips) != expected:
-        raise ValueError("Atlas needs all 11 animation and look strips")
-    atlas = Image.new("RGBA", (COLUMNS * CELL[0], len(ROWS) * CELL[1]), (0, 0, 0, 0))
-    for row in ROWS:
+def assemble_atlas_from_strips(
+    strips: dict[str, bytes],
+    *,
+    sprite_version: Literal[2, 3] = 2,
+    preserved_atlas: bytes | None = None,
+) -> bytes:
+    rows = V3_ROWS if sprite_version == 3 else ROWS
+    required = EXPRESSIVE_ROWS if preserved_atlas is not None else rows
+    if (
+        not {row.name for row in required}
+        <= strips.keys()
+        <= {row.name for row in rows}
+    ):
+        raise ValueError("Atlas is missing required strips or contains unknown strips")
+    size = (COLUMNS * CELL[0], len(rows) * CELL[1])
+    atlas = Image.new("RGBA", size)
+    prefix = None
+    if preserved_atlas is not None:
+        with Image.open(BytesIO(preserved_atlas)) as image:
+            if sprite_version != 3 or image.size != (size[0], len(ROWS) * CELL[1]):
+                raise ValueError(
+                    "The saved version 2 spritesheet has the wrong dimensions"
+                )
+            prefix = image.convert("RGBA")
+        atlas.paste(prefix)
+    for row in rows:
+        if row.name not in strips:
+            continue
+        y = row.index * CELL[1]
         cells = slice_strip(_png(strips[row.name], STRIP_SIZE), row)
+        atlas.paste((0, 0, 0, 0), (0, y, size[0], y + CELL[1]))
         for index, cell in enumerate(cells):
-            atlas.paste(cell, (index * CELL[0], row.index * CELL[1]))
-    atlas.paste(
-        (0, 0, 0, 0), mask=atlas.getchannel("A").point(lambda a: 255 if a == 0 else 0)
-    )
-    return _encode(atlas, "WEBP")
+            cell.paste(
+                (0, 0, 0, 0),
+                mask=cell.getchannel("A").point(lambda a: 255 if a == 0 else 0),
+            )
+            atlas.paste(cell, (index * CELL[0], y))
+    encoded = _encode(atlas, "WEBP")
+    if prefix is not None:
+        with Image.open(BytesIO(encoded)) as decoded:
+            if (
+                decoded.convert("RGBA").crop((0, 0, *prefix.size)).tobytes()
+                != atlas.crop((0, 0, *prefix.size)).tobytes()
+            ):
+                raise ValueError(
+                    "The upgraded spritesheet did not preserve the existing artwork"
+                )
+    return encoded
 
 
 def prepare_base(png: bytes) -> bytes:

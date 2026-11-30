@@ -11,7 +11,7 @@ from uuid import UUID, uuid5
 from pydantic import TypeAdapter, ValidationError
 
 from .config import ServiceError
-from .pet_artwork import ROWS
+from .pet_artwork import EXPRESSIVE_ROWS, ROWS
 from .pydantic_models.pets import (
     PetAsset,
     PetJob,
@@ -93,11 +93,14 @@ class PetClient:
         )
         manifest = PetManifest(
             sprite_version=sprite_version,
-            rows=11 if sprite_version == 2 else 9,
+            rows={1: 9, 2: 11, 3: 29}[sprite_version],
             atlas_asset_id=atlas_id,
             animations=[
                 {"name": row.name, "row": row.index, "durations": list(row.durations)}
-                for row in ROWS[:9]
+                for row in (
+                    *ROWS[:9],
+                    *(EXPRESSIVE_ROWS if sprite_version == 3 else ()),
+                )
             ],
         )
         value = await self.services.json_request(
@@ -111,6 +114,17 @@ class PetClient:
             },
         )
         return self.checked(value, key, pet_id)
+
+    async def upgrade(
+        self, key: str, pet_id: UUID, upgrade_id: UUID, expected_version: int
+    ) -> PetJob:
+        value = await self.services.json_request(
+            "Tsuchi",
+            "POST",
+            self.path(key, pet_id) + "/upgrade-v3",
+            json={"id": str(upgrade_id), "expected_version": expected_version},
+        )
+        return self.checked(value, key, upgrade_id)
 
     async def revise(
         self,

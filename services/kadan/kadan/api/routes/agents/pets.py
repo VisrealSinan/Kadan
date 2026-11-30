@@ -13,6 +13,12 @@ from ...pydantic_models.resources import AgentKey
 router = APIRouter()
 
 
+class PetUpgrade(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    expected_version: int = Field(ge=1)
+
+
 class CreatePet(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
@@ -31,6 +37,15 @@ class RevisePet(BaseModel):
     expected_version: int = Field(ge=1)
     frame_names: list[str] = Field(min_length=1, max_length=73)
     reason: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+
+
+@router.post("/api/agents/{key}/pets/{pet_id}/upgrade-v3", status_code=202)
+async def upgrade_pet(
+    key: AgentKey, pet_id: UUID, value: PetUpgrade, request: Request
+) -> PetJob:
+    return await request.app.state.services.pets.upgrade(
+        key, pet_id, value.id, value.expected_version
+    )
 
 
 @router.post("/api/agents/{key}/pets/{pet_id}/revisions", status_code=202)

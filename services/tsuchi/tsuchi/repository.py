@@ -16,6 +16,7 @@ from kadan_tracing import carrier, traced
 from .config import StorageError
 from .models import (
     DEFAULT_GROUP_CHAT_ROOM_ID,
+    PET_FRAME_COUNTS,
     Activity,
     Agent,
     AgentHeartbeatState,
@@ -1553,7 +1554,9 @@ class Repository:
             agent_key=key,
             prompt=prompt,
             reference_mode=reference_mode,
-            total_steps=len(pet_step_order(reference_mode)),
+            total_steps=30
+            if reference_mode == "template_strips"
+            else len(pet_step_order(reference_mode)),
             version=1,
             created_at=now,
             updated_at=now,
@@ -1569,6 +1572,7 @@ class Repository:
                     current.agent_key == key
                     and current.prompt == prompt
                     and current.origin == "generated"
+                    and current.parent_pet_id is None
                     and current.reference_mode == reference_mode
                 ):
                     return current
@@ -1613,6 +1617,60 @@ class Repository:
             self._save_pet(db, pet)
         return pet
 
+    def upgrade_pet(
+        self, key: str, pet_id: UUID, upgrade_id: UUID, expected_version: int
+    ) -> PetJob:
+        with self.connect(write=True) as db:
+            source = self._pet(db, key, pet_id)
+            existing = db.execute(
+                "SELECT data FROM pet_jobs WHERE id = ?", (str(upgrade_id),)
+            ).fetchone()
+            if existing is not None:
+                current = PetJob.model_validate_json(existing[0])
+                if (
+                    current.agent_key == key
+                    and current.parent_pet_id == pet_id
+                    and current.preserved_atlas_id is not None
+                    and not current.rejections
+                    and not current.preserved_row_repairs
+                ):
+                    return current
+                raise StorageError("This pet job ID is already in use", 409)
+            self._check_version(source, expected_version)
+            manifest = source.manifest
+            if manifest and manifest.sprite_version == 3:
+                raise StorageError("This pet already uses version 3.")
+            if (
+                source.origin != "generated"
+                or source.status != "ready"
+                or manifest is None
+                or manifest.sprite_version != 2
+                or manifest.base_asset_id is None
+            ):
+                raise StorageError(
+                    "Only a finished version 2 pet with saved original artwork can be upgraded."
+                )
+            self._require_no_other_active_pet(db, key, upgrade_id)
+            now = utc_now()
+            upgrade = PetJob(
+                id=upgrade_id,
+                trace_parent=carrier().get("traceparent"),
+                agent_key=key,
+                prompt=source.prompt,
+                reference_mode="template_strips",
+                total_steps=19,
+                completed_steps=1,
+                steps=[step for step in source.steps if step.name == "base"],
+                parent_pet_id=source.id,
+                preserved_atlas_id=manifest.atlas_asset_id,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            self._validate_pet_assets(db, key, upgrade)
+            self._save_pet(db, upgrade)
+            return upgrade
+
     def revise_pet(
         self,
         key: str,
@@ -1647,7 +1705,14 @@ class Repository:
                     )
             else:
                 rejected_names = set(frame_names)
-            if not rejected_names <= {step.name for step in source.steps}:
+            completed_names = {step.name for step in source.steps}
+            preserved_repairs = source.preserved_row_repairs.copy()
+            if source.preserved_atlas_id is not None:
+                for name in rejected_names & PET_FRAME_COUNTS.keys() - completed_names:
+                    if name not in preserved_repairs:
+                        preserved_repairs[name] = reason
+                        completed_names.add(name)
+            if not rejected_names <= completed_names:
                 raise StorageError("Only completed frames can be repaired")
             rejections = [
                 *source.rejections,
@@ -1665,6 +1730,7 @@ class Repository:
                 if (
                     current.agent_key == key
                     and current.parent_pet_id == source.id
+                    and current.preserved_row_repairs == preserved_repairs
                     and current.rejections == rejections
                     and current.prompt == source.prompt
                 ):
@@ -1679,7 +1745,11 @@ class Repository:
                 agent_key=key,
                 prompt=source.prompt,
                 reference_mode=source.reference_mode,
-                total_steps=source.total_steps,
+                total_steps=source.total_steps
+                + len(preserved_repairs)
+                - len(source.preserved_row_repairs),
+                preserved_atlas_id=source.preserved_atlas_id,
+                preserved_row_repairs=preserved_repairs,
                 parent_pet_id=source.id,
                 rejections=rejections,
                 steps=steps,
@@ -1777,6 +1847,8 @@ class Repository:
                 or value.reference_mode != current.reference_mode
                 or value.total_steps != current.total_steps
                 or value.parent_pet_id != current.parent_pet_id
+                or value.preserved_atlas_id != current.preserved_atlas_id
+                or value.preserved_row_repairs != current.preserved_row_repairs
                 or value.rejections != current.rejections
             ):
                 raise StorageError("Pet revision history is immutable", 409)

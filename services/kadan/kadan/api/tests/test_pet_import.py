@@ -49,7 +49,7 @@ def zipped(members):
     return output.getvalue()
 
 
-@pytest.mark.parametrize(("rows", "version"), [(9, 1), (11, 2)])
+@pytest.mark.parametrize(("rows", "version"), [(9, 1), (11, 2), (29, 3)])
 def test_atlas_version_follows_dimensions_and_is_reencoded(rows, version):
     atlas, detected = prepare_atlas(sheet(rows, format="PNG"))
     assert detected == version
@@ -180,3 +180,10 @@ def test_import_uploads_derived_atlas_then_records_ready_candidate():
         "ready",
         uuid5(PET_ID, "atlas"),
     )
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_v3_folder_and_zip_import(archive):
+    files = {"pet.json": pet_json(spriteVersionNumber=3), "spritesheet.webp": sheet(29)}
+    package = [("fox.zip", zipped(files))] if archive else list(files.items())
+    assert read_package(package).sprite_version == 3
