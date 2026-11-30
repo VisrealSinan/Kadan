@@ -7,6 +7,7 @@ import io
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
 
@@ -23,6 +24,7 @@ from ..api.pydantic_models.routines import serialize_routine_event_content
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 60
 HEARTBEAT_SECONDS = 15
+CANCEL_POLL_SECONDS = 1.0
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 TERMINAL = {"completed", "failed", "cancelled"}
 
@@ -437,23 +439,35 @@ class ImageJobs:
 
     async def heartbeat(self, job: ImageJob, work: asyncio.Task) -> None:
         try:
+            last_renewed = monotonic()
             while True:
-                await asyncio.sleep(HEARTBEAT_SECONDS)
+                poll = max(0.001, min(CANCEL_POLL_SECONDS, HEARTBEAT_SECONDS))
+                await asyncio.sleep(poll)
                 async with self.lock:
                     current = await self.owned(job)
                     if current.status == "cancelling":
                         work.cancel()
                         return
-                    await self.save(
-                        current,
-                        lease_expires_at=datetime.now(UTC)
-                        + timedelta(seconds=LEASE_SECONDS),
-                    )
+                    now = monotonic()
+                    if now - last_renewed >= HEARTBEAT_SECONDS:
+                        await self.save(
+                            current,
+                            lease_expires_at=datetime.now(UTC)
+                            + timedelta(seconds=LEASE_SECONDS),
+                        )
+                        last_renewed = now
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Image job lease renewal failed; stopping image work")
             work.cancel()
+
+    def _preempt_background_llm(self) -> None:
+        """Yield in-flight background LLM tasks so image generation can acquire memory."""
+        for attr in ("heartbeat", "memory_queue"):
+            component = getattr(self.services, attr, None)
+            if component is not None and hasattr(component, "preempt"):
+                component.preempt()
 
     async def stop_request(self, job: ImageJob) -> None:
         result = await self.services.json_request(
@@ -468,6 +482,8 @@ class ImageJobs:
             )
 
     async def process(self, job: ImageJob, *, recovering: bool = False) -> None:
+        if not recovering and job.status != "cancelling":
+            self._preempt_background_llm()
         # Keep work separate from the queue task so cancellation does not stop the queue.
         work = asyncio.create_task(
             self.recover(job) if recovering else self.generate(job)

@@ -305,6 +305,16 @@ class MemoryQueue:
             {run.conversation_id for run in active_runs},
         )
 
+    async def _has_active_image_jobs(self) -> bool:
+        try:
+            raw_jobs = await self.services.json_request(
+                "Tsuchi", "GET", "/api/image-jobs", params={"active": "true"}
+            )
+        except ServiceError as error:
+            logger.debug("Memory queue could not check active image jobs: %s", error)
+            return False
+        return isinstance(raw_jobs, list) and bool(raw_jobs)
+
     async def poll_once(self, now: datetime | None = None) -> int:
         current_time = now or datetime.now(UTC)
         self._next_idle_wait = None
@@ -314,6 +324,9 @@ class MemoryQueue:
 
         agent_keys = await self._resolve_agent_keys()
         if not agent_keys:
+            return 0
+
+        if await self._has_active_image_jobs():
             return 0
 
         active_agent_keys, active_conversation_ids = await self._active_run_sets()

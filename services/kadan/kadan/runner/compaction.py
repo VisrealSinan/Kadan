@@ -386,6 +386,16 @@ class IdleCompactor:
             if isinstance(item, dict) and isinstance(item.get("key"), str)
         ]
 
+    async def _has_active_image_jobs(self) -> bool:
+        try:
+            raw_jobs = await self.services.json_request(
+                "Tsuchi", "GET", "/api/image-jobs", params={"active": "true"}
+            )
+        except ServiceError as error:
+            logger.debug("Idle compaction could not check active image jobs: %s", error)
+            return False
+        return isinstance(raw_jobs, list) and bool(raw_jobs)
+
     async def poll_once(self, now: datetime | None = None) -> int:
         current_time = now or datetime.now(UTC)
         status = await self.services.inference_status()
@@ -394,6 +404,9 @@ class IdleCompactor:
 
         agent_keys = await self._resolve_agent_keys()
         if not agent_keys:
+            return 0
+
+        if await self._has_active_image_jobs():
             return 0
 
         raw_runs = await self.services.json_request("Tsuchi", "GET", "/api/agent-runs")

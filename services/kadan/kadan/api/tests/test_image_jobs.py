@@ -582,3 +582,40 @@ def test_unavailable_settlement_remains_pending_across_runner_restart():
         services.client.post.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def test_heartbeat_cancels_quickly_on_cancel_poll_interval(monkeypatch):
+    async def run():
+        services, images, job = setup()
+
+        async def cancel_pending(*args, **kwargs):
+            services.job = services.job.model_copy(
+                update={"status": "cancelling", "version": 2}
+            )
+            await asyncio.Event().wait()
+
+        services.client.post.side_effect = cancel_pending
+        await asyncio.wait_for(images.process(job), timeout=0.5)
+        assert services.job.status == "cancelled"
+        assert services.fences
+
+    monkeypatch.setattr("kadan.runner.image_jobs.HEARTBEAT_SECONDS", 60)
+    monkeypatch.setattr("kadan.runner.image_jobs.CANCEL_POLL_SECONDS", 0.005)
+    asyncio.run(run())
+
+
+def test_process_preempts_background_llm_loops_before_generation():
+    async def run():
+        services, images, job = setup()
+        preempted: list[str] = []
+        services.heartbeat = SimpleNamespace(
+            preempt=lambda: preempted.append("heartbeat")
+        )
+        services.memory_queue = SimpleNamespace(
+            preempt=lambda: preempted.append("memory_queue")
+        )
+        await images.process(job)
+        assert services.job.status == "completed"
+        assert preempted == ["heartbeat", "memory_queue"]
+
+    asyncio.run(run())

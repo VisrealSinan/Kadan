@@ -2137,3 +2137,64 @@ def test_read_at_remains_unset_when_inference_unavailable(boundary):
     assert boundary.current.status == "completed"
     assert boundary.current.error == "Hikari is offline."
     assert boundary.current.read_at is None
+
+
+def test_cancelled_image_event_settles_silently_without_inference_or_resubmission(
+    boundary,
+):
+    job_id = uuid4()
+    boundary.jobs[job_id] = ImageJob(
+        id=job_id,
+        agent_key="test",
+        run_id=uuid4(),
+        conversation_id=boundary.conversation.id,
+        prompt="Blue bird",
+        request_id=uuid4(),
+        event_run_id=boundary.current.id,
+        status="cancelled",
+        version=2,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    boundary.current = boundary.current.model_copy(
+        update={"trigger_job_id": job_id, "trigger_message_id": None}
+    )
+    boundary.controller.inference = Commands(
+        command("generate_image", prompt="Blue bird")
+    )
+    asyncio.run(boundary.controller.process(boundary.current))
+    assert boundary.current.status == "completed"
+    assert boundary.current.error is None
+    assert boundary.controller.inference.calls == []
+    assert boundary.deliveries == []
+    assert len(boundary.jobs) == 1
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_image_event_runs_exclude_generate_image_tool(boundary, status):
+    job_id = uuid4()
+    boundary.jobs[job_id] = ImageJob(
+        id=job_id,
+        agent_key="test",
+        run_id=uuid4(),
+        conversation_id=boundary.conversation.id,
+        prompt="Blue bird",
+        request_id=uuid4(),
+        event_run_id=boundary.current.id,
+        status=status,
+        asset_id=uuid4() if status == "completed" else None,
+        error="Worker failed" if status == "failed" else None,
+        version=1,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    event_run = boundary.current.model_copy(
+        update={"trigger_job_id": job_id, "trigger_message_id": None}
+    )
+    tool_names = {tool.name for tool in boundary.controller.bound_tools(event_run)}
+    assert "generate_image" not in tool_names
+    assert "send_message" in tool_names
+    normal_tool_names = {
+        tool.name for tool in boundary.controller.bound_tools(boundary.current)
+    }
+    assert "generate_image" in normal_tool_names
