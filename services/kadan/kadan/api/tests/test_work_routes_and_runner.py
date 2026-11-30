@@ -35,6 +35,7 @@ from kadan.work.contract import (
     HarnessAdapter,
     HarnessAuthStatus,
     HarnessAvailability,
+    HarnessError,
     HarnessModelInfo,
     HarnessSession,
     NormalizedEvent,
@@ -869,6 +870,189 @@ async def test_work_runner_reconciles_streamed_text_delta_with_final_assistant_m
             "Answer: " + "This is the reconciled final answer. " * 14
         )
         assert assistant[0].data == {}
+
+        await runner.close()
+
+
+class InterleavedAssistantReasoningHarnessSession(HarnessSession):
+    def __init__(self):
+        self._sid = "interleaved-sess-1"
+
+    @property
+    def session_id(self) -> str | None:
+        return self._sid
+
+    async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
+        yield NormalizedEvent(kind="session_started", session_id=self._sid)
+        yield NormalizedEvent(kind="text_delta", text="First answer chunk ")
+        yield NormalizedEvent(kind="reasoning_delta", text="Checking files.")
+        yield NormalizedEvent(kind="text_delta", text="Second answer chunk.")
+        yield NormalizedEvent(
+            kind="turn_completed",
+            text="First answer chunk Second answer chunk.",
+            terminal_status="completed",
+        )
+
+    async def interrupt(self) -> None:
+        pass
+
+    async def respond_pending(self, request_id: str, response: dict) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class InterleavedAssistantReasoningHarnessAdapter(ScriptedHarnessAdapter):
+    harness_id = "claude"
+    display_name = "Claude Code"
+
+    async def open_session(
+        self, config, services: LocalServices
+    ) -> InterleavedAssistantReasoningHarnessSession:
+        return InterleavedAssistantReasoningHarnessSession()
+
+
+@pytest.mark.anyio
+async def test_work_runner_finalizes_assistant_message_before_interleaved_reasoning(
+    tmp_path,
+):
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    transport = httpx.ASGITransport(app=tsuchi_app)
+
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    adapter = InterleavedAssistantReasoningHarnessAdapter()
+    registry = HarnessRegistry([adapter])
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=transport, base_url="http://tsuchi") as client,
+    ):
+        services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
+        services.work = WorkClient(services, registry=registry)
+        project = await services.work.create_project(
+            WorkProjectCreate(title="Repo", root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                title="Interleaved reasoning",
+                harness="claude",
+                prompt="Summarize the changes",
+            )
+        )
+
+        runner = WorkRunner(services)
+        await runner.reconcile_once()
+        for _ in range(60):
+            detail = await services.work.get_thread_detail(thread.id)
+            if detail.thread.run_status == "completed":
+                break
+            await asyncio.sleep(0.05)
+
+        assert detail.thread.run_status == "completed"
+
+        assistant = [
+            item for item in detail.activity if item.kind == "assistant_message"
+        ]
+        reasoning = [item for item in detail.activity if item.kind == "reasoning"]
+        assert len(assistant) == 2
+        assert len(reasoning) == 1
+        assert assistant[0].text == "First answer chunk "
+        assert assistant[0].data == {}
+        assert reasoning[0].text == "Checking files."
+        assert reasoning[0].data == {}
+        assert assistant[1].text == "Second answer chunk."
+        assert assistant[1].data == {}
+        assert assistant[0].position < reasoning[0].position < assistant[1].position
+
+        await runner.close()
+
+
+class FailingAssistantHarnessSession(HarnessSession):
+    def __init__(self):
+        self._sid = "failing-assistant-sess-1"
+
+    @property
+    def session_id(self) -> str | None:
+        return self._sid
+
+    async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
+        yield NormalizedEvent(kind="session_started", session_id=self._sid)
+        yield NormalizedEvent(
+            kind="text_delta", text="Partial answer before the failure."
+        )
+        raise HarnessError("harness exploded")
+
+    async def interrupt(self) -> None:
+        pass
+
+    async def respond_pending(self, request_id: str, response: dict) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class FailingAssistantHarnessAdapter(ScriptedHarnessAdapter):
+    harness_id = "claude"
+    display_name = "Claude Code"
+
+    async def open_session(
+        self, config, services: LocalServices
+    ) -> FailingAssistantHarnessSession:
+        return FailingAssistantHarnessSession()
+
+
+@pytest.mark.anyio
+async def test_work_runner_flushes_partial_assistant_text_before_error_row(tmp_path):
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    transport = httpx.ASGITransport(app=tsuchi_app)
+
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    adapter = FailingAssistantHarnessAdapter()
+    registry = HarnessRegistry([adapter])
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=transport, base_url="http://tsuchi") as client,
+    ):
+        services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
+        services.work = WorkClient(services, registry=registry)
+        project = await services.work.create_project(
+            WorkProjectCreate(title="Repo", root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                title="Failing run",
+                harness="claude",
+                prompt="Do the thing",
+            )
+        )
+
+        runner = WorkRunner(services)
+        await runner.reconcile_once()
+        for _ in range(60):
+            detail = await services.work.get_thread_detail(thread.id)
+            if detail.thread.run_status == "failed":
+                break
+            await asyncio.sleep(0.05)
+
+        assert detail.thread.run_status == "failed"
+
+        assistant = [
+            item for item in detail.activity if item.kind == "assistant_message"
+        ]
+        errors = [item for item in detail.activity if item.kind == "error"]
+        assert len(assistant) == 1
+        assert assistant[0].text == "Partial answer before the failure."
+        assert assistant[0].data == {}
+        assert len(errors) == 1
+        assert errors[0].text == "harness exploded"
+        assert assistant[0].position < errors[0].position
 
         await runner.close()
 
