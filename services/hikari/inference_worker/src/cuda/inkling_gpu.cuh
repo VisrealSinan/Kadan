@@ -463,6 +463,65 @@ __device__ inline float load_q8_0_soa_quarter(
     return d;
 }
 
+// Warp-local 32-element Q8_0 quantization & store (32 contiguous lanes -> 1 Q8Block).
+__device__ inline void warp_quantize_q8_store(float v, Q8Block* dst_blk) {
+    const unsigned lane = threadIdx.x & 31u;
+    float amax = fabsf(v);
+#pragma unroll
+    for (unsigned off = 16; off; off >>= 1)
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+    const float d = amax * (1.0f / 127.0f);
+    const float inv_d = amax > 0.0f ? (127.0f / amax) : 0.0f;
+    const int qi = max(-127, min(127, __float2int_rn(v * inv_d)));
+    const unsigned byte_val = static_cast<unsigned>(qi) & 0xffu;
+    const unsigned b1 = __shfl_down_sync(0xffffffffu, byte_val, 1);
+    const unsigned b2 = __shfl_down_sync(0xffffffffu, byte_val, 2);
+    const unsigned b3 = __shfl_down_sync(0xffffffffu, byte_val, 3);
+    if (lane == 0u)
+        dst_blk->d = d;
+    if ((lane & 3u) == 0u) {
+        dst_blk->qs[lane >> 2] =
+            static_cast<std::int32_t>(byte_val | (b1 << 8) | (b2 << 16) | (b3 << 24));
+    }
+}
+
+// 1-lane-per-block LDG.128 (uint4) IQ4_NL dot product against 1 Q8Block:
+// 16-byte coalesced load + 8 hardware PRMT unpacks + 8 __dp4a + 1 FP32 scale!
+__device__ inline float iq4nl_dot_q8_blk(
+    const unsigned char* qs_row, const __half* sc_row, unsigned b, const Q8Block& xb
+) {
+    const uint4 v = reinterpret_cast<const uint4*>(qs_row)[b];
+    const float wd = __half2float(sc_row[b]);
+    int32_t acc = __dp4a(iq4nl_unpack4(v.x), xb.qs[0], 0);
+    acc = __dp4a(iq4nl_unpack4(v.x >> 4), xb.qs[4], acc);
+    acc = __dp4a(iq4nl_unpack4(v.y), xb.qs[1], acc);
+    acc = __dp4a(iq4nl_unpack4(v.y >> 4), xb.qs[5], acc);
+    acc = __dp4a(iq4nl_unpack4(v.z), xb.qs[2], acc);
+    acc = __dp4a(iq4nl_unpack4(v.z >> 4), xb.qs[6], acc);
+    acc = __dp4a(iq4nl_unpack4(v.w), xb.qs[3], acc);
+    acc = __dp4a(iq4nl_unpack4(v.w >> 4), xb.qs[7], acc);
+    return (wd * xb.d) * float(acc);
+}
+
+// 1-lane-per-block LDG.128x2 (uint4) Q8_0 dot product against 1 Q8Block.
+__device__ inline float q8_0_dot_q8_blk(
+    const unsigned char* qs_row, const __half* sc_row, unsigned b, const Q8Block& xb
+) {
+    const auto* q4 = reinterpret_cast<const uint4*>(qs_row);
+    const uint4 v0 = q4[b * 2u];
+    const uint4 v1 = q4[b * 2u + 1u];
+    const float wd = __half2float(sc_row[b]);
+    int32_t acc = __dp4a(static_cast<int32_t>(v0.x), xb.qs[0], 0);
+    acc = __dp4a(static_cast<int32_t>(v0.y), xb.qs[1], acc);
+    acc = __dp4a(static_cast<int32_t>(v0.z), xb.qs[2], acc);
+    acc = __dp4a(static_cast<int32_t>(v0.w), xb.qs[3], acc);
+    acc = __dp4a(static_cast<int32_t>(v1.x), xb.qs[4], acc);
+    acc = __dp4a(static_cast<int32_t>(v1.y), xb.qs[5], acc);
+    acc = __dp4a(static_cast<int32_t>(v1.z), xb.qs[6], acc);
+    acc = __dp4a(static_cast<int32_t>(v1.w), xb.qs[7], acc);
+    return (wd * xb.d) * float(acc);
+}
+
 // Cooperatively loads `n_blocks` Q8Blocks into shared memory (9 int32/block).
 __device__ inline void
 load_q8_shared(const Q8Block* __restrict__ src, Q8Block* dst, unsigned n_blocks) {
@@ -526,30 +585,45 @@ __global__ void inkling_matvec_kernel(
             }
         }
     } else {
-        const unsigned grp = lane >> 2;  // 0..7
-        const unsigned sub = lane & 3u;  // 0..3
         const __half* sc_row = scales + std::size_t(col) * n_blocks;
         const Q8Block* x_src = (MaxRows == 1 && n_blocks <= 144u)
                                    ? static_cast<const Q8Block*>(s_x)
                                    : x_q8;
-        for (unsigned b = grp; b < n_blocks; b += 8u) {
-            int32_t w0, w1;
-            const float wd = (Kind == kWKindIQ4_NL)
-                                 ? load_iq4nl_soa_quarter(wrow, sc_row, b, sub, w0, w1)
-                                 : load_q8_0_soa_quarter(wrow, sc_row, b, sub, w0, w1);
+        if (n_blocks >= 32u) {
+            for (unsigned b = lane; b < n_blocks; b += 32u) {
 #pragma unroll
-            for (unsigned r = 0; r < MaxRows; ++r) {
-                if (MaxRows == 1 || r < rows) {
-                    const Q8Block& xb = x_src[std::size_t(r) * n_blocks + b];
-                    int32_t acc;
-                    if constexpr (Kind == kWKindIQ4_NL) {
-                        acc = __dp4a(w0, xb.qs[sub], 0);
-                        acc = __dp4a(w1, xb.qs[sub + 4u], acc);
-                    } else {
-                        acc = __dp4a(w0, xb.qs[sub * 2u], 0);
-                        acc = __dp4a(w1, xb.qs[sub * 2u + 1u], acc);
+                for (unsigned r = 0; r < MaxRows; ++r) {
+                    if (MaxRows == 1 || r < rows) {
+                        const Q8Block& xb = x_src[std::size_t(r) * n_blocks + b];
+                        sums[r] += (Kind == kWKindIQ4_NL)
+                                       ? iq4nl_dot_q8_blk(wrow, sc_row, b, xb)
+                                       : q8_0_dot_q8_blk(wrow, sc_row, b, xb);
                     }
-                    sums[r] = fmaf(wd * xb.d, float(acc), sums[r]);
+                }
+            }
+        } else {
+            const unsigned grp = lane >> 2;  // 0..7
+            const unsigned sub = lane & 3u;  // 0..3
+            for (unsigned b = grp; b < n_blocks; b += 8u) {
+                int32_t w0, w1;
+                const float wd =
+                    (Kind == kWKindIQ4_NL)
+                        ? load_iq4nl_soa_quarter(wrow, sc_row, b, sub, w0, w1)
+                        : load_q8_0_soa_quarter(wrow, sc_row, b, sub, w0, w1);
+#pragma unroll
+                for (unsigned r = 0; r < MaxRows; ++r) {
+                    if (MaxRows == 1 || r < rows) {
+                        const Q8Block& xb = x_src[std::size_t(r) * n_blocks + b];
+                        int32_t acc;
+                        if constexpr (Kind == kWKindIQ4_NL) {
+                            acc = __dp4a(w0, xb.qs[sub], 0);
+                            acc = __dp4a(w1, xb.qs[sub + 4u], acc);
+                        } else {
+                            acc = __dp4a(w0, xb.qs[sub * 2u], 0);
+                            acc = __dp4a(w1, xb.qs[sub * 2u + 1u], acc);
+                        }
+                        sums[r] = fmaf(wd * xb.d, float(acc), sums[r]);
+                    }
                 }
             }
         }
@@ -576,87 +650,223 @@ struct DecodeProjEntry {
     unsigned out_dim;
     unsigned col_offset;
     int kind;
+    unsigned x_slot;
 };
 
 struct FusedDecodeProjArgs {
-    DecodeProjEntry entries[6];
-    const Q8Block* x_q8;
-    const float* x_f32;
+    DecodeProjEntry entries[8];
+    const Q8Block* x_q8[3];
+    const float* x_f32[3];
     unsigned count;
+    unsigned n_inputs;
     unsigned in_dim;
     unsigned total_cols;
 };
 
 // Fused multi-matrix single-row decode projection megakernel:
-// Projects up to 6 matrices sharing the same input vector in one kernel launch,
-// loading x_q8 once into shared memory with zero warp divergence (1 warp = 1 column).
+// Projects up to 8 matrices across 1..3 input vectors (e.g.
+// Q/R/sink/gate/K/k_dyn/V/v_dyn) in ONE launch using LDG.128 (uint4) 1-lane-per-block
+// IQ4_NL/Q8_0 dot products.
 __global__ void inkling_fused_decode_proj_kernel(FusedDecodeProjArgs args) {
-    __shared__ Q8Block s_x[144];
+    __shared__ Q8Block s_x[216];
     const unsigned n_blocks = args.in_dim >> 5;
-    if (args.x_q8 && n_blocks <= 144u)
-        load_q8_shared(args.x_q8, s_x, n_blocks);
+    const bool use_smem = (args.n_inputs * n_blocks <= 216u);
+    if (use_smem) {
+        for (unsigned inp = 0u; inp < args.n_inputs; ++inp) {
+            if (args.x_q8[inp]) {
+                const auto* s = reinterpret_cast<const std::int32_t*>(args.x_q8[inp]);
+                auto* d = reinterpret_cast<std::int32_t*>(s_x + inp * n_blocks);
+                const unsigned total_words =
+                    n_blocks * (sizeof(Q8Block) / sizeof(std::int32_t));
+                for (unsigned i = threadIdx.x; i < total_words; i += blockDim.x)
+                    d[i] = s[i];
+            }
+        }
+        __syncthreads();
+    }
 
-    const unsigned global_col = blockIdx.x * 4u + (threadIdx.x >> 5);
-    if (global_col >= args.total_cols)
+    const unsigned pair_col = (blockIdx.x * 4u + (threadIdx.x >> 5)) * 2u;
+    if (pair_col >= args.total_cols)
         return;
 
     unsigned idx = 0u;
     for (unsigned i = 1u; i < args.count; ++i) {
-        if (global_col >= args.entries[i].col_offset)
+        if (pair_col >= args.entries[i].col_offset)
             idx = i;
     }
     const DecodeProjEntry& e = args.entries[idx];
-    const unsigned col = global_col - e.col_offset;
+    const unsigned col0 = pair_col - e.col_offset;
+    const bool has_c1 = (col0 + 1u) < e.out_dim;
     const unsigned lane = threadIdx.x & 31u;
-    const unsigned char* wrow = e.qs + std::size_t(col) * e.qs_row_bytes;
-    float sum = 0.0f;
+    const unsigned char* wrow0 = e.qs + std::size_t(col0) * e.qs_row_bytes;
+    const unsigned char* wrow1 =
+        has_c1 ? (e.qs + std::size_t(col0 + 1u) * e.qs_row_bytes) : wrow0;
+    float sum0 = 0.0f, sum1 = 0.0f;
 
     if (e.kind == kWKindF32) {
-        const auto* wf = reinterpret_cast<const float4*>(wrow);
-        const auto* xf = reinterpret_cast<const float4*>(args.x_f32);
+        const auto* wf0 = reinterpret_cast<const float4*>(wrow0);
+        const auto* wf1 = reinterpret_cast<const float4*>(wrow1);
+        const auto* xf = reinterpret_cast<const float4*>(args.x_f32[e.x_slot]);
         const unsigned n_vec = args.in_dim >> 2;
         for (unsigned v = lane; v < n_vec; v += 32u) {
-            const float4 w = wf[v], x = xf[v];
-            sum = fmaf(w.x, x.x, sum);
-            sum = fmaf(w.y, x.y, sum);
-            sum = fmaf(w.z, x.z, sum);
-            sum = fmaf(w.w, x.w, sum);
-        }
-    } else if (e.kind == kWKindIQ4_NL) {
-        const unsigned grp = lane >> 2;
-        const unsigned sub = lane & 3u;
-        const __half* sc_row = e.scales + std::size_t(col) * n_blocks;
-        const Q8Block* x_src =
-            (n_blocks <= 144u) ? static_cast<const Q8Block*>(s_x) : args.x_q8;
-        for (unsigned b = grp; b < n_blocks; b += 8u) {
-            int32_t w0, w1;
-            const float wd = load_iq4nl_soa_quarter(wrow, sc_row, b, sub, w0, w1);
-            const Q8Block& xb = x_src[b];
-            int32_t acc = __dp4a(w0, xb.qs[sub], 0);
-            acc = __dp4a(w1, xb.qs[sub + 4u], acc);
-            sum = fmaf(wd * xb.d, float(acc), sum);
+            const float4 x = xf[v], w0 = wf0[v];
+            sum0 = fmaf(
+                w0.x, x.x, fmaf(w0.y, x.y, fmaf(w0.z, x.z, fmaf(w0.w, x.w, sum0)))
+            );
+            if (has_c1) {
+                const float4 w1 = wf1[v];
+                sum1 = fmaf(
+                    w1.x, x.x, fmaf(w1.y, x.y, fmaf(w1.z, x.z, fmaf(w1.w, x.w, sum1)))
+                );
+            }
         }
     } else {
-        const unsigned grp = lane >> 2;
-        const unsigned sub = lane & 3u;
-        const __half* sc_row = e.scales + std::size_t(col) * n_blocks;
+        const __half* sc0 = e.scales + std::size_t(col0) * n_blocks;
+        const __half* sc1 =
+            has_c1 ? (e.scales + std::size_t(col0 + 1u) * n_blocks) : sc0;
         const Q8Block* x_src =
-            (n_blocks <= 144u) ? static_cast<const Q8Block*>(s_x) : args.x_q8;
-        for (unsigned b = grp; b < n_blocks; b += 8u) {
-            int32_t w0, w1;
-            const float wd = load_q8_0_soa_quarter(wrow, sc_row, b, sub, w0, w1);
-            const Q8Block& xb = x_src[b];
-            int32_t acc = __dp4a(w0, xb.qs[sub * 2u], 0);
-            acc = __dp4a(w1, xb.qs[sub * 2u + 1u], acc);
-            sum = fmaf(wd * xb.d, float(acc), sum);
+            use_smem ? (s_x + e.x_slot * n_blocks) : args.x_q8[e.x_slot];
+        if (n_blocks >= 32u) {
+            if (e.kind == kWKindIQ4_NL) {
+                for (unsigned b = lane; b < n_blocks; b += 32u) {
+                    const Q8Block xb = x_src[b];
+                    sum0 += iq4nl_dot_q8_blk(wrow0, sc0, b, xb);
+                    if (has_c1)
+                        sum1 += iq4nl_dot_q8_blk(wrow1, sc1, b, xb);
+                }
+            } else {
+                for (unsigned b = lane; b < n_blocks; b += 32u) {
+                    const Q8Block xb = x_src[b];
+                    sum0 += q8_0_dot_q8_blk(wrow0, sc0, b, xb);
+                    if (has_c1)
+                        sum1 += q8_0_dot_q8_blk(wrow1, sc1, b, xb);
+                }
+            }
+        } else {
+            const unsigned grp = lane >> 2;
+            const unsigned sub = lane & 3u;
+            for (unsigned b = grp; b < n_blocks; b += 8u) {
+                const Q8Block xb = x_src[b];
+                auto eval_row = [&](const unsigned char* wr,
+                                    const __half* sc) -> float {
+                    int32_t w0, w1;
+                    const float wd =
+                        (e.kind == kWKindIQ4_NL)
+                            ? load_iq4nl_soa_quarter(wr, sc, b, sub, w0, w1)
+                            : load_q8_0_soa_quarter(wr, sc, b, sub, w0, w1);
+                    int32_t acc;
+                    if (e.kind == kWKindIQ4_NL) {
+                        acc = __dp4a(w0, xb.qs[sub], 0);
+                        acc = __dp4a(w1, xb.qs[sub + 4u], acc);
+                    } else {
+                        acc = __dp4a(w0, xb.qs[sub * 2u], 0);
+                        acc = __dp4a(w1, xb.qs[sub * 2u + 1u], acc);
+                    }
+                    return wd * xb.d * float(acc);
+                };
+                sum0 += eval_row(wrow0, sc0);
+                if (has_c1)
+                    sum1 += eval_row(wrow1, sc1);
+            }
         }
     }
 
 #pragma unroll
-    for (unsigned off = 16; off; off >>= 1)
-        sum += __shfl_down_sync(0xffffffffu, sum, off);
-    if (lane == 0u)
-        e.out[col] = sum;
+    for (unsigned off = 16; off; off >>= 1) {
+        sum0 += __shfl_down_sync(0xffffffffu, sum0, off);
+        sum1 += __shfl_down_sync(0xffffffffu, sum1, off);
+    }
+    if (lane == 0u) {
+        e.out[col0] = sum0;
+        if (has_c1)
+            e.out[col0 + 1u] = sum1;
+    }
+}
+
+// Fused decode wo (2304 x 3072) + attn_post_conv (+ optional residual add or
+// 6-layer block push). 2 cols/warp (8 cols/CTA) for 2x LDG.128 ILP and 2x s_x reuse.
+template <int Kind>
+__global__ void inkling_wo_postconv_decode_kernel(
+    const unsigned char* __restrict__ qs,
+    const __half* __restrict__ scales,
+    const Q8Block* __restrict__ x_q8,
+    const float* __restrict__ x_f32,
+    std::size_t qs_row_bytes,
+    const float* __restrict__ w0,
+    const float* __restrict__ w1,
+    const float* __restrict__ w2,
+    const float* __restrict__ w3,
+    float* __restrict__ conv_state,
+    const float* __restrict__ cur_in,
+    float* __restrict__ block_push_dst,  // non-null when ip % 6 == 0
+    float* __restrict__ ffn_inp,
+    float post_conv_scale
+) {
+    constexpr unsigned n_blocks = G::n_embd_q >> 5;
+    __shared__ Q8Block s_x[Kind != kWKindF32 ? n_blocks : 1];
+    if constexpr (Kind != kWKindF32)
+        load_q8_shared(x_q8, s_x, n_blocks);
+
+    const unsigned col0 = (blockIdx.x * 4u + (threadIdx.x >> 5)) * 2u;
+    if (col0 >= G::n_embd)
+        return;
+    const unsigned lane = threadIdx.x & 31u;
+    const unsigned char* wrow0 = qs + std::size_t(col0) * qs_row_bytes;
+    const unsigned char* wrow1 = qs + std::size_t(col0 + 1u) * qs_row_bytes;
+    float sum0 = 0.0f, sum1 = 0.0f;
+    if constexpr (Kind == kWKindF32) {
+        const auto* wf0 = reinterpret_cast<const float4*>(wrow0);
+        const auto* wf1 = reinterpret_cast<const float4*>(wrow1);
+        const auto* xf = reinterpret_cast<const float4*>(x_f32);
+        for (unsigned v = lane; v < (G::n_embd_q >> 2); v += 32u) {
+            const float4 x = xf[v], wa = wf0[v], wb = wf1[v];
+            sum0 = fmaf(
+                wa.x, x.x, fmaf(wa.y, x.y, fmaf(wa.z, x.z, fmaf(wa.w, x.w, sum0)))
+            );
+            sum1 = fmaf(
+                wb.x, x.x, fmaf(wb.y, x.y, fmaf(wb.z, x.z, fmaf(wb.w, x.w, sum1)))
+            );
+        }
+    } else {
+        const __half* sc0 = scales + std::size_t(col0) * n_blocks;
+        const __half* sc1 = scales + std::size_t(col0 + 1u) * n_blocks;
+#pragma unroll
+        for (unsigned b = lane; b < n_blocks; b += 32u) {
+            const Q8Block xb = s_x[b];
+            if constexpr (Kind == kWKindIQ4_NL) {
+                sum0 += iq4nl_dot_q8_blk(wrow0, sc0, b, xb);
+                sum1 += iq4nl_dot_q8_blk(wrow1, sc1, b, xb);
+            } else {
+                sum0 += q8_0_dot_q8_blk(wrow0, sc0, b, xb);
+                sum1 += q8_0_dot_q8_blk(wrow1, sc1, b, xb);
+            }
+        }
+    }
+#pragma unroll
+    for (unsigned off = 16; off; off >>= 1) {
+        sum0 += __shfl_down_sync(0xffffffffu, sum0, off);
+        sum1 += __shfl_down_sync(0xffffffffu, sum1, off);
+    }
+    if (lane == 0u) {
+        auto commit = [&](unsigned col, float s) {
+            float* hist = conv_state + std::size_t(col) * 3u;
+            const float h0 = hist[0], h1 = hist[1], h2 = hist[2];
+            const float acc = h0 * w0[col] + h1 * w1[col] + h2 * w2[col] + s * w3[col];
+            const float y = (s + acc) * post_conv_scale;
+            hist[0] = h1;
+            hist[1] = h2;
+            hist[2] = s;
+            const float cin = cur_in[col];
+            if (block_push_dst) {
+                block_push_dst[col] = cin;
+                ffn_inp[col] = y;
+            } else {
+                ffn_inp[col] = cin + y;
+            }
+        };
+        commit(col0, sum0);
+        commit(col0 + 1u, sum1);
+    }
 }
 
 // Fused final output head (200058 x 2304, chunked across <=16 MiB SoA slices)
@@ -677,59 +887,74 @@ __global__ void inkling_output_softcap_kernel(
     if constexpr (Kind != kWKindF32)
         load_q8_shared(x_q8, s_x, n_blocks);
 
-    const unsigned idx = blockIdx.x * 4u + (threadIdx.x >> 5);
-    if (idx >= out_dim)
+    const unsigned idx0 = (blockIdx.x * 4u + (threadIdx.x >> 5)) * 2u;
+    if (idx0 >= out_dim)
         return;
-    const unsigned col = subset_ids ? subset_ids[idx] : idx;
+    const bool has1 = (idx0 + 1u) < out_dim;
+    const unsigned col0 = subset_ids ? subset_ids[idx0] : idx0;
+    const unsigned col1 =
+        has1 ? (subset_ids ? subset_ids[idx0 + 1u] : (idx0 + 1u)) : col0;
     const unsigned lane = threadIdx.x & 31u;
-    unsigned lo = 0, hi = n_chunks;
-    while (hi - lo > 1u) {
-        const unsigned mid = (lo + hi) >> 1;
-        if (chunks[mid].first_row <= col)
-            lo = mid;
-        else
-            hi = mid;
-    }
-    const OutputChunkDesc ch = chunks[lo];
-    const unsigned local_row = col - ch.first_row;
-    const unsigned char* wrow = ch.qs + std::size_t(local_row) * qs_row_bytes;
-    float sum = 0.0f;
+    auto find_chunk = [&](unsigned col) -> OutputChunkDesc {
+        unsigned lo = 0, hi = n_chunks;
+        while (hi - lo > 1u) {
+            const unsigned mid = (lo + hi) >> 1;
+            if (chunks[mid].first_row <= col)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return chunks[lo];
+    };
+    const OutputChunkDesc ch0 = find_chunk(col0);
+    const OutputChunkDesc ch1 = has1 ? find_chunk(col1) : ch0;
+    const unsigned lr0 = col0 - ch0.first_row;
+    const unsigned lr1 = col1 - ch1.first_row;
+    const unsigned char* wrow0 = ch0.qs + std::size_t(lr0) * qs_row_bytes;
+    const unsigned char* wrow1 = ch1.qs + std::size_t(lr1) * qs_row_bytes;
+    float sum0 = 0.0f, sum1 = 0.0f;
     if constexpr (Kind == kWKindF32) {
-        const auto* wf = reinterpret_cast<const float4*>(wrow);
+        const auto* wf0 = reinterpret_cast<const float4*>(wrow0);
+        const auto* wf1 = reinterpret_cast<const float4*>(wrow1);
         const auto* xf = reinterpret_cast<const float4*>(x_f32);
         for (unsigned v = lane; v < (G::n_embd >> 2); v += 32u) {
-            const float4 w = wf[v], x = xf[v];
-            sum = fmaf(w.x, x.x, sum);
-            sum = fmaf(w.y, x.y, sum);
-            sum = fmaf(w.z, x.z, sum);
-            sum = fmaf(w.w, x.w, sum);
+            const float4 x = xf[v], w0 = wf0[v];
+            sum0 = fmaf(
+                w0.x, x.x, fmaf(w0.y, x.y, fmaf(w0.z, x.z, fmaf(w0.w, x.w, sum0)))
+            );
+            if (has1) {
+                const float4 w1 = wf1[v];
+                sum1 = fmaf(
+                    w1.x, x.x, fmaf(w1.y, x.y, fmaf(w1.z, x.z, fmaf(w1.w, x.w, sum1)))
+                );
+            }
         }
     } else {
-        const unsigned grp = lane >> 2;
-        const unsigned sub = lane & 3u;
-        const __half* sc_row = ch.scales + std::size_t(local_row) * n_blocks;
-        for (unsigned b = grp; b < n_blocks; b += 8u) {
-            int32_t w0, w1;
-            const float wd = (Kind == kWKindIQ4_NL)
-                                 ? load_iq4nl_soa_quarter(wrow, sc_row, b, sub, w0, w1)
-                                 : load_q8_0_soa_quarter(wrow, sc_row, b, sub, w0, w1);
-            const Q8Block& xb = s_x[b];
-            int32_t acc;
+        const __half* sc0 = ch0.scales + std::size_t(lr0) * n_blocks;
+        const __half* sc1 = ch1.scales + std::size_t(lr1) * n_blocks;
+        for (unsigned b = lane; b < n_blocks; b += 32u) {
+            const Q8Block xb = s_x[b];
             if constexpr (Kind == kWKindIQ4_NL) {
-                acc = __dp4a(w0, xb.qs[sub], 0);
-                acc = __dp4a(w1, xb.qs[sub + 4u], acc);
+                sum0 += iq4nl_dot_q8_blk(wrow0, sc0, b, xb);
+                if (has1)
+                    sum1 += iq4nl_dot_q8_blk(wrow1, sc1, b, xb);
             } else {
-                acc = __dp4a(w0, xb.qs[sub * 2u], 0);
-                acc = __dp4a(w1, xb.qs[sub * 2u + 1u], acc);
+                sum0 += q8_0_dot_q8_blk(wrow0, sc0, b, xb);
+                if (has1)
+                    sum1 += q8_0_dot_q8_blk(wrow1, sc1, b, xb);
             }
-            sum = fmaf(wd * xb.d, float(acc), sum);
         }
     }
 #pragma unroll
-    for (unsigned off = 16; off; off >>= 1)
-        sum += __shfl_down_sync(0xffffffffu, sum, off);
-    if (lane == 0u)
-        logits[idx] = kFinalSoftcap * tanhf(sum * (1.0f / kFinalSoftcap));
+    for (unsigned off = 16; off; off >>= 1) {
+        sum0 += __shfl_down_sync(0xffffffffu, sum0, off);
+        sum1 += __shfl_down_sync(0xffffffffu, sum1, off);
+    }
+    if (lane == 0u) {
+        logits[idx0] = kFinalSoftcap * tanhf(sum0 * (1.0f / kFinalSoftcap));
+        if (has1)
+            logits[idx0 + 1u] = kFinalSoftcap * tanhf(sum1 * (1.0f / kFinalSoftcap));
+    }
 }
 
 // 2-stage GPU argmax + finiteness check over logits[0..n-1] (lowest-index tie break).
@@ -875,13 +1100,16 @@ __global__ void inkling_argmax_stage2_kernel(
 __global__ void inkling_rms_norm_2304_kernel(
     const float* __restrict__ src,
     const float* __restrict__ weight,
-    float* __restrict__ dst
+    float* __restrict__ dst,
+    Q8Block* __restrict__ dst_q8 = nullptr
 ) {
     __shared__ float s_red[8];
     const unsigned row = blockIdx.x;
     const unsigned t = threadIdx.x;
+    const unsigned warp = t >> 5;
     const float* x = src + std::size_t(row) * G::n_embd;
     float* y = dst + std::size_t(row) * G::n_embd;
+    Q8Block* yq = dst_q8 ? (dst_q8 + std::size_t(row) * (G::n_embd >> 5)) : nullptr;
     float reg[9];
     float sq = 0.0f;
 #pragma unroll
@@ -894,13 +1122,17 @@ __global__ void inkling_rms_norm_2304_kernel(
 #pragma unroll
     for (unsigned j = 0; j < 9; ++j) {
         const unsigned idx = t + j * 256u;
-        y[idx] = reg[j] * inv * weight[idx];
+        const float outv = reg[j] * inv * weight[idx];
+        y[idx] = outv;
+        if (yq)
+            warp_quantize_q8_store(outv, yq + j * 8u + warp);
     }
 }
 
 struct MixStatesArgs {
     const float* states[5];
     float* outputs[4];
+    Q8Block* outputs_q8[4];
     const float* norm_w[4];
     const float* query;
     unsigned n_states;
@@ -908,13 +1140,14 @@ struct MixStatesArgs {
     unsigned row_offset;  // non-zero for final output head (last row only)
 };
 
-// Fused block-attention residual mixing + optional per-query RMSNorm.
-// Grid: rows blocks, Block: 256 threads (9 elements/thread = 2304 exact).
+// Fused block-attention residual mixing + optional per-query RMSNorm + optional Q8
+// store. Grid: rows blocks, Block: 256 threads (9 elements/thread = 2304 exact).
 __global__ void inkling_mix_states_norm_kernel(MixStatesArgs args) {
     __shared__ float s_red[8];
     const unsigned row = blockIdx.x;
     const unsigned src_row = args.row_offset + row;
     const unsigned t = threadIdx.x;
+    const unsigned warp = t >> 5;
 
     float ns[5][9];
     for (unsigned s = 0; s < args.n_states; ++s) {
@@ -982,9 +1215,223 @@ __global__ void inkling_mix_states_norm_kernel(MixStatesArgs args) {
             }
         }
         float* dst = args.outputs[q] + std::size_t(row) * G::n_embd;
+        Q8Block* dst_q8 =
+            args.outputs_q8[q]
+                ? (args.outputs_q8[q] + std::size_t(row) * (G::n_embd >> 5))
+                : nullptr;
 #pragma unroll
-        for (unsigned j = 0; j < 9; ++j)
+        for (unsigned j = 0; j < 9; ++j) {
             dst[t + j * 256u] = outv[j];
+            if (dst_q8)
+                warp_quantize_q8_store(outv[j], dst_q8 + j * 8u + warp);
+        }
+    }
+}
+
+struct CtrlDecodeArgs {
+    const float* src[3];
+    const float* msg[3];
+    float* blended[3];
+    float* dst[3];
+    Q8Block* dst_q8[3];
+    const float* norm_w[3];
+    const unsigned char* down_qs[3];
+    const __half* down_sc[3];
+    std::size_t down_rb[3];
+    int down_kind[3];
+    const unsigned char* gain_qs[3];
+    const __half* gain_sc[3];
+    std::size_t gain_rb[3];
+    int gain_kind[3];
+    const unsigned char* forget_qs[3];
+    const __half* forget_sc[3];
+    std::size_t forget_rb[3];
+    int forget_kind[3];
+    float* gate_buf;  // [count, 128]
+    unsigned count;
+};
+
+// Fused decode loop-control stage 1: RMSNorm(src)||RMSNorm(msg) -> SMEM Q8 -> m_down!
+// Processes all `count` targets (3 for Q/K/V, 1 for FFN) in ONE launch.
+// Grid: dim3(128/8 = 16, count), Block: 256 threads (8 warps = 8 cols).
+template <bool IsF32>
+__global__ void inkling_ctrl_down_decode_kernel(CtrlDecodeArgs args) {
+    __shared__ float s_red[8];
+    __shared__ Q8Block s_x[IsF32 ? 1 : 144];
+    __shared__ float s_f[IsF32 ? 4608 : 1];
+    const unsigned k = blockIdx.y;
+    const unsigned t = threadIdx.x;
+    const unsigned warp = t >> 5;
+    const unsigned lane = t & 31u;
+    const unsigned col = blockIdx.x * 8u + warp;
+
+    const float* a = args.src[k];
+    const float* b = args.msg[k];
+    float ra[9], rb[9];
+    float sqa = 0.0f, sqb = 0.0f;
+#pragma unroll
+    for (unsigned j = 0; j < 9; ++j) {
+        const unsigned idx = t + j * 256u;
+        ra[j] = a[idx];
+        rb[j] = b[idx];
+        sqa = fmaf(ra[j], ra[j], sqa);
+        sqb = fmaf(rb[j], rb[j], sqb);
+    }
+    const float inv_a = rsqrtf(block_sum_256(sqa, s_red) * (1.0f / 2304.0f) + kRmsEps);
+    const float inv_b = rsqrtf(block_sum_256(sqb, s_red) * (1.0f / 2304.0f) + kRmsEps);
+
+    if constexpr (IsF32) {
+#pragma unroll
+        for (unsigned j = 0; j < 9; ++j) {
+            const unsigned idx = t + j * 256u;
+            s_f[idx] = ra[j] * inv_a;
+            s_f[G::n_embd + idx] = rb[j] * inv_b;
+        }
+        __syncthreads();
+        if (col >= G::loop_gate_rank)
+            return;
+        const auto* wf = reinterpret_cast<const float4*>(
+            args.down_qs[k] + std::size_t(col) * args.down_rb[k]
+        );
+        const auto* xf = reinterpret_cast<const float4*>(s_f);
+        float sum = 0.0f;
+        for (unsigned v = lane; v < (2 * G::n_embd) >> 2; v += 32u) {
+            const float4 w = wf[v], x = xf[v];
+            sum = fmaf(w.x, x.x, sum);
+            sum = fmaf(w.y, x.y, sum);
+            sum = fmaf(w.z, x.z, sum);
+            sum = fmaf(w.w, x.w, sum);
+        }
+#pragma unroll
+        for (unsigned off = 16; off; off >>= 1)
+            sum += __shfl_down_sync(0xffffffffu, sum, off);
+        if (lane == 0u)
+            args.gate_buf[k * G::loop_gate_rank + col] = sum;
+    } else {
+#pragma unroll
+        for (unsigned j = 0; j < 9; ++j) {
+            warp_quantize_q8_store(ra[j] * inv_a, s_x + j * 8u + warp);
+            warp_quantize_q8_store(rb[j] * inv_b, s_x + 72u + j * 8u + warp);
+        }
+        __syncthreads();
+        if (col >= G::loop_gate_rank)
+            return;
+
+        const unsigned char* wrow =
+            args.down_qs[k] + std::size_t(col) * args.down_rb[k];
+        const __half* sc_row = args.down_sc[k] + std::size_t(col) * 144u;
+        float sum = 0.0f;
+        if (args.down_kind[k] == kWKindIQ4_NL) {
+            for (unsigned blk = lane; blk < 144u; blk += 32u)
+                sum += iq4nl_dot_q8_blk(wrow, sc_row, blk, s_x[blk]);
+        } else {
+            for (unsigned blk = lane; blk < 144u; blk += 32u)
+                sum += q8_0_dot_q8_blk(wrow, sc_row, blk, s_x[blk]);
+        }
+#pragma unroll
+        for (unsigned off = 16; off; off >>= 1)
+            sum += __shfl_down_sync(0xffffffffu, sum, off);
+        if (lane == 0u)
+            args.gate_buf[k * G::loop_gate_rank + col] = sum;
+    }
+}
+
+// Fused decode loop-control stage 2: quantize gate[k][0..127] in SMEM -> project
+// gain & forget -> blend (1 - tanh(f))*src + tanh(g)*msg in ONE launch!
+// Grid: dim3(2304/4 = 576, count), Block: 128 threads (4 warps = 4 cols).
+__global__ void inkling_ctrl_up_blend_decode_kernel(CtrlDecodeArgs args) {
+    __shared__ Q8Block s_gq[4];
+    __shared__ float s_gf[128];
+    const unsigned k = blockIdx.y;
+    const unsigned t = threadIdx.x;
+    const unsigned warp = t >> 5;
+    const unsigned lane = t & 31u;
+    const float gv = args.gate_buf[k * G::loop_gate_rank + t];
+    s_gf[t] = gv;
+    warp_quantize_q8_store(gv, s_gq + warp);
+    __syncthreads();
+
+    const unsigned col = blockIdx.x * 4u + warp;
+    if (col >= G::n_embd)
+        return;
+
+    auto dot_128 = [&](const unsigned char* qs,
+                       const __half* sc,
+                       std::size_t rb,
+                       int kind) -> float {
+        const unsigned char* wrow = qs + std::size_t(col) * rb;
+        float sum = 0.0f;
+        if (kind == kWKindF32) {
+            const auto* wf = reinterpret_cast<const float4*>(wrow);
+            const auto* xf = reinterpret_cast<const float4*>(s_gf);
+            const float4 w = wf[lane], x = xf[lane];
+            sum = fmaf(w.x, x.x, fmaf(w.y, x.y, fmaf(w.z, x.z, w.w * x.w)));
+        } else {
+            const unsigned grp = lane >> 2;
+            const unsigned sub = lane & 3u;
+            if (grp < 4u) {
+                const __half* sc_row = sc + std::size_t(col) * 4u;
+                int32_t w0, w1;
+                const float wd =
+                    (kind == kWKindIQ4_NL)
+                        ? load_iq4nl_soa_quarter(wrow, sc_row, grp, sub, w0, w1)
+                        : load_q8_0_soa_quarter(wrow, sc_row, grp, sub, w0, w1);
+                const Q8Block& xb = s_gq[grp];
+                int32_t acc;
+                if (kind == kWKindIQ4_NL) {
+                    acc = __dp4a(w0, xb.qs[sub], 0);
+                    acc = __dp4a(w1, xb.qs[sub + 4u], acc);
+                } else {
+                    acc = __dp4a(w0, xb.qs[sub * 2u], 0);
+                    acc = __dp4a(w1, xb.qs[sub * 2u + 1u], acc);
+                }
+                sum = wd * xb.d * float(acc);
+            }
+        }
+#pragma unroll
+        for (unsigned off = 16; off; off >>= 1)
+            sum += __shfl_down_sync(0xffffffffu, sum, off);
+        return sum;
+    };
+
+    const float g_val =
+        dot_128(args.gain_qs[k], args.gain_sc[k], args.gain_rb[k], args.gain_kind[k]);
+    const float f_val = dot_128(
+        args.forget_qs[k], args.forget_sc[k], args.forget_rb[k], args.forget_kind[k]
+    );
+    if (lane == 0u) {
+        args.blended[k][col] =
+            (1.0f - tanhf(f_val)) * args.src[k][col] + tanhf(g_val) * args.msg[k][col];
+    }
+}
+
+// Fused decode loop-control stage 3: RMSNorm + optional Q8 store across `count`
+// targets. Grid: count blocks, Block: 256 threads.
+__global__ void inkling_rms_norm_multi_q8_kernel(CtrlDecodeArgs args) {
+    __shared__ float s_red[8];
+    const unsigned k = blockIdx.x;
+    const unsigned t = threadIdx.x;
+    const unsigned warp = t >> 5;
+    const float* x = args.blended[k];
+    const float* w = args.norm_w[k];
+    float* y = args.dst[k];
+    Q8Block* yq = args.dst_q8[k];
+    float reg[9];
+    float sq = 0.0f;
+#pragma unroll
+    for (unsigned j = 0; j < 9; ++j) {
+        const float v = x[t + j * 256u];
+        reg[j] = v;
+        sq = fmaf(v, v, sq);
+    }
+    const float inv = rsqrtf(block_sum_256(sq, s_red) * (1.0f / 2304.0f) + kRmsEps);
+#pragma unroll
+    for (unsigned j = 0; j < 9; ++j) {
+        const unsigned idx = t + j * 256u;
+        const float outv = reg[j] * inv * w[idx];
+        y[idx] = outv;
+        if (yq)
+            warp_quantize_q8_store(outv, yq + j * 8u + warp);
     }
 }
 
@@ -1253,6 +1700,126 @@ __global__ void inkling_qkvr_prep_kv_store_kernel(
     }
 }
 
+// Single-row fused K shortconv + V shortconv + Q/R/K clip + V RMSNorm + tau + Q8_0 KV
+// store. Replaces 3 sequential launches (k_conv + v_conv + qkvr_prep_kv_store) with
+// ONE! Grid: 64 blocks, Block: 128 threads.
+__global__ void inkling_kv_conv_qkvr_store_decode_kernel(
+    float* __restrict__ q,
+    float* __restrict__ r_cur,
+    const float* __restrict__ k_raw,
+    const float* __restrict__ v_raw,
+    const float* __restrict__ kw0,
+    const float* __restrict__ kw1,
+    const float* __restrict__ kw2,
+    const float* __restrict__ kw3,
+    const float* __restrict__ k_dyn,
+    float* __restrict__ k_conv_state,
+    const float* __restrict__ vw0,
+    const float* __restrict__ vw1,
+    const float* __restrict__ vw2,
+    const float* __restrict__ vw3,
+    const float* __restrict__ v_dyn,
+    float* __restrict__ v_conv_state,
+    float kv_conv_scale,
+    const float* __restrict__ q_clip,
+    const float* __restrict__ rel_clip,
+    unsigned char* __restrict__ kv_keys,
+    unsigned char* __restrict__ kv_vals,
+    const StepParams* __restrict__ step_params,
+    unsigned base_position,
+    unsigned ring_cap,
+    unsigned ring_mask,
+    bool is_swa
+) {
+    __shared__ float s_red[4];
+    const unsigned task = blockIdx.x;
+    const unsigned d = threadIdx.x;
+    const unsigned pos = step_params ? step_params->position : base_position;
+    const float tau =
+        is_swa ? 1.0f
+               : (1.0f
+                  + kLogScaleAlpha
+                        * logf(fmaxf(1.0f, float(pos + 1u) * (1.0f / kLogScaleFloor))));
+
+    if (task < 24u) {
+        const unsigned h = task;
+        float* ptr = q + std::size_t(h) * G::head_dim;
+        const float val = ptr[d] * q_clip[h * G::head_dim + d];
+        const float sum_sq = block_sum_128(val * val, s_red);
+        const float norm = sqrtf(sum_sq);
+        const float factor = (norm > kQkClip ? (kQkClip / norm) : 1.0f) * tau;
+        ptr[d] = val * factor;
+    } else if (task < 48u) {
+        if (d < G::n_rel) {
+            const unsigned h = task - 24u;
+            float* ptr = r_cur + std::size_t(h) * G::n_rel;
+            const float val = ptr[d] * rel_clip[h * G::n_rel + d];
+            float sq = val * val;
+#pragma unroll
+            for (unsigned off = 8; off; off >>= 1)
+                sq += __shfl_xor_sync(0x0000ffffu, sq, off);
+            const float norm = sqrtf(sq);
+            const float factor = (norm > kRelClip ? (kRelClip / norm) : 1.0f) * tau;
+            ptr[d] = val * factor;
+        }
+    } else {
+        const bool is_k = task < 56u;
+        const unsigned kh = is_k ? (task - 48u) : (task - 56u);
+        const unsigned c = kh * G::head_dim + d;
+        const float x = (is_k ? k_raw : v_raw)[c];
+        float* hist = (is_k ? k_conv_state : v_conv_state) + std::size_t(c) * 3u;
+        const float h0 = hist[0], h1 = hist[1], h2 = hist[2];
+        const float* dyn = is_k ? k_dyn : v_dyn;
+        float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
+        if (dyn) {
+            const float* tp = dyn + kh * 4u;
+            t0 = tp[0];
+            t1 = tp[1];
+            t2 = tp[2];
+            t3 = tp[3];
+        }
+        const float w0v = (is_k ? kw0 : vw0)[c];
+        const float w1v = (is_k ? kw1 : vw1)[c];
+        const float w2v = (is_k ? kw2 : vw2)[c];
+        const float w3v = (is_k ? kw3 : vw3)[c];
+        const float acc =
+            h0 * (w0v + t3) + h1 * (w1v + t2) + h2 * (w2v + t1) + x * (w3v + t0);
+        const float raw = (x + acc) * kv_conv_scale;
+        hist[0] = h1;
+        hist[1] = h2;
+        hist[2] = x;
+
+        const float sum_sq = block_sum_128(raw * raw, s_red);
+        float val;
+        if (is_k) {
+            const float norm = sqrtf(sum_sq);
+            const float factor = norm > kQkClip ? (kQkClip / norm) : 1.0f;
+            val = raw * factor;
+        } else {
+            const float inv = rsqrtf(sum_sq * (1.0f / float(G::head_dim)) + kRmsEps);
+            val = raw * inv;
+        }
+        float amax = fabsf(val);
+#pragma unroll
+        for (unsigned off = 16; off; off >>= 1)
+            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+        const float scale = amax > 0.0f ? (amax * (1.0f / 127.0f)) : 0.0f;
+        const float inv_s = amax > 0.0f ? (127.0f / amax) : 0.0f;
+        int qv = max(-127, min(127, __float2int_rn(val * inv_s)));
+
+        const unsigned slot_k =
+            ring_mask ? (pos & ring_mask) : (ring_cap ? (pos % ring_cap) : pos);
+        unsigned char* dst_row =
+            (is_k ? kv_keys : kv_vals) + std::size_t(slot_k) * G::kv_q8_row_bytes;
+        reinterpret_cast<signed char*>(dst_row)[c] = static_cast<signed char>(qv);
+        if ((d & 31u) == 0u) {
+            reinterpret_cast<__half*>(
+                dst_row + G::kv_q8_scales_offset
+            )[kh * 4u + (d >> 5)] = __float2half_rn(scale);
+        }
+    }
+}
+
 // GQA-grouped vectorized Q8_0 decode attention stage 1 with fixed adaptive split-K.
 // Grid: dim3(n_kv_heads=8, num_splits, rows), Block: 128 threads (4 warps).
 // Reads each KV head ONCE for all 3 grouped Q heads (3x fewer KV HBM reads),
@@ -1447,8 +2014,7 @@ __global__ void inkling_decode_attention_q8_kernel(
     }
 }
 
-// Stage 2 combine + virtual sink + fused sigmoid output gate (matches adaptive
-// split-K).
+// Stage 2 combine + virtual sink + fused sigmoid output gate (+ optional Q8 store).
 __global__ void inkling_res_attention_combine_gated_kernel(
     const float* __restrict__ partial,
     const float* __restrict__ sinks,
@@ -1457,7 +2023,8 @@ __global__ void inkling_res_attention_combine_gated_kernel(
     const StepParams* __restrict__ step_params,
     unsigned base_position,
     unsigned window,
-    unsigned max_segments
+    unsigned max_segments,
+    Q8Block* __restrict__ out_q8 = nullptr
 ) {
     constexpr unsigned dim = G::head_dim;
     const unsigned row = blockIdx.x, head = blockIdx.y;
@@ -1489,7 +2056,13 @@ __global__ void inkling_res_attention_combine_gated_kernel(
     const std::size_t idx = (std::size_t(row) * G::n_heads + head) * dim + d;
     const float g = gate[idx];
     const float sig = 1.0f / (1.0f + expf(-g));
-    out[idx] = (sum / total) * sig;
+    const float y = (sum / total) * sig;
+    out[idx] = y;
+    if (out_q8) {
+        warp_quantize_q8_store(
+            y, out_q8 + (std::size_t(row) * G::n_heads + head) * 4u + (d >> 5)
+        );
+    }
 }
 
 // Single-pass Tiled FlashAttention-2 Tensor Core Prefill (Q8_0 KV, GQA-grouped,
@@ -1850,133 +2423,221 @@ __device__ inline float situ_act(float g, float u) {
     return g_act * u_act;
 }
 
-// Fused decode (rows == 1) indirect-GPU MoE gate_up + SiTU on aligned SoA weights:
-// Grid: dim3(ceil(1152/4)=288, 8), Block: 128 threads (4 warps = 4 cols),
-// 4 lanes/block coalesced LDG.32/LDG.64 + shared x_q8 (2.59 KB).
-template <int Kind, bool CheckNull = false>
+// Fused decode (rows == 1) indirect-GPU MoE gate_up + SiTU (+ optional fused Q8
+// store!):
+//   - WriteQ8 == true: Grid dim3(1152/32 = 36, 8) = 288 CTAs (1 concurrent wave!),
+//     Block 256 threads (8 warps x 4 cols = 32 cols/CTA), LDG.128 1-lane-per-block,
+//     quantizes directly to act_q8_out in SMEM (zero act_out HBM round-trip!).
+//   - WriteQ8 == false (F32 down fallback): Grid dim3(1152/4 = 288, 8), Block 128.
+template <int Kind, bool CheckNull = false, bool WriteQ8 = false>
 __global__ void inkling_moe_decode_gate_up_situ_kernel(
     const unsigned* __restrict__ experts,  // [8]
     const unsigned char* const* __restrict__ gate_up_ptrs,
     const Q8Block* __restrict__ x_q8,
     const float* __restrict__ x_f32,
-    float* __restrict__ act_out,  // [8, 1152]
+    float* __restrict__ act_out,  // [8, 1152] (used when !WriteQ8)
     std::size_t qs_row_bytes,
-    std::size_t scales_offset
+    std::size_t scales_offset,
+    Q8Block* __restrict__ act_q8_out = nullptr  // [8, 36] (used when WriteQ8)
 ) {
     constexpr unsigned n_blocks = G::n_embd >> 5;  // 72
-    __shared__ Q8Block s_x[Kind != kWKindF32 ? n_blocks : 1];
-    if constexpr (Kind != kWKindF32)
-        load_q8_shared(x_q8, s_x, n_blocks);
-
-    const unsigned col = blockIdx.x * 4u + (threadIdx.x >> 5);
-    if (col >= G::n_ff_exp)
-        return;
     const unsigned k = blockIdx.y;
-    const unsigned lane = threadIdx.x & 31u;
     const unsigned e = experts[k];
     const unsigned char* w_base = gate_up_ptrs[e];
     if constexpr (CheckNull) {
         if (!w_base)
             return;
     }
-    const unsigned char* w_gate = w_base + std::size_t(col) * qs_row_bytes;
-    const unsigned char* w_up = w_base + std::size_t(col + G::n_ff_exp) * qs_row_bytes;
 
-    float g_sum = 0.0f, u_sum = 0.0f;
-    if constexpr (Kind == kWKindF32) {
-        const auto* wg = reinterpret_cast<const float4*>(w_gate);
-        const auto* wu = reinterpret_cast<const float4*>(w_up);
-        const auto* xf = reinterpret_cast<const float4*>(x_f32);
-        for (unsigned v = lane; v < (G::n_embd >> 2); v += 32u) {
-            const float4 x = xf[v], g = wg[v], u = wu[v];
-            g_sum = fmaf(g.x, x.x, g_sum);
-            g_sum = fmaf(g.y, x.y, g_sum);
-            g_sum = fmaf(g.z, x.z, g_sum);
-            g_sum = fmaf(g.w, x.w, g_sum);
-            u_sum = fmaf(u.x, x.x, u_sum);
-            u_sum = fmaf(u.y, x.y, u_sum);
-            u_sum = fmaf(u.z, x.z, u_sum);
-            u_sum = fmaf(u.w, x.w, u_sum);
+    __shared__ Q8Block s_x[Kind != kWKindF32 ? n_blocks : 1];
+    if constexpr (Kind != kWKindF32)
+        load_q8_shared(x_q8, s_x, n_blocks);
+
+    const unsigned warp = threadIdx.x >> 5;
+    const unsigned lane = threadIdx.x & 31u;
+    const auto* sc_base = reinterpret_cast<const __half*>(w_base + scales_offset);
+
+    auto compute_col = [&](unsigned col) -> float {
+        const unsigned char* w_gate = w_base + std::size_t(col) * qs_row_bytes;
+        const unsigned char* w_up =
+            w_base + std::size_t(col + G::n_ff_exp) * qs_row_bytes;
+        float g_sum = 0.0f, u_sum = 0.0f;
+        if constexpr (Kind == kWKindF32) {
+            const auto* wg = reinterpret_cast<const float4*>(w_gate);
+            const auto* wu = reinterpret_cast<const float4*>(w_up);
+            const auto* xf = reinterpret_cast<const float4*>(x_f32);
+            for (unsigned v = lane; v < (G::n_embd >> 2); v += 32u) {
+                const float4 x = xf[v], g = wg[v], u = wu[v];
+                g_sum = fmaf(g.x, x.x, g_sum);
+                g_sum = fmaf(g.y, x.y, g_sum);
+                g_sum = fmaf(g.z, x.z, g_sum);
+                g_sum = fmaf(g.w, x.w, g_sum);
+                u_sum = fmaf(u.x, x.x, u_sum);
+                u_sum = fmaf(u.y, x.y, u_sum);
+                u_sum = fmaf(u.z, x.z, u_sum);
+                u_sum = fmaf(u.w, x.w, u_sum);
+            }
+        } else {
+            const __half* sc_gate = sc_base + std::size_t(col) * n_blocks;
+            const __half* sc_up = sc_base + std::size_t(col + G::n_ff_exp) * n_blocks;
+            for (unsigned b = lane; b < n_blocks; b += 32u) {
+                const Q8Block& xb = s_x[b];
+                if constexpr (Kind == kWKindIQ4_NL) {
+                    g_sum += iq4nl_dot_q8_blk(w_gate, sc_gate, b, xb);
+                    u_sum += iq4nl_dot_q8_blk(w_up, sc_up, b, xb);
+                } else {
+                    g_sum += q8_0_dot_q8_blk(w_gate, sc_gate, b, xb);
+                    u_sum += q8_0_dot_q8_blk(w_up, sc_up, b, xb);
+                }
+            }
+        }
+#pragma unroll
+        for (unsigned off = 16; off; off >>= 1) {
+            g_sum += __shfl_down_sync(0xffffffffu, g_sum, off);
+            u_sum += __shfl_down_sync(0xffffffffu, u_sum, off);
+        }
+        return situ_act(g_sum, u_sum);
+    };
+
+    if constexpr (WriteQ8) {
+        __shared__ float s_act32[32];
+        const unsigned col_base = blockIdx.x * 32u + warp * 4u;
+        float g_sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float u_sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if constexpr (Kind == kWKindF32) {
+            const auto* xf = reinterpret_cast<const float4*>(x_f32);
+            for (unsigned v = lane; v < (G::n_embd >> 2); v += 32u) {
+                const float4 x = xf[v];
+#pragma unroll
+                for (unsigned j = 0; j < 4u; ++j) {
+                    const unsigned c = col_base + j;
+                    const float4 g = reinterpret_cast<const float4*>(
+                        w_base + std::size_t(c) * qs_row_bytes
+                    )[v];
+                    const float4 u = reinterpret_cast<const float4*>(
+                        w_base + std::size_t(c + G::n_ff_exp) * qs_row_bytes
+                    )[v];
+                    g_sum[j] = fmaf(
+                        g.x,
+                        x.x,
+                        fmaf(g.y, x.y, fmaf(g.z, x.z, fmaf(g.w, x.w, g_sum[j])))
+                    );
+                    u_sum[j] = fmaf(
+                        u.x,
+                        x.x,
+                        fmaf(u.y, x.y, fmaf(u.z, x.z, fmaf(u.w, x.w, u_sum[j])))
+                    );
+                }
+            }
+        } else {
+            // Hoist s_x[b] into registers ONCE across all 4 columns (8 LDG.128 in
+            // flight!)
+            for (unsigned b = lane; b < n_blocks; b += 32u) {
+                const Q8Block xb = s_x[b];
+#pragma unroll
+                for (unsigned j = 0; j < 4u; ++j) {
+                    const unsigned c = col_base + j;
+                    const unsigned char* w_gate =
+                        w_base + std::size_t(c) * qs_row_bytes;
+                    const unsigned char* w_up =
+                        w_base + std::size_t(c + G::n_ff_exp) * qs_row_bytes;
+                    const __half* sc_gate = sc_base + std::size_t(c) * n_blocks;
+                    const __half* sc_up =
+                        sc_base + std::size_t(c + G::n_ff_exp) * n_blocks;
+                    if constexpr (Kind == kWKindIQ4_NL) {
+                        g_sum[j] += iq4nl_dot_q8_blk(w_gate, sc_gate, b, xb);
+                        u_sum[j] += iq4nl_dot_q8_blk(w_up, sc_up, b, xb);
+                    } else {
+                        g_sum[j] += q8_0_dot_q8_blk(w_gate, sc_gate, b, xb);
+                        u_sum[j] += q8_0_dot_q8_blk(w_up, sc_up, b, xb);
+                    }
+                }
+            }
+        }
+#pragma unroll
+        for (unsigned j = 0; j < 4u; ++j) {
+#pragma unroll
+            for (unsigned off = 16; off; off >>= 1) {
+                g_sum[j] += __shfl_down_sync(0xffffffffu, g_sum[j], off);
+                u_sum[j] += __shfl_down_sync(0xffffffffu, u_sum[j], off);
+            }
+            if (lane == 0u)
+                s_act32[warp * 4u + j] = situ_act(g_sum[j], u_sum[j]);
+        }
+        __syncthreads();
+        if (warp == 0u) {
+            warp_quantize_q8_store(
+                s_act32[lane],
+                act_q8_out + std::size_t(k) * (G::n_ff_exp >> 5) + blockIdx.x
+            );
         }
     } else {
-        const unsigned grp = lane >> 2;
-        const unsigned sub = lane & 3u;
-        const auto* sc_base = reinterpret_cast<const __half*>(w_base + scales_offset);
-        const __half* sc_gate = sc_base + std::size_t(col) * n_blocks;
-        const __half* sc_up = sc_base + std::size_t(col + G::n_ff_exp) * n_blocks;
-        for (unsigned b = grp; b < n_blocks; b += 8u) {
-            int32_t wg0, wg1, wu0, wu1;
-            const float dg =
-                (Kind == kWKindIQ4_NL)
-                    ? load_iq4nl_soa_quarter(w_gate, sc_gate, b, sub, wg0, wg1)
-                    : load_q8_0_soa_quarter(w_gate, sc_gate, b, sub, wg0, wg1);
-            const float du = (Kind == kWKindIQ4_NL)
-                                 ? load_iq4nl_soa_quarter(w_up, sc_up, b, sub, wu0, wu1)
-                                 : load_q8_0_soa_quarter(w_up, sc_up, b, sub, wu0, wu1);
-            const Q8Block& xb = s_x[b];
-            int32_t ag, au;
-            if constexpr (Kind == kWKindIQ4_NL) {
-                const int32_t x0 = xb.qs[sub], x1 = xb.qs[sub + 4u];
-                ag = __dp4a(wg1, x1, __dp4a(wg0, x0, 0));
-                au = __dp4a(wu1, x1, __dp4a(wu0, x0, 0));
-            } else {
-                const int32_t x0 = xb.qs[sub * 2u], x1 = xb.qs[sub * 2u + 1u];
-                ag = __dp4a(wg1, x1, __dp4a(wg0, x0, 0));
-                au = __dp4a(wu1, x1, __dp4a(wu0, x0, 0));
-            }
-            g_sum = fmaf(dg * xb.d, float(ag), g_sum);
-            u_sum = fmaf(du * xb.d, float(au), u_sum);
-        }
+        const unsigned col = blockIdx.x * 4u + warp;
+        if (col >= G::n_ff_exp)
+            return;
+        const float val = compute_col(col);
+        if (lane == 0u)
+            act_out[std::size_t(k) * G::n_ff_exp + col] = val;
     }
-#pragma unroll
-    for (unsigned off = 16; off; off >>= 1) {
-        g_sum += __shfl_down_sync(0xffffffffu, g_sum, off);
-        u_sum += __shfl_down_sync(0xffffffffu, u_sum, off);
-    }
-    if (lane == 0u)
-        act_out[std::size_t(k) * G::n_ff_exp + col] = situ_act(g_sum, u_sum);
 }
 
 // Fused decode (rows == 1) deterministic MoE down + weighted reduce across all 8
-// experts: Grid: ceil(2304/4)=576 blocks, Block: 128 threads (4 warps = 4 cols), 4
-// lanes/block coalesced LDG.32/LDG.64 + shared act_q8 (8 * 36 blocks = 10.37 KB).
+// experts (+ optional fused ffn_post_conv + residual add!).
+// Grid: 2304/8 = 288 blocks (1 concurrent wave!), Block: 256 threads (8 warps = 8
+// cols). Uses LDG.128 1-lane-per-block with a 100%-active grouped 32-lane tail pass for
+// blocks [32..35] across all 8 experts and ONE single warp reduction at the end!
 template <int Kind, bool CheckNull = false>
 __global__ void inkling_moe_decode_down_reduce_kernel(
     const unsigned* __restrict__ experts,   // [8]
     const float* __restrict__ exp_weights,  // [8]
     const unsigned char* const* __restrict__ down_ptrs,
-    const Q8Block* __restrict__ act_q8,  // [8, 1152/32=36]
+    const Q8Block* __restrict__ act_q8,  // [8, 36]
     const float* __restrict__ act_f32,   // [8, 1152]
-    float* __restrict__ moe_out,         // [2304]
+    float* __restrict__ dst_out,  // moe_out (if !conv_state) or cur_in (if conv_state)
     std::size_t qs_row_bytes,
-    std::size_t scales_offset
+    std::size_t scales_offset,
+    const float* __restrict__ cw0 = nullptr,
+    const float* __restrict__ cw1 = nullptr,
+    const float* __restrict__ cw2 = nullptr,
+    const float* __restrict__ cw3 = nullptr,
+    float* __restrict__ conv_state = nullptr,
+    const float* __restrict__ residual = nullptr,
+    float post_conv_scale = 0.0f
 ) {
     constexpr unsigned n_blocks = G::n_ff_exp >> 5;  // 36
     __shared__ Q8Block s_act[Kind != kWKindF32 ? G::n_experts_used * n_blocks : 1];
+    __shared__ const unsigned char* s_wbase[G::n_experts_used];
+    __shared__ float s_wk[G::n_experts_used];
+    if (threadIdx.x < G::n_experts_used) {
+        const unsigned e = experts[threadIdx.x];
+        s_wbase[threadIdx.x] = down_ptrs[e];
+        s_wk[threadIdx.x] = exp_weights[threadIdx.x];
+    }
     if constexpr (Kind != kWKindF32)
         load_q8_shared(act_q8, s_act, unsigned(G::n_experts_used * n_blocks));
+    else
+        __syncthreads();
 
-    const unsigned col = blockIdx.x * 4u + (threadIdx.x >> 5);
+    const unsigned col = blockIdx.x * 8u + (threadIdx.x >> 5);
     if (col >= G::n_embd)
         return;
     const unsigned lane = threadIdx.x & 31u;
-    const unsigned grp = lane >> 2;
-    const unsigned sub = lane & 3u;
     float total = 0.0f;
-    for (unsigned k = 0; k < G::n_experts_used; ++k) {
-        const unsigned e = experts[k];
-        const float wk = exp_weights[k];
-        const unsigned char* w_base = down_ptrs[e];
-        if constexpr (CheckNull) {
-            if (!w_base)
-                continue;
-        }
-        const unsigned char* wrow = w_base + std::size_t(col) * qs_row_bytes;
-        float sum = 0.0f;
-        if constexpr (Kind == kWKindF32) {
-            const auto* wf = reinterpret_cast<const float4*>(wrow);
+
+    if constexpr (Kind == kWKindF32) {
+        for (unsigned k = 0; k < G::n_experts_used; ++k) {
+            const unsigned char* w_base = s_wbase[k];
+            if constexpr (CheckNull) {
+                if (!w_base)
+                    continue;
+            }
+            const float wk = s_wk[k];
+            const auto* wf = reinterpret_cast<const float4*>(
+                w_base + std::size_t(col) * qs_row_bytes
+            );
             const auto* xf =
                 reinterpret_cast<const float4*>(act_f32 + std::size_t(k) * G::n_ff_exp);
+            float sum = 0.0f;
             for (unsigned v = lane; v < (G::n_ff_exp >> 2); v += 32u) {
                 const float4 w = wf[v], x = xf[v];
                 sum = fmaf(w.x, x.x, sum);
@@ -1984,37 +2645,68 @@ __global__ void inkling_moe_decode_down_reduce_kernel(
                 sum = fmaf(w.z, x.z, sum);
                 sum = fmaf(w.w, x.w, sum);
             }
-        } else {
+            total = fmaf(wk, sum, total);
+        }
+    } else {
+        // 8 experts x blocks 0..31: 100%-active 32-lane LDG.128 passes
+#pragma unroll
+        for (unsigned k = 0; k < G::n_experts_used; ++k) {
+            const unsigned char* w_base = s_wbase[k];
+            if constexpr (CheckNull) {
+                if (!w_base)
+                    continue;
+            }
+            const float wk = s_wk[k];
+            const unsigned char* wrow = w_base + std::size_t(col) * qs_row_bytes;
             const __half* sc_row =
                 reinterpret_cast<const __half*>(w_base + scales_offset)
                 + std::size_t(col) * n_blocks;
-            const Q8Block* xk = s_act + std::size_t(k) * n_blocks;
-            for (unsigned b = grp; b < n_blocks; b += 8u) {
-                int32_t w0, w1;
-                const float wd =
-                    (Kind == kWKindIQ4_NL)
-                        ? load_iq4nl_soa_quarter(wrow, sc_row, b, sub, w0, w1)
-                        : load_q8_0_soa_quarter(wrow, sc_row, b, sub, w0, w1);
-                const Q8Block& xb = xk[b];
-                int32_t acc;
-                if constexpr (Kind == kWKindIQ4_NL) {
-                    acc = __dp4a(w0, xb.qs[sub], 0);
-                    acc = __dp4a(w1, xb.qs[sub + 4u], acc);
-                } else {
-                    acc = __dp4a(w0, xb.qs[sub * 2u], 0);
-                    acc = __dp4a(w1, xb.qs[sub * 2u + 1u], acc);
-                }
-                sum = fmaf(wd * xb.d, float(acc), sum);
+            const Q8Block& xb = s_act[std::size_t(k) * n_blocks + lane];
+            const float dot = (Kind == kWKindIQ4_NL)
+                                  ? iq4nl_dot_q8_blk(wrow, sc_row, lane, xb)
+                                  : q8_0_dot_q8_blk(wrow, sc_row, lane, xb);
+            total = fmaf(wk, dot, total);
+        }
+        // Grouped tail pass: all 8 experts x final 4 blocks [32..35] in ONE 32-lane
+        // pass!
+        {
+            const unsigned kt = lane >> 2;          // 0..7
+            const unsigned bt = 32u + (lane & 3u);  // 32..35
+            const unsigned char* w_base = s_wbase[kt];
+            if (!CheckNull || w_base) {
+                const float wk = s_wk[kt];
+                const unsigned char* wrow = w_base + std::size_t(col) * qs_row_bytes;
+                const __half* sc_row =
+                    reinterpret_cast<const __half*>(w_base + scales_offset)
+                    + std::size_t(col) * n_blocks;
+                const Q8Block& xb = s_act[std::size_t(kt) * n_blocks + bt];
+                const float dot = (Kind == kWKindIQ4_NL)
+                                      ? iq4nl_dot_q8_blk(wrow, sc_row, bt, xb)
+                                      : q8_0_dot_q8_blk(wrow, sc_row, bt, xb);
+                total = fmaf(wk, dot, total);
             }
         }
-#pragma unroll
-        for (unsigned off = 16; off; off >>= 1)
-            sum += __shfl_down_sync(0xffffffffu, sum, off);
-        if (lane == 0u)
-            total = fmaf(wk, sum, total);
     }
-    if (lane == 0u)
-        moe_out[col] = total;
+
+#pragma unroll
+    for (unsigned off = 16; off; off >>= 1)
+        total += __shfl_down_sync(0xffffffffu, total, off);
+
+    if (lane == 0u) {
+        if (conv_state) {
+            float* hist = conv_state + std::size_t(col) * 3u;
+            const float h0 = hist[0], h1 = hist[1], h2 = hist[2];
+            const float acc =
+                h0 * cw0[col] + h1 * cw1[col] + h2 * cw2[col] + total * cw3[col];
+            const float y = (total + acc) * post_conv_scale;
+            hist[0] = h1;
+            hist[1] = h2;
+            hist[2] = total;
+            dst_out[col] = residual[col] + y;
+        } else {
+            dst_out[col] = total;
+        }
+    }
 }
 
 // GPU-side CSR expert bucketing (zero host syncs during prefill!).
@@ -3233,6 +3925,49 @@ inline void launch_moe_prefill_dn(
     checked(cudaGetLastError());
 }
 
+struct DecodeProjSpec {
+    const MatrixRef* m;
+    float* out;
+    unsigned x_slot = 0u;
+};
+
+inline void launch_fused_decode_proj_multi(
+    std::initializer_list<DecodeProjSpec> specs,
+    const Q8Block* const* x_q8_ptrs,
+    const float* const* x_f32_ptrs,
+    unsigned n_inputs,
+    cudaStream_t stream
+) {
+    FusedDecodeProjArgs args{};
+    args.n_inputs = n_inputs;
+    for (unsigned i = 0; i < n_inputs; ++i) {
+        args.x_q8[i] = x_q8_ptrs[i];
+        args.x_f32[i] = x_f32_ptrs[i];
+    }
+    unsigned off = 0u;
+    for (const auto& sp : specs) {
+        if (!sp.m)
+            continue;
+        if (args.count == 0u)
+            args.in_dim = sp.m->in;
+        args.entries[args.count++] = {
+            sp.m->qs,
+            sp.m->scales,
+            sp.out,
+            sp.m->qs_row_bytes,
+            sp.m->out,
+            off,
+            int(sp.m->kind),
+            sp.x_slot
+        };
+        off += sp.m->out;
+    }
+    args.total_cols = off;
+    const unsigned grid = (args.total_cols + 7u) / 8u;
+    inkling_fused_decode_proj_kernel<<<grid, 128, 0, stream>>>(args);
+    checked(cudaGetLastError());
+}
+
 inline void launch_fused_decode_proj(
     std::initializer_list<std::pair<const MatrixRef*, float*>> pairs,
     const Q8Block* x_q8,
@@ -3240,8 +3975,9 @@ inline void launch_fused_decode_proj(
     cudaStream_t stream
 ) {
     FusedDecodeProjArgs args{};
-    args.x_q8 = nullptr;
-    args.x_f32 = x_f32;
+    args.n_inputs = 1u;
+    args.x_q8[0] = nullptr;
+    args.x_f32[0] = x_f32;
     unsigned off = 0u;
     for (const auto& [m, out] : pairs) {
         if (!m)
@@ -3249,14 +3985,14 @@ inline void launch_fused_decode_proj(
         if (args.count == 0u)
             args.in_dim = m->in;
         if (m->kind != kWKindF32)
-            args.x_q8 = x_q8;
+            args.x_q8[0] = x_q8;
         args.entries[args.count++] = {
-            m->qs, m->scales, out, m->qs_row_bytes, m->out, off, int(m->kind)
+            m->qs, m->scales, out, m->qs_row_bytes, m->out, off, int(m->kind), 0u
         };
         off += m->out;
     }
     args.total_cols = off;
-    const unsigned grid = (args.total_cols + 3u) / 4u;
+    const unsigned grid = (args.total_cols + 7u) / 8u;
     inkling_fused_decode_proj_kernel<<<grid, 128, 0, stream>>>(args);
     checked(cudaGetLastError());
 }
@@ -3339,7 +4075,9 @@ struct ScratchViews {
         // with moe_in.
         Layout l_ctrl;
         const auto rel_ctrl_cat = l_ctrl.add(rows * 2 * G::n_embd * sizeof(float));
-        const auto rel_ctrl_gate = l_ctrl.add(rows * G::loop_gate_rank * sizeof(float));
+        const auto rel_ctrl_gate = l_ctrl.add(
+            std::max<std::size_t>(rows, 3) * G::loop_gate_rank * sizeof(float)
+        );
         const auto rel_ctrl_g = l_ctrl.add(rows * G::n_embd * sizeof(float));
         const auto rel_ctrl_f = l_ctrl.add(rows * G::n_embd * sizeof(float));
 
@@ -5901,8 +6639,10 @@ private:
         }
     }
 
-    // Applies cross-pass loop controls + fused RMSNorm for `count` targets (3 for attn,
-    // 1 for FFN).
+    // Applies cross-pass loop controls + fused RMSNorm (+ optional Q8 store) for
+    // `count` targets (3 for attn, 1 for FFN).
+    // For rows == 1: fuses all `count` targets into 3 parallel launches (down ->
+    // up+blend -> norm+q8) instead of 6*count serial launches!
     void apply_controls_gpu(
         cublasHandle_t blas,
         const ScratchViews& sv,
@@ -5914,8 +6654,61 @@ private:
         std::size_t ctrl_base,
         std::size_t count,
         unsigned rows,
-        cudaStream_t stream
+        cudaStream_t stream,
+        Q8Block* const* dst_q8 = nullptr
     ) const {
+        if (rows == 1u) {
+            CtrlDecodeArgs args{};
+            args.gate_buf = sv.ctrl_gate;
+            args.count = unsigned(count);
+            float* blended_ptrs[3] = {sv.ctrl_cat, sv.ctrl_cat + G::n_embd, sv.ctrl_g};
+            for (std::size_t k = 0; k < count; ++k) {
+                const auto& m_down = loop.ctrl_down[ctrl_base + k];
+                const auto& m_gain = loop.ctrl_gain[ctrl_base + k];
+                const auto& m_forget = loop.ctrl_forget[ctrl_base + k];
+                args.src[k] = src_targets[k];
+                args.msg[k] = messages[k];
+                args.blended[k] = blended_ptrs[k];
+                args.dst[k] = dst_targets[k];
+                args.dst_q8[k] = dst_q8 ? dst_q8[k] : nullptr;
+                args.norm_w[k] = norm_w[k];
+                args.down_qs[k] = m_down.qs;
+                args.down_sc[k] = m_down.scales;
+                args.down_rb[k] = m_down.qs_row_bytes;
+                args.down_kind[k] = int(m_down.kind);
+                args.gain_qs[k] = m_gain.qs;
+                args.gain_sc[k] = m_gain.scales;
+                args.gain_rb[k] = m_gain.qs_row_bytes;
+                args.gain_kind[k] = int(m_gain.kind);
+                args.forget_qs[k] = m_forget.qs;
+                args.forget_sc[k] = m_forget.scales;
+                args.forget_rb[k] = m_forget.qs_row_bytes;
+                args.forget_kind[k] = int(m_forget.kind);
+            }
+            if (args.down_kind[0] == kWKindF32) {
+                inkling_ctrl_down_decode_kernel<true>
+                    <<<dim3(unsigned(G::loop_gate_rank) / 8u, unsigned(count)),
+                       256,
+                       0,
+                       stream>>>(args);
+            } else {
+                inkling_ctrl_down_decode_kernel<false>
+                    <<<dim3(unsigned(G::loop_gate_rank) / 8u, unsigned(count)),
+                       256,
+                       0,
+                       stream>>>(args);
+            }
+            checked(cudaGetLastError());
+            inkling_ctrl_up_blend_decode_kernel<<<
+                dim3(unsigned(G::n_embd) / 4u, unsigned(count)),
+                128,
+                0,
+                stream>>>(args);
+            checked(cudaGetLastError());
+            inkling_rms_norm_multi_q8_kernel<<<unsigned(count), 256, 0, stream>>>(args);
+            checked(cudaGetLastError());
+            return;
+        }
         for (std::size_t k = 0; k < count; ++k) {
             inkling_ctrl_pack_kernel<<<rows, 256, 0, stream>>>(
                 src_targets[k], messages[k], sv.ctrl_cat
@@ -5939,21 +6732,12 @@ private:
                     sv.ctrl_gate, sv.x_q8, std::size_t(rows) * G::loop_gate_rank, stream
                 );
             }
-            if (rows == 1u) {
-                launch_fused_decode_proj(
-                    {{&m_gain, sv.ctrl_g}, {&m_forget, sv.ctrl_f}},
-                    sv.x_q8,
-                    sv.ctrl_gate,
-                    stream
-                );
-            } else {
-                project_matrix(
-                    blas, m_gain, sv.ctrl_gate, sv.x_q8, sv.ctrl_g, rows, stream
-                );
-                project_matrix(
-                    blas, m_forget, sv.ctrl_gate, sv.x_q8, sv.ctrl_f, rows, stream
-                );
-            }
+            project_matrix(
+                blas, m_gain, sv.ctrl_gate, sv.x_q8, sv.ctrl_g, rows, stream
+            );
+            project_matrix(
+                blas, m_forget, sv.ctrl_gate, sv.x_q8, sv.ctrl_f, rows, stream
+            );
 
             inkling_ctrl_blend_norm_kernel<<<rows, 256, 0, stream>>>(
                 src_targets[k],
@@ -6038,10 +6822,44 @@ private:
             }
 
             auto launch_gpu_decode = [&](bool check_null) {
+                const bool write_q8 = (l.down_kind != kWKindF32);
+                auto* act_q8_buf = reinterpret_cast<Q8Block*>(sv.act_out);
                 auto launch_gu = [&](auto kind_tag) {
                     constexpr int K = decltype(kind_tag)::value;
-                    if (check_null) {
-                        inkling_moe_decode_gate_up_situ_kernel<K, true>
+                    if (write_q8) {
+                        if (check_null) {
+                            inkling_moe_decode_gate_up_situ_kernel<K, true, true>
+                                <<<dim3(G::n_ff_exp / 32u, G::n_experts_used),
+                                   256,
+                                   0,
+                                   stream>>>(
+                                    sv.row_experts,
+                                    l.d_gate_up_ptrs,
+                                    sv.x_q8,
+                                    ffn_h,
+                                    sv.act_out,
+                                    l.gate_up_qs_row_bytes,
+                                    l.gate_up_scales_offset,
+                                    act_q8_buf
+                                );
+                        } else {
+                            inkling_moe_decode_gate_up_situ_kernel<K, false, true>
+                                <<<dim3(G::n_ff_exp / 32u, G::n_experts_used),
+                                   256,
+                                   0,
+                                   stream>>>(
+                                    sv.row_experts,
+                                    l.d_gate_up_ptrs,
+                                    sv.x_q8,
+                                    ffn_h,
+                                    sv.act_out,
+                                    l.gate_up_qs_row_bytes,
+                                    l.gate_up_scales_offset,
+                                    act_q8_buf
+                                );
+                        }
+                    } else if (check_null) {
+                        inkling_moe_decode_gate_up_situ_kernel<K, true, false>
                             <<<dim3((G::n_ff_exp + 3u) / 4u, G::n_experts_used),
                                128,
                                0,
@@ -6055,7 +6873,7 @@ private:
                                 l.gate_up_scales_offset
                             );
                     } else {
-                        inkling_moe_decode_gate_up_situ_kernel<K, false>
+                        inkling_moe_decode_gate_up_situ_kernel<K, false, false>
                             <<<dim3((G::n_ff_exp + 3u) / 4u, G::n_experts_used),
                                128,
                                0,
@@ -6078,19 +6896,15 @@ private:
                 else
                     launch_gu(std::integral_constant<int, kWKindIQ4_NL>{});
 
-                if (l.down_kind != kWKindF32)
-                    launch_quantize_q8(
-                        sv.act_out, sv.x_q8, G::n_experts_used * G::n_ff_exp, stream
-                    );
                 auto launch_dn = [&](auto kind_tag) {
                     constexpr int K = decltype(kind_tag)::value;
                     if (check_null) {
                         inkling_moe_decode_down_reduce_kernel<K, true>
-                            <<<(G::n_embd + 3u) / 4u, 128, 0, stream>>>(
+                            <<<(G::n_embd + 7u) / 8u, 256, 0, stream>>>(
                                 sv.row_experts,
                                 sv.row_weights,
                                 l.d_down_ptrs,
-                                sv.x_q8,
+                                act_q8_buf,
                                 sv.act_out,
                                 moe_out,
                                 l.down_qs_row_bytes,
@@ -6098,11 +6912,11 @@ private:
                             );
                     } else {
                         inkling_moe_decode_down_reduce_kernel<K, false>
-                            <<<(G::n_embd + 3u) / 4u, 128, 0, stream>>>(
+                            <<<(G::n_embd + 7u) / 8u, 256, 0, stream>>>(
                                 sv.row_experts,
                                 sv.row_weights,
                                 l.d_down_ptrs,
-                                sv.x_q8,
+                                act_q8_buf,
                                 sv.act_out,
                                 moe_out,
                                 l.down_qs_row_bytes,
@@ -6651,15 +7465,17 @@ private:
         }
         const bool shared_swa = l.is_swa && !has_messages;
 
-        // 1. Attention input mixing + optional loop controls + RMSNorm
+        // 1. Attention input mixing + optional loop controls + RMSNorm (+ fused Q8 for
+        //    rows == 1 so Step 2 needs zero separate quantize_q8 launches!)
         const float* in_q = nullptr;
         const float* in_k = nullptr;
         const float* in_v = nullptr;
+        constexpr unsigned kEmbdBlocks = unsigned(G::n_embd >> 5);  // 72
         if (!l.has_attn_res) {
             // ip == 0: SWA, no attn_res, no messages -> direct rms_norm(cur_in,
             // attn_norm)
             inkling_rms_norm_2304_kernel<<<rows, 256, 0, stream>>>(
-                cur_in, l.attn_norm, sv.inputs[0]
+                cur_in, l.attn_norm, sv.inputs[0], rows == 1u ? sv.x_q8 : nullptr
             );
             checked(cudaGetLastError());
             in_q = in_k = in_v = sv.inputs[0];
@@ -6673,6 +7489,7 @@ private:
             if (shared_swa) {
                 margs.n_queries = 1u;
                 margs.outputs[0] = sv.inputs[0];
+                margs.outputs_q8[0] = (rows == 1u) ? sv.x_q8 : nullptr;
                 margs.norm_w[0] = l.attn_norm;
                 in_q = in_k = in_v = sv.inputs[0];
             } else {
@@ -6680,6 +7497,11 @@ private:
                 margs.outputs[0] = sv.inputs[0];
                 margs.outputs[1] = sv.inputs[1];
                 margs.outputs[2] = sv.inputs[2];
+                if (rows == 1u) {
+                    margs.outputs_q8[0] = sv.x_q8;
+                    margs.outputs_q8[1] = sv.x_q8 + kEmbdBlocks;
+                    margs.outputs_q8[2] = sv.x_q8 + 2u * kEmbdBlocks;
+                }
                 margs.norm_w[0] = l.attn_q_inp_norm;
                 margs.norm_w[1] = l.attn_k_inp_norm;
                 margs.norm_w[2] = l.attn_v_inp_norm;
@@ -6691,35 +7513,71 @@ private:
             checked(cudaGetLastError());
         } else {
             // Cross-pass loop controls active: mix without norm, then ctrl_blend +
-            // fused norm.
+            // fused norm (+ fused Q8 for rows == 1).
             MixStatesArgs margs{};
             for (unsigned b = 0; b < n_blocks; ++b)
                 margs.states[b] = blocks[b];
             margs.states[n_blocks] = cur_in;
             margs.n_states = n_blocks + 1u;
             margs.query = l.attn_res_query;
+            Q8Block* q8_dsts[3] = {
+                sv.x_q8, sv.x_q8 + kEmbdBlocks, sv.x_q8 + 2u * kEmbdBlocks
+            };
             if (l.is_swa) {
                 margs.n_queries = 1u;
                 margs.outputs[0] = sv.inputs[0];
                 inkling_mix_states_norm_kernel<<<rows, 256, 0, stream>>>(margs);
                 checked(cudaGetLastError());
-                // Broadcast inputs[0] into inputs[1] and inputs[2] by passing inputs[0]
-                // as src for k=2, k=1, k=0 in reverse order so inputs[0] isn't
-                // clobbered before k=1,2 read it!
-                const float* srcs[3] = {sv.inputs[0], sv.inputs[0], sv.inputs[0]};
-                float* dsts[3] = {sv.inputs[2], sv.inputs[1], sv.inputs[0]};
-                const float* msgs[3] = {sv.messages[2], sv.messages[1], sv.messages[0]};
-                const float* nws[3] = {l.attn_norm, l.attn_norm, l.attn_norm};
-                // Apply ctrl 2, 1, 0 so sv.inputs[0] is overwritten last!
-                for (int idx = 0; idx < 3; ++idx) {
-                    const std::size_t ctrl_idx = std::size_t(2 - idx);
-                    const float* s1[1] = {srcs[idx]};
-                    float* d1[1] = {dsts[idx]};
-                    const float* m1[1] = {msgs[idx]};
-                    const float* n1[1] = {nws[idx]};
+                if (rows == 1u) {
+                    const float* srcs[3] = {sv.inputs[0], sv.inputs[0], sv.inputs[0]};
+                    float* dsts[3] = {sv.inputs[0], sv.inputs[1], sv.inputs[2]};
+                    const float* msgs[3] = {
+                        sv.messages[0], sv.messages[1], sv.messages[2]
+                    };
+                    const float* nws[3] = {l.attn_norm, l.attn_norm, l.attn_norm};
                     apply_controls_gpu(
-                        arena.blas, sv, s1, d1, m1, n1, *loop, ctrl_idx, 1, rows, stream
+                        arena.blas,
+                        sv,
+                        srcs,
+                        dsts,
+                        msgs,
+                        nws,
+                        *loop,
+                        0,
+                        3,
+                        rows,
+                        stream,
+                        q8_dsts
                     );
+                } else {
+                    // Multi-row path: apply ctrl 2, 1, 0 so sv.inputs[0] is overwritten
+                    // last!
+                    const float* srcs[3] = {sv.inputs[0], sv.inputs[0], sv.inputs[0]};
+                    float* dsts[3] = {sv.inputs[2], sv.inputs[1], sv.inputs[0]};
+                    const float* msgs[3] = {
+                        sv.messages[2], sv.messages[1], sv.messages[0]
+                    };
+                    const float* nws[3] = {l.attn_norm, l.attn_norm, l.attn_norm};
+                    for (int idx = 0; idx < 3; ++idx) {
+                        const std::size_t ctrl_idx = std::size_t(2 - idx);
+                        const float* s1[1] = {srcs[idx]};
+                        float* d1[1] = {dsts[idx]};
+                        const float* m1[1] = {msgs[idx]};
+                        const float* n1[1] = {nws[idx]};
+                        apply_controls_gpu(
+                            arena.blas,
+                            sv,
+                            s1,
+                            d1,
+                            m1,
+                            n1,
+                            *loop,
+                            ctrl_idx,
+                            1,
+                            rows,
+                            stream
+                        );
+                    }
                 }
             } else {
                 margs.n_queries = 3u;
@@ -6735,7 +7593,18 @@ private:
                     l.attn_q_inp_norm, l.attn_k_inp_norm, l.attn_v_inp_norm
                 };
                 apply_controls_gpu(
-                    arena.blas, sv, srcs, dsts, msgs, nws, *loop, 0, 3, rows, stream
+                    arena.blas,
+                    sv,
+                    srcs,
+                    dsts,
+                    msgs,
+                    nws,
+                    *loop,
+                    0,
+                    3,
+                    rows,
+                    stream,
+                    rows == 1u ? q8_dsts : nullptr
                 );
             }
             in_q = sv.inputs[0];
@@ -6748,58 +7617,60 @@ private:
             launch_quantize_q8(x_f32, sv.x_q8, std::size_t(rows) * G::n_embd, stream);
         };
 
-        prep_input(in_q);
         if (rows == 1u) {
+            // All inputs already quantized in sv.x_q8 by Step 1 -> ONE fused launch!
             if (shared_swa) {
-                launch_fused_decode_proj(
-                    {{&l.wq, sv.q},
-                     {&l.wrel, sv.r_cur},
-                     {&l.wsink, sv.sinks},
-                     {&l.wgate, sv.gate},
-                     {&l.wk, sv.k_raw},
-                     {&l.wv, sv.v_raw}},
-                    sv.x_q8,
-                    in_q,
+                const Q8Block* q8s[1] = {sv.x_q8};
+                const float* f32s[1] = {in_q};
+                launch_fused_decode_proj_multi(
+                    {{&l.wq, sv.q, 0u},
+                     {&l.wrel, sv.r_cur, 0u},
+                     {&l.wsink, sv.sinks, 0u},
+                     {&l.wgate, sv.gate, 0u},
+                     {&l.wk, sv.k_raw, 0u},
+                     {&l.wv, sv.v_raw, 0u}},
+                    q8s,
+                    f32s,
+                    1u,
                     stream
                 );
             } else {
-                launch_fused_decode_proj(
-                    {{&l.wq, sv.q},
-                     {&l.wrel, sv.r_cur},
-                     {&l.wsink, sv.sinks},
-                     {&l.wgate, sv.gate}},
-                    sv.x_q8,
-                    in_q,
-                    stream
-                );
-                prep_input(in_k);
+                const Q8Block* q8s[3] = {
+                    sv.x_q8, sv.x_q8 + kEmbdBlocks, sv.x_q8 + 2u * kEmbdBlocks
+                };
+                const float* f32s[3] = {in_q, in_k, in_v};
                 if (!l.is_swa) {
-                    launch_fused_decode_proj(
-                        {{&l.wk, sv.k_raw}, {&l.wk_conv_proj, sv.k_dyn}},
-                        sv.x_q8,
-                        in_k,
+                    launch_fused_decode_proj_multi(
+                        {{&l.wq, sv.q, 0u},
+                         {&l.wrel, sv.r_cur, 0u},
+                         {&l.wsink, sv.sinks, 0u},
+                         {&l.wgate, sv.gate, 0u},
+                         {&l.wk, sv.k_raw, 1u},
+                         {&l.wk_conv_proj, sv.k_dyn, 1u},
+                         {&l.wv, sv.v_raw, 2u},
+                         {&l.wv_conv_proj, sv.v_dyn, 2u}},
+                        q8s,
+                        f32s,
+                        3u,
                         stream
                     );
                 } else {
-                    project_matrix(
-                        arena.blas, l.wk, in_k, sv.x_q8, sv.k_raw, rows, stream
-                    );
-                }
-                prep_input(in_v);
-                if (!l.is_swa) {
-                    launch_fused_decode_proj(
-                        {{&l.wv, sv.v_raw}, {&l.wv_conv_proj, sv.v_dyn}},
-                        sv.x_q8,
-                        in_v,
+                    launch_fused_decode_proj_multi(
+                        {{&l.wq, sv.q, 0u},
+                         {&l.wrel, sv.r_cur, 0u},
+                         {&l.wsink, sv.sinks, 0u},
+                         {&l.wgate, sv.gate, 0u},
+                         {&l.wk, sv.k_raw, 1u},
+                         {&l.wv, sv.v_raw, 2u}},
+                        q8s,
+                        f32s,
+                        3u,
                         stream
-                    );
-                } else {
-                    project_matrix(
-                        arena.blas, l.wv, in_v, sv.x_q8, sv.v_raw, rows, stream
                     );
                 }
             }
         } else {
+            prep_input(in_q);
             project_matrix(arena.blas, l.wq, in_q, sv.x_q8, sv.q, rows, stream);
             project_matrix(arena.blas, l.wrel, in_q, sv.x_q8, sv.r_cur, rows, stream);
             project_matrix(arena.blas, l.wsink, in_q, sv.x_q8, sv.sinks, rows, stream);
@@ -6835,7 +7706,8 @@ private:
             }
         }
 
-        // 3. K and V causal short convolutions
+        // 3 & 4. K/V causal short convolutions + Q/K/R clip + V head RMSNorm + tau +
+        // Q8_0 KV mirror store (fused into ONE launch for rows == 1!).
         const float kv_conv_scale = l.is_swa ? (1.0f / std::sqrt(5.0f)) : (1.0f / 3.0f);
         auto run_conv = [&](const float* src,
                             const float* const w[G::n_conv],
@@ -6888,28 +7760,7 @@ private:
                 checked(cudaGetLastError());
             }
         };
-        run_conv(
-            sv.k_raw,
-            l.attn_k_conv,
-            l.is_swa ? nullptr : sv.k_dyn,
-            nullptr,
-            0,
-            unsigned(G::n_embd_k_gqa),
-            sv.k,
-            kv_conv_scale
-        );
-        run_conv(
-            sv.v_raw,
-            l.attn_v_conv,
-            l.is_swa ? nullptr : sv.v_dyn,
-            nullptr,
-            G::n_embd_k_gqa,
-            unsigned(G::n_embd_k_gqa),
-            sv.v,
-            kv_conv_scale
-        );
 
-        // 4. Fused Q/K/R clip + V head RMSNorm + tau + Q8_0 KV mirror store
         auto& mirror = arena.mirrors.at(slot);
         auto* m_keys = reinterpret_cast<unsigned char*>(mirror.data);
         auto* m_vals = m_keys + mirror.capacity * G::kv_q8_row_bytes;
@@ -6918,27 +7769,80 @@ private:
         const unsigned ring_cap = l.is_swa ? unsigned(2 * swa_win) : 0u;
         const unsigned ring_mask =
             (ring_cap && (ring_cap & (ring_cap - 1u)) == 0u) ? (ring_cap - 1u) : 0u;
-        inkling_qkvr_prep_kv_store_kernel<<<dim3(rows, 64), 128, 0, stream>>>(
-            sv.q,
-            sv.r_cur,
-            sv.k,
-            sv.v,
-            l.attn_q_clip,
-            l.attn_rel_clip,
-            m_keys,
-            m_vals,
-            d_step_params,
-            base_position,
-            ring_cap,
-            ring_mask,
-            l.is_swa
-        );
-        checked(cudaGetLastError());
 
-        // 5. Fused Inkling Q8_0 attention + virtual sink + sigmoid output gate:
-        //    - rows >= 16 (eager prefill): single-pass Tensor Core FA-2 (48x KV reuse).
-        //    - rows < 16 or CUDA Graph decode: GQA-grouped vectorized adaptive split-K.
+        if (rows == 1u) {
+            inkling_kv_conv_qkvr_store_decode_kernel<<<64, 128, 0, stream>>>(
+                sv.q,
+                sv.r_cur,
+                sv.k_raw,
+                sv.v_raw,
+                l.attn_k_conv[0],
+                l.attn_k_conv[1],
+                l.attn_k_conv[2],
+                l.attn_k_conv[3],
+                l.is_swa ? nullptr : sv.k_dyn,
+                slot_conv,
+                l.attn_v_conv[0],
+                l.attn_v_conv[1],
+                l.attn_v_conv[2],
+                l.attn_v_conv[3],
+                l.is_swa ? nullptr : sv.v_dyn,
+                slot_conv + G::n_embd_k_gqa * G::n_conv_hist,
+                kv_conv_scale,
+                l.attn_q_clip,
+                l.attn_rel_clip,
+                m_keys,
+                m_vals,
+                d_step_params,
+                base_position,
+                ring_cap,
+                ring_mask,
+                l.is_swa
+            );
+            checked(cudaGetLastError());
+        } else {
+            run_conv(
+                sv.k_raw,
+                l.attn_k_conv,
+                l.is_swa ? nullptr : sv.k_dyn,
+                nullptr,
+                0,
+                unsigned(G::n_embd_k_gqa),
+                sv.k,
+                kv_conv_scale
+            );
+            run_conv(
+                sv.v_raw,
+                l.attn_v_conv,
+                l.is_swa ? nullptr : sv.v_dyn,
+                nullptr,
+                G::n_embd_k_gqa,
+                unsigned(G::n_embd_k_gqa),
+                sv.v,
+                kv_conv_scale
+            );
+            inkling_qkvr_prep_kv_store_kernel<<<dim3(rows, 64), 128, 0, stream>>>(
+                sv.q,
+                sv.r_cur,
+                sv.k,
+                sv.v,
+                l.attn_q_clip,
+                l.attn_rel_clip,
+                m_keys,
+                m_vals,
+                d_step_params,
+                base_position,
+                ring_cap,
+                ring_mask,
+                l.is_swa
+            );
+            checked(cudaGetLastError());
+        }
+
+        // 5. Fused Inkling Q8_0 attention + virtual sink + sigmoid output gate
+        //    (+ fused Q8 store into sv.x_q8 for decode / small turns!):
         const float qk_scale = 1.0f / std::sqrt(float(G::head_dim));
+        bool wo_q8_ready = false;
         if (d_step_params) {
             const unsigned splits = l.is_swa ? kDecodeSwaSplits : graph_full_segs;
             inkling_decode_attention_q8_kernel<<<
@@ -6972,9 +7876,11 @@ private:
                 d_step_params,
                 0u,
                 unsigned(swa_win),
-                splits
+                splits,
+                l.wo.kind != kWKindF32 ? sv.x_q8 : nullptr
             );
             checked(cudaGetLastError());
+            wo_q8_ready = true;
         } else if (rows >= 16u) {
             inkling_prefill_fa2_q8_kernel<<<
                 dim3((rows + 15u) / 16u, G::n_kv_heads),
@@ -7030,61 +7936,95 @@ private:
                 nullptr,
                 base_position,
                 unsigned(swa_win),
-                splits
+                splits,
+                l.wo.kind != kWKindF32 ? sv.x_q8 : nullptr
             );
             checked(cudaGetLastError());
+            wo_q8_ready = true;
         }
 
-        // 6. attn_output projection -> attn_post_conv (+ fused residual add when ip % 6
-        // != 0)
-        if (l.wo.kind != kWKindF32) {
-            launch_quantize_q8(
-                sv.attn_out, sv.x_q8, std::size_t(rows) * G::n_embd_q, stream
-            );
-        }
-        // Reuse sv.inputs[0] for wo_out ([rows, 2304])
-        project_matrix(
-            arena.blas, l.wo, sv.attn_out, sv.x_q8, sv.inputs[0], rows, stream
-        );
-
+        // 6. attn_output projection -> attn_post_conv (+ fused residual add or 6-layer
+        //    block push; fused into ONE launch for rows == 1!).
         const float post_conv_scale = 1.0f / std::sqrt(5.0f);
         float* ffn_inp = cur_alt;
-        if (ip % G::n_block_size == 0) {
-            // First layer of a 6-layer block pushes cur_in into blocks[n_blocks++]
-            // and starts a fresh stream (no residual add).
-            checked(cudaMemcpyAsync(
-                blocks[n_blocks],
-                cur_in,
-                std::size_t(rows) * G::n_embd * sizeof(float),
-                cudaMemcpyDeviceToDevice,
-                stream
-            ));
-            ++n_blocks;
-            run_conv(
-                sv.inputs[0],
-                l.attn_post_conv,
-                nullptr,
-                nullptr,
-                2 * G::n_embd_k_gqa,
-                unsigned(G::n_embd),
-                ffn_inp,
-                post_conv_scale
-            );
+        if (rows == 1u) {
+            float* block_push_dst = nullptr;
+            if (ip % G::n_block_size == 0) {
+                block_push_dst = blocks[n_blocks];
+                ++n_blocks;
+            }
+            float* attn_cstate = slot_conv + (2 * G::n_embd_k_gqa) * G::n_conv_hist;
+            auto launch_wo_fused = [&](auto kind_tag) {
+                constexpr int K = decltype(kind_tag)::value;
+                inkling_wo_postconv_decode_kernel<K>
+                    <<<unsigned(G::n_embd) / 8u, 128, 0, stream>>>(
+                        l.wo.qs,
+                        l.wo.scales,
+                        sv.x_q8,
+                        sv.attn_out,
+                        l.wo.qs_row_bytes,
+                        l.attn_post_conv[0],
+                        l.attn_post_conv[1],
+                        l.attn_post_conv[2],
+                        l.attn_post_conv[3],
+                        attn_cstate,
+                        cur_in,
+                        block_push_dst,
+                        ffn_inp,
+                        post_conv_scale
+                    );
+                checked(cudaGetLastError());
+            };
+            if (l.wo.kind == kWKindF32)
+                launch_wo_fused(std::integral_constant<int, kWKindF32>{});
+            else if (l.wo.kind == kWKindQ8_0)
+                launch_wo_fused(std::integral_constant<int, kWKindQ8_0>{});
+            else
+                launch_wo_fused(std::integral_constant<int, kWKindIQ4_NL>{});
         } else {
-            run_conv(
-                sv.inputs[0],
-                l.attn_post_conv,
-                nullptr,
-                cur_in,
-                2 * G::n_embd_k_gqa,
-                unsigned(G::n_embd),
-                ffn_inp,
-                post_conv_scale
+            if (!wo_q8_ready && l.wo.kind != kWKindF32) {
+                launch_quantize_q8(
+                    sv.attn_out, sv.x_q8, std::size_t(rows) * G::n_embd_q, stream
+                );
+            }
+            project_matrix(
+                arena.blas, l.wo, sv.attn_out, sv.x_q8, sv.inputs[0], rows, stream
             );
+            if (ip % G::n_block_size == 0) {
+                checked(cudaMemcpyAsync(
+                    blocks[n_blocks],
+                    cur_in,
+                    std::size_t(rows) * G::n_embd * sizeof(float),
+                    cudaMemcpyDeviceToDevice,
+                    stream
+                ));
+                ++n_blocks;
+                run_conv(
+                    sv.inputs[0],
+                    l.attn_post_conv,
+                    nullptr,
+                    nullptr,
+                    2 * G::n_embd_k_gqa,
+                    unsigned(G::n_embd),
+                    ffn_inp,
+                    post_conv_scale
+                );
+            } else {
+                run_conv(
+                    sv.inputs[0],
+                    l.attn_post_conv,
+                    nullptr,
+                    cur_in,
+                    2 * G::n_embd_k_gqa,
+                    unsigned(G::n_embd),
+                    ffn_inp,
+                    post_conv_scale
+                );
+            }
         }
 
         // 7. FFN input: mix(blocks, ffn_inp, ffn_res_query) -> optional loop ctrl ->
-        // ffn_norm
+        // ffn_norm (+ fused Q8 store into sv.x_q8 for rows == 1!)
         float* ffn_h = sv.inputs[0];
         {
             MixStatesArgs margs{};
@@ -7095,6 +8035,7 @@ private:
             margs.n_queries = 1u;
             margs.query = l.ffn_res_query;
             margs.outputs[0] = ffn_h;
+            margs.outputs_q8[0] = (rows == 1u && !has_messages) ? sv.x_q8 : nullptr;
             margs.norm_w[0] = has_messages ? nullptr : l.ffn_norm;
             inkling_mix_states_norm_kernel<<<rows, 256, 0, stream>>>(margs);
             checked(cudaGetLastError());
@@ -7103,14 +8044,27 @@ private:
                 float* d1[1] = {ffn_h};
                 const float* m1[1] = {sv.messages[3]};
                 const float* n1[1] = {l.ffn_norm};
+                Q8Block* q1[1] = {sv.x_q8};
                 apply_controls_gpu(
-                    arena.blas, sv, s1, d1, m1, n1, *loop, 3, 1, rows, stream
+                    arena.blas,
+                    sv,
+                    s1,
+                    d1,
+                    m1,
+                    n1,
+                    *loop,
+                    3,
+                    1,
+                    rows,
+                    stream,
+                    rows == 1u ? q1 : nullptr
                 );
             }
         }
 
-        // 8. MoE Router + Expert execution
-        prep_input(ffn_h);
+        // 8. MoE Router + Expert execution (sv.x_q8 already populated for rows == 1!)
+        if (rows > 1u)
+            prep_input(ffn_h);
         project_matrix(
             arena.blas, l.wffn_router, ffn_h, sv.x_q8, sv.router_logits, rows, stream
         );
@@ -7132,22 +8086,43 @@ private:
                 *ws, arena, sv, l, ip, ffn_h, moe_out, rows, *cancel, *failed, stream
             );
         } else if (rows == 1u) {
-            // Fused indirect-GPU decode path (100% CUDA Graph compatible, zero D2H!)
+            // Fused indirect-GPU decode path (100% CUDA Graph compatible, zero D2H!):
+            // 2 launches total: gate_up_situ_q8 -> down_reduce + ffn_post_conv +
+            // residual!
+            const bool write_q8 = (l.down_kind != kWKindF32);
+            auto* act_q8_buf = reinterpret_cast<Q8Block*>(sv.act_out);
             auto launch_gu = [&](auto kind_tag) {
                 constexpr int K = decltype(kind_tag)::value;
-                inkling_moe_decode_gate_up_situ_kernel<K>
-                    <<<dim3((G::n_ff_exp + 3u) / 4u, G::n_experts_used),
-                       128,
-                       0,
-                       stream>>>(
-                        sv.row_experts,
-                        l.d_gate_up_ptrs,
-                        sv.x_q8,
-                        ffn_h,
-                        sv.act_out,
-                        l.gate_up_qs_row_bytes,
-                        l.gate_up_scales_offset
-                    );
+                if (write_q8) {
+                    inkling_moe_decode_gate_up_situ_kernel<K, false, true>
+                        <<<dim3(G::n_ff_exp / 32u, G::n_experts_used),
+                           256,
+                           0,
+                           stream>>>(
+                            sv.row_experts,
+                            l.d_gate_up_ptrs,
+                            sv.x_q8,
+                            ffn_h,
+                            sv.act_out,
+                            l.gate_up_qs_row_bytes,
+                            l.gate_up_scales_offset,
+                            act_q8_buf
+                        );
+                } else {
+                    inkling_moe_decode_gate_up_situ_kernel<K, false, false>
+                        <<<dim3((G::n_ff_exp + 3u) / 4u, G::n_experts_used),
+                           128,
+                           0,
+                           stream>>>(
+                            sv.row_experts,
+                            l.d_gate_up_ptrs,
+                            sv.x_q8,
+                            ffn_h,
+                            sv.act_out,
+                            l.gate_up_qs_row_bytes,
+                            l.gate_up_scales_offset
+                        );
+                }
                 checked(cudaGetLastError());
             };
             if (l.gate_up_kind == kWKindF32)
@@ -7157,22 +8132,27 @@ private:
             else
                 launch_gu(std::integral_constant<int, kWKindIQ4_NL>{});
 
-            if (l.down_kind != kWKindF32)
-                launch_quantize_q8(
-                    sv.act_out, sv.x_q8, G::n_experts_used * G::n_ff_exp, stream
-                );
+            float* ffn_cstate =
+                slot_conv + (2 * G::n_embd_k_gqa + G::n_embd) * G::n_conv_hist;
             auto launch_dn = [&](auto kind_tag) {
                 constexpr int K = decltype(kind_tag)::value;
-                inkling_moe_decode_down_reduce_kernel<K>
-                    <<<(G::n_embd + 3u) / 4u, 128, 0, stream>>>(
+                inkling_moe_decode_down_reduce_kernel<K, false>
+                    <<<(G::n_embd + 7u) / 8u, 256, 0, stream>>>(
                         sv.row_experts,
                         sv.row_weights,
                         l.d_down_ptrs,
-                        sv.x_q8,
+                        act_q8_buf,
                         sv.act_out,
-                        moe_out,
+                        cur_in,
                         l.down_qs_row_bytes,
-                        l.down_scales_offset
+                        l.down_scales_offset,
+                        l.ffn_post_conv[0],
+                        l.ffn_post_conv[1],
+                        l.ffn_post_conv[2],
+                        l.ffn_post_conv[3],
+                        ffn_cstate,
+                        ffn_inp,
+                        post_conv_scale
                     );
                 checked(cudaGetLastError());
             };
@@ -7182,6 +8162,7 @@ private:
                 launch_dn(std::integral_constant<int, kWKindQ8_0>{});
             else
                 launch_dn(std::integral_constant<int, kWKindIQ4_NL>{});
+            return cur_in;
         } else {
             // Prefill MoE (rows > 1): 100% async GPU-side CSR bucketing (zero host
             // syncs!)
@@ -7279,18 +8260,16 @@ private:
         margs.n_queries = 1u;
         margs.query = d_out_res_query_;
         margs.outputs[0] = sv.inputs[0];
+        margs.outputs_q8[0] = (output_kind_ != kWKindF32) ? sv.x_q8 : nullptr;
         margs.norm_w[0] = d_out_norm_;
         margs.row_offset = rows - 1u;
         inkling_mix_states_norm_kernel<<<1, 256, 0, stream>>>(margs);
         checked(cudaGetLastError());
 
-        if (output_kind_ != kWKindF32)
-            launch_quantize_q8(sv.inputs[0], sv.x_q8, G::n_embd, stream);
-
         const unsigned out_dim = (d_subset_ids && subset_count > 0u)
                                      ? subset_count
                                      : unsigned(G::n_vocab_unpadded);
-        const unsigned grid = (out_dim + 3u) / 4u;
+        const unsigned grid = (out_dim + 7u) / 8u;
         if (output_kind_ == kWKindF32)
             inkling_output_softcap_kernel<kWKindF32><<<grid, 128, 0, stream>>>(
                 d_output_chunks_,
