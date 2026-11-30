@@ -444,6 +444,55 @@ __device__ inline void mma_m16n8k32_s8(
                    "r"(0),
                    "r"(0));
 }
+
+__device__ inline uint32_t smem_u32_ptr(const void* p) {
+    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
+}
+
+__device__ inline void ldmatrix_x4(
+    uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3, const void* smem_ptr
+) {
+    const uint32_t addr = smem_u32_ptr(smem_ptr);
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
+                 : "r"(addr));
+}
+
+__device__ inline void ldmatrix_x2(uint32_t& r0, uint32_t& r1, const void* smem_ptr) {
+    const uint32_t addr = smem_u32_ptr(smem_ptr);
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];\n"
+                 : "=r"(r0), "=r"(r1)
+                 : "r"(addr));
+}
+
+__device__ inline void
+ldmatrix_x2_trans(uint32_t& r0, uint32_t& r1, const void* smem_ptr) {
+    const uint32_t addr = smem_u32_ptr(smem_ptr);
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0, %1}, [%2];\n"
+                 : "=r"(r0), "=r"(r1)
+                 : "r"(addr));
+}
+
+__device__ inline void mma_m16n8k16_f16_f32(
+    float& d0,
+    float& d1,
+    float& d2,
+    float& d3,
+    uint32_t a0,
+    uint32_t a1,
+    uint32_t a2,
+    uint32_t a3,
+    uint32_t b0,
+    uint32_t b1
+) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                 "{%0, %1, %2, %3}, "
+                 "{%4, %5, %6, %7}, "
+                 "{%8, %9}, "
+                 "{%0, %1, %2, %3};\n"
+                 : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
 #endif
 
 // 4-lane-per-block coalesced SoA Q8_0 quarter-block loader:
@@ -2065,12 +2114,14 @@ __global__ void inkling_res_attention_combine_gated_kernel(
     }
 }
 
-// Single-pass Tiled FlashAttention-2 Tensor Core Prefill (Q8_0 KV, GQA-grouped,
-// causal + SWA tile skipping, relative position bias, fused virtual sink + sigmoid
-// gate). Grid: dim3(ceil(rows / 16), n_kv_heads=8), Block: 192 threads (6 warps). Each
-// CTA processes Br=16 query rows x 3 GQA heads = 48 query vectors against Bc=32 Q8_0 KV
-// tiles using FP16->FP32 wmma Tensor Cores (48x KV HBM reuse, 31.8 KB SMEM).
-__global__ void inkling_prefill_fa2_q8_kernel(
+// Single-pass Register-Accumulated FlashAttention-2 Tensor Core Prefill (Q8_0 KV,
+// GQA-grouped, causal + SWA tile skipping, relative position bias, fused virtual sink +
+// sigmoid gate). Grid: dim3(ceil(rows / 16), n_kv_heads=8), Block: 192 threads (6
+// warps). Uses Ampere/Ada mma.sync.m16n8k16 + ldmatrix with Bc=64, LDG.128 KV dequant,
+// padded bank-conflict-free SMEM (44.6 KB <= 48 KB), and persistent register O
+// accumulators (zero Step E SMEM round-trips; 5 barriers per 64 KV tokens vs 24
+// previously!).
+__global__ __launch_bounds__(192, 2) void inkling_prefill_fa2_q8_kernel(
     const float* __restrict__ q,
     const float* __restrict__ rel_q,
     const float* __restrict__ rel_bias,
@@ -2086,13 +2137,15 @@ __global__ void inkling_prefill_fa2_q8_kernel(
     unsigned ring_mask,
     float qk_scale
 ) {
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
-    namespace wmma = nvcuda::wmma;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     constexpr unsigned Br = 16u;
-    constexpr unsigned Bc = 32u;
+    constexpr unsigned Bc = 64u;
     constexpr unsigned GQA = G::n_heads / G::n_kv_heads;  // 3
     constexpr unsigned M = Br * GQA;                      // 48
     constexpr unsigned dim = G::head_dim;                 // 128
+    constexpr unsigned kDimPad =
+        dim + 8u;                        // 136 (272 B, 16B-aligned, no bank conflict)
+    constexpr unsigned kPPad = Bc + 8u;  // 72  (144 B, 16B-aligned, no bank conflict)
 
     const unsigned row_base = blockIdx.x * Br;
     const unsigned kv = blockIdx.y;
@@ -2100,11 +2153,19 @@ __global__ void inkling_prefill_fa2_q8_kernel(
     const unsigned tid = threadIdx.x;  // 0..191
     const unsigned warp = tid >> 5;    // 0..5
     const unsigned lane = tid & 31u;   // 0..31
+    const unsigned grp = lane >> 2;    // 0..7
+    const unsigned sub = lane & 3u;    // 0..3
+    const unsigned w_g = warp >> 1;    // 0..2 (16 rows each)
+    const unsigned w_c = warp & 1u;  // 0..1 (32 KV cols in QK^T, 64 output dims in PV)
 
-    __shared__ __half s_Q[M][dim];
-    __shared__ __half s_KV[Bc][dim];
-    __shared__ float s_S[M][Bc];  // reused as P*V output scratch [48][32]
-    __shared__ __half s_P[M][Bc];
+    __shared__ __align__(16) __half s_Q[M][kDimPad];
+    __shared__ __align__(16) __half s_KV[Bc][kDimPad];
+
+    __shared__ __align__(16) union {
+        float S[M][Bc];
+        __half P[M][kPPad];
+    } u_sp;
+
     __shared__ float s_rel_q[M][G::n_rel];
     __shared__ float s_m[M];
     __shared__ float s_l[M];
@@ -2113,8 +2174,8 @@ __global__ void inkling_prefill_fa2_q8_kernel(
     // 1. Preload Q [48, 128] -> FP16, rel_q [48, 12] -> F32, and virtual sinks -> (m,
     // l).
     for (unsigned idx = tid; idx < M * (dim / 4u); idx += 192u) {
-        const unsigned r_idx = idx >> 5;  // 0..47
-        const unsigned v4 = idx & 31u;    // 0..31
+        const unsigned r_idx = idx >> 5;
+        const unsigned v4 = idx & 31u;
         const unsigned g = r_idx >> 4;
         const unsigned r_loc = r_idx & 15u;
         __half2* dst2 = reinterpret_cast<__half2*>(&s_Q[r_idx][v4 * 4u]);
@@ -2157,122 +2218,188 @@ __global__ void inkling_prefill_fa2_q8_kernel(
     }
     __syncthreads();
 
-    // Thread accumulator mapping: 192 threads = 48 rows x 4 col-blocks (8 dims/chunk).
-    const unsigned my_row = tid >> 2;   // 0..47
-    const unsigned my_cblk = tid & 3u;  // 0..3
-    float reg_O[4][8];
+    // Persistent register O accumulators: each warp owns 16 rows x 64 output dims
+    // (8 m16n8 tiles = 32 float registers, zero SMEM bounces!).
+    float reg_O[8][4];
 #pragma unroll
-    for (unsigned c = 0; c < 4u; ++c)
-#pragma unroll
-        for (unsigned i = 0; i < 8u; ++i)
-            reg_O[c][i] = 0.0f;
+    for (unsigned ni = 0u; ni < 8u; ++ni) {
+        reg_O[ni][0] = 0.0f;
+        reg_O[ni][1] = 0.0f;
+        reg_O[ni][2] = 0.0f;
+        reg_O[ni][3] = 0.0f;
+    }
 
     const unsigned min_pos_q = base_position + row_base;
     const unsigned max_pos_q = base_position + row_base + valid_rows - 1u;
     const unsigned k_start =
         (window && min_pos_q + 1u > window) ? (min_pos_q + 1u - window) : 0u;
     const unsigned k_end = max_pos_q + 1u;
-
     const std::size_t kv_off = std::size_t(kv) * dim;
-    const unsigned w_g = warp >> 1;  // 0..2
-    const unsigned w_c = warp & 1u;  // 0..1
 
-    for (unsigned tile_k = k_start; tile_k < k_end; tile_k += Bc) {
-        const unsigned tile_len = min(Bc, k_end - tile_k);
-
-        // Step A: Dequantize K Q8_0 [tile_len, 128] -> s_KV [32, 128] FP16.
-        for (unsigned idx = tid; idx < Bc * (dim / 4u); idx += 192u) {
-            const unsigned j = idx >> 5;      // 0..31
-            const unsigned pack = idx & 31u;  // 0..31
-            __half2* dst2 = reinterpret_cast<__half2*>(&s_KV[j][pack * 4u]);
+    auto load_kv_tile = [&](const unsigned char* base_ptr,
+                            unsigned tile_k,
+                            unsigned tile_len) {
+        // 64 rows x 8 uint4 (16 bytes = 16 int8 each) = 512 LDG.128 loads across 192
+        // threads.
+        for (unsigned idx = tid; idx < Bc * (dim / 16u); idx += 192u) {
+            const unsigned j = idx >> 3;       // 0..63
+            const unsigned pack16 = idx & 7u;  // 0..7 (half-Q8 block index)
+            __half2* dst2 = reinterpret_cast<__half2*>(&s_KV[j][pack16 * 16u]);
             if (j < tile_len) {
                 const unsigned pos_k = tile_k + j;
                 const unsigned slot_k = ring_mask
                                             ? (pos_k & ring_mask)
                                             : (ring_cap ? (pos_k % ring_cap) : pos_k);
                 const unsigned char* row_p =
-                    keys + std::size_t(slot_k) * G::kv_q8_row_bytes;
-                const int32_t qp =
-                    reinterpret_cast<const int32_t*>(row_p + kv_off)[pack];
+                    base_ptr + std::size_t(slot_k) * G::kv_q8_row_bytes;
+                const uint4 q4 = reinterpret_cast<const uint4*>(row_p + kv_off)[pack16];
                 const float sc = __half2float(
                     reinterpret_cast<const __half*>(
                         row_p + G::kv_q8_scales_offset
-                    )[kv * 4u + (pack >> 3)]
+                    )[kv * 4u + (pack16 >> 1)]
                 );
-                dst2[0] = __float22half2_rn(make_float2(
-                    float(static_cast<signed char>(qp & 0xff)) * sc,
-                    float(static_cast<signed char>((qp >> 8) & 0xff)) * sc
-                ));
-                dst2[1] = __float22half2_rn(make_float2(
-                    float(static_cast<signed char>((qp >> 16) & 0xff)) * sc,
-                    float(static_cast<signed char>((qp >> 24) & 0xff)) * sc
-                ));
+                auto unpack4_h2 = [&](uint32_t w, __half2* out2) {
+                    out2[0] = __float22half2_rn(make_float2(
+                        float(static_cast<signed char>(w & 0xffu)) * sc,
+                        float(static_cast<signed char>((w >> 8) & 0xffu)) * sc
+                    ));
+                    out2[1] = __float22half2_rn(make_float2(
+                        float(static_cast<signed char>((w >> 16) & 0xffu)) * sc,
+                        float(static_cast<signed char>((w >> 24) & 0xffu)) * sc
+                    ));
+                };
+                unpack4_h2(q4.x, dst2 + 0);
+                unpack4_h2(q4.y, dst2 + 2);
+                unpack4_h2(q4.z, dst2 + 4);
+                unpack4_h2(q4.w, dst2 + 6);
             } else {
                 const __half2 zero2 = __float2half2_rn(0.0f);
-                dst2[0] = zero2;
-                dst2[1] = zero2;
+#pragma unroll
+                for (unsigned z = 0u; z < 8u; ++z)
+                    dst2[z] = zero2;
             }
         }
+    };
+
+    for (unsigned tile_k = k_start; tile_k < k_end; tile_k += Bc) {
+        const unsigned tile_len = min(Bc, k_end - tile_k);
+
+        // Step A: LDG.128 dequantize K Q8_0 [tile_len, 128] -> s_KV [64, 136] FP16.
+        load_kv_tile(keys, tile_k, tile_len);
         __syncthreads();
 
-        // Step B: Tensor Core Q * K^T -> s_S [48, 32] (6 warps = 3x2 tiles of 16x16).
+        // Step B: mma.sync.m16n8k16 Q * K^T -> u_sp.S [48, 64] (each warp = 16x32).
         {
-            wmma::fragment<wmma::accumulator, 16, 16, 16, float> c_frag;
-            wmma::fill_fragment(c_frag, 0.0f);
-            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a_frag;
-            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> b_frag;
+            float s_acc[4][4];
 #pragma unroll
-            for (unsigned k = 0; k < dim; k += 16u) {
-                wmma::load_matrix_sync(a_frag, &s_Q[w_g * 16u][k], dim);
-                wmma::load_matrix_sync(b_frag, &s_KV[w_c * 16u][k], dim);
-                wmma::mma_sync(c_frag, a_frag, b_frag, c_frag);
+            for (unsigned ni = 0u; ni < 4u; ++ni) {
+                s_acc[ni][0] = 0.0f;
+                s_acc[ni][1] = 0.0f;
+                s_acc[ni][2] = 0.0f;
+                s_acc[ni][3] = 0.0f;
             }
-            wmma::store_matrix_sync(
-                &s_S[w_g * 16u][w_c * 16u], c_frag, Bc, wmma::mem_row_major
-            );
+#pragma unroll
+            for (unsigned k = 0u; k < dim; k += 16u) {
+                uint32_t a0, a1, a2, a3;
+                ldmatrix_x4(
+                    a0, a1, a2, a3, &s_Q[w_g * 16u + (lane & 15u)][k + (lane >> 4) * 8u]
+                );
+#pragma unroll
+                for (unsigned ni = 0u; ni < 4u; ++ni) {
+                    const unsigned n_base = w_c * 32u + ni * 8u;
+                    uint32_t b0, b1;
+                    ldmatrix_x2(
+                        b0, b1, &s_KV[n_base + (lane & 7u)][k + ((lane >> 3) & 1u) * 8u]
+                    );
+                    mma_m16n8k16_f16_f32(
+                        s_acc[ni][0],
+                        s_acc[ni][1],
+                        s_acc[ni][2],
+                        s_acc[ni][3],
+                        a0,
+                        a1,
+                        a2,
+                        a3,
+                        b0,
+                        b1
+                    );
+                }
+            }
+            const unsigned r_top = w_g * 16u + grp;
+            const unsigned r_bot = r_top + 8u;
+#pragma unroll
+            for (unsigned ni = 0u; ni < 4u; ++ni) {
+                const unsigned c_even = w_c * 32u + ni * 8u + sub * 2u;
+                u_sp.S[r_top][c_even] = s_acc[ni][0];
+                u_sp.S[r_top][c_even + 1u] = s_acc[ni][1];
+                u_sp.S[r_bot][c_even] = s_acc[ni][2];
+                u_sp.S[r_bot][c_even + 1u] = s_acc[ni][3];
+            }
         }
         __syncthreads();
 
-        // Step C: Causal + SWA + Rel-bias + Online Softmax -> s_P [48, 32] FP16.
-        // Each of the 6 warps owns 8 rows; 32 lanes = 32 KV columns.
-        const unsigned pos_k = tile_k + lane;
+        // Step C: Causal + SWA + Rel-bias + Online Softmax over Bc=64 (2 cols/lane).
+        // Buffer FP16 weights in registers so u_sp.P can reuse u_sp.S safely!
+        __half p0_reg[8];
+        __half p1_reg[8];
+        const unsigned c0 = lane;
+        const unsigned c1 = lane + 32u;
+        const unsigned pos_k0 = tile_k + c0;
+        const unsigned pos_k1 = tile_k + c1;
 #pragma unroll
-        for (unsigned ri = 0; ri < 8u; ++ri) {
+        for (unsigned ri = 0u; ri < 8u; ++ri) {
             const unsigned r_idx = warp * 8u + ri;
             const unsigned r_loc = r_idx & 15u;
             const unsigned pos_q = base_position + row_base + r_loc;
             const unsigned pos_k_min =
                 (window && pos_q + 1u > window) ? (pos_q + 1u - window) : 0u;
-            const bool valid = (r_loc < valid_rows) && (lane < tile_len)
-                               && (pos_k <= pos_q) && (pos_k >= pos_k_min);
-            float sc = -INFINITY;
-            if (valid) {
-                sc = s_S[r_idx][lane] * qk_scale;
-                const unsigned dist = pos_q - pos_k;
+            const bool v0 = (r_loc < valid_rows) && (c0 < tile_len) && (pos_k0 <= pos_q)
+                            && (pos_k0 >= pos_k_min);
+            const bool v1 = (r_loc < valid_rows) && (c1 < tile_len) && (pos_k1 <= pos_q)
+                            && (pos_k1 >= pos_k_min);
+            float sc0 = -INFINITY;
+            if (v0) {
+                sc0 = u_sp.S[r_idx][c0] * qk_scale;
+                const unsigned dist = pos_q - pos_k0;
                 if (dist < G::n_rel_extent) {
                     float rd = 0.0f;
                     const float* rb = rel_bias + std::size_t(dist) * G::n_rel;
 #pragma unroll
-                    for (unsigned mi = 0; mi < G::n_rel; ++mi)
+                    for (unsigned mi = 0u; mi < G::n_rel; ++mi)
                         rd = fmaf(s_rel_q[r_idx][mi], rb[mi], rd);
-                    sc += rd;
+                    sc0 += rd;
                 }
             }
-            float row_max = sc;
+            float sc1 = -INFINITY;
+            if (v1) {
+                sc1 = u_sp.S[r_idx][c1] * qk_scale;
+                const unsigned dist = pos_q - pos_k1;
+                if (dist < G::n_rel_extent) {
+                    float rd = 0.0f;
+                    const float* rb = rel_bias + std::size_t(dist) * G::n_rel;
 #pragma unroll
-            for (unsigned off = 16; off; off >>= 1)
+                    for (unsigned mi = 0u; mi < G::n_rel; ++mi)
+                        rd = fmaf(s_rel_q[r_idx][mi], rb[mi], rd);
+                    sc1 += rd;
+                }
+            }
+            float row_max = fmaxf(sc0, sc1);
+#pragma unroll
+            for (unsigned off = 16u; off; off >>= 1)
                 row_max = fmaxf(row_max, __shfl_xor_sync(0xffffffffu, row_max, off));
 
             const float m_old = s_m[r_idx];
             const float new_m = fmaxf(m_old, row_max);
             const float corr = expf(m_old - new_m);
-            const float p = valid ? expf(sc - new_m) : 0.0f;
-            float row_sum = p;
+            const float p0 = v0 ? expf(sc0 - new_m) : 0.0f;
+            const float p1 = v1 ? expf(sc1 - new_m) : 0.0f;
+            float row_sum = p0 + p1;
 #pragma unroll
-            for (unsigned off = 16; off; off >>= 1)
+            for (unsigned off = 16u; off; off >>= 1)
                 row_sum += __shfl_xor_sync(0xffffffffu, row_sum, off);
 
-            s_P[r_idx][lane] = __float2half_rn(p);
+            p0_reg[ri] = __float2half_rn(p0);
+            p1_reg[ri] = __float2half_rn(p1);
             if (lane == 0u) {
                 s_m[r_idx] = new_m;
                 s_l[r_idx] = s_l[r_idx] * corr + row_sum;
@@ -2281,88 +2408,83 @@ __global__ void inkling_prefill_fa2_q8_kernel(
         }
         __syncthreads();
 
-        // Step D: Dequantize V Q8_0 [tile_len, 128] -> s_KV [32, 128] FP16.
-        for (unsigned idx = tid; idx < Bc * (dim / 4u); idx += 192u) {
-            const unsigned j = idx >> 5;
-            const unsigned pack = idx & 31u;
-            __half2* dst2 = reinterpret_cast<__half2*>(&s_KV[j][pack * 4u]);
-            if (j < tile_len) {
-                const unsigned pos_k = tile_k + j;
-                const unsigned slot_k = ring_mask
-                                            ? (pos_k & ring_mask)
-                                            : (ring_cap ? (pos_k % ring_cap) : pos_k);
-                const unsigned char* row_p =
-                    values + std::size_t(slot_k) * G::kv_q8_row_bytes;
-                const int32_t qp =
-                    reinterpret_cast<const int32_t*>(row_p + kv_off)[pack];
-                const float sc = __half2float(
-                    reinterpret_cast<const __half*>(
-                        row_p + G::kv_q8_scales_offset
-                    )[kv * 4u + (pack >> 3)]
+        // Step C2 + D combined before ONE barrier: store s_P + LDG.128 dequantize V!
+#pragma unroll
+        for (unsigned ri = 0u; ri < 8u; ++ri) {
+            const unsigned r_idx = warp * 8u + ri;
+            u_sp.P[r_idx][c0] = p0_reg[ri];
+            u_sp.P[r_idx][c1] = p1_reg[ri];
+        }
+        load_kv_tile(values, tile_k, tile_len);
+        __syncthreads();
+
+        // Step E: Rescale persistent reg_O in registers + mma.sync.m16n8k16 P * V
+        // directly into reg_O (ZERO barriers, ZERO SMEM round-trips!).
+        const float corr_top = s_corr[w_g * 16u + grp];
+        const float corr_bot = s_corr[w_g * 16u + grp + 8u];
+#pragma unroll
+        for (unsigned ni = 0u; ni < 8u; ++ni) {
+            reg_O[ni][0] *= corr_top;
+            reg_O[ni][1] *= corr_top;
+            reg_O[ni][2] *= corr_bot;
+            reg_O[ni][3] *= corr_bot;
+        }
+#pragma unroll
+        for (unsigned k = 0u; k < Bc; k += 16u) {
+            uint32_t a0, a1, a2, a3;
+            ldmatrix_x4(
+                a0, a1, a2, a3, &u_sp.P[w_g * 16u + (lane & 15u)][k + (lane >> 4) * 8u]
+            );
+#pragma unroll
+            for (unsigned ni = 0u; ni < 8u; ++ni) {
+                const unsigned d_base = w_c * 64u + ni * 8u;
+                uint32_t b0, b1;
+                ldmatrix_x2_trans(b0, b1, &s_KV[k + (lane & 15u)][d_base]);
+                mma_m16n8k16_f16_f32(
+                    reg_O[ni][0],
+                    reg_O[ni][1],
+                    reg_O[ni][2],
+                    reg_O[ni][3],
+                    a0,
+                    a1,
+                    a2,
+                    a3,
+                    b0,
+                    b1
                 );
-                dst2[0] = __float22half2_rn(make_float2(
-                    float(static_cast<signed char>(qp & 0xff)) * sc,
-                    float(static_cast<signed char>((qp >> 8) & 0xff)) * sc
-                ));
-                dst2[1] = __float22half2_rn(make_float2(
-                    float(static_cast<signed char>((qp >> 16) & 0xff)) * sc,
-                    float(static_cast<signed char>((qp >> 24) & 0xff)) * sc
-                ));
-            } else {
-                const __half2 zero2 = __float2half2_rn(0.0f);
-                dst2[0] = zero2;
-                dst2[1] = zero2;
             }
         }
         __syncthreads();
-
-        // Step E: Tensor Core P * V in 4 chunks of 32 dims -> rescale & accumulate
-        // reg_O.
-        const float my_corr = s_corr[my_row];
-#pragma unroll
-        for (unsigned chunk = 0; chunk < 4u; ++chunk) {
-            const unsigned d_col = chunk * 32u + w_c * 16u;
-            wmma::fragment<wmma::accumulator, 16, 16, 16, float> o_frag;
-            wmma::fill_fragment(o_frag, 0.0f);
-            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a_frag;
-            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::row_major> b_frag;
-#pragma unroll
-            for (unsigned k = 0; k < Bc; k += 16u) {
-                wmma::load_matrix_sync(a_frag, &s_P[w_g * 16u][k], Bc);
-                wmma::load_matrix_sync(b_frag, &s_KV[k][d_col], dim);
-                wmma::mma_sync(o_frag, a_frag, b_frag, o_frag);
-            }
-            wmma::store_matrix_sync(
-                &s_S[w_g * 16u][w_c * 16u], o_frag, Bc, wmma::mem_row_major
-            );
-            __syncthreads();
-#pragma unroll
-            for (unsigned i = 0; i < 8u; ++i) {
-                reg_O[chunk][i] =
-                    fmaf(reg_O[chunk][i], my_corr, s_S[my_row][my_cblk * 8u + i]);
-            }
-            __syncthreads();
-        }
     }
 
     // 2. Epilogue: divide by s_l (includes virtual sink) and apply fused sigmoid gate.
-    const unsigned my_g = my_row >> 4;
-    const unsigned my_rloc = my_row & 15u;
-    if (my_rloc < valid_rows) {
-        const unsigned h = kv * GQA + my_g;
-        const float inv_l = 1.0f / s_l[my_row];
-        const std::size_t base_idx =
-            (std::size_t(row_base + my_rloc) * G::n_heads + h) * dim;
+    const unsigned h = kv * GQA + w_g;
+    const unsigned r_loc_top = grp;
+    const unsigned r_loc_bot = grp + 8u;
+    const float inv_l_top = 1.0f / s_l[w_g * 16u + r_loc_top];
+    const float inv_l_bot = 1.0f / s_l[w_g * 16u + r_loc_bot];
+    if (r_loc_top < valid_rows) {
+        const std::size_t base_top =
+            (std::size_t(row_base + r_loc_top) * G::n_heads + h) * dim;
 #pragma unroll
-        for (unsigned chunk = 0; chunk < 4u; ++chunk) {
-            const unsigned d0 = chunk * 32u + my_cblk * 8u;
+        for (unsigned ni = 0u; ni < 8u; ++ni) {
+            const unsigned c_even = w_c * 64u + ni * 8u + sub * 2u;
+            const std::size_t i0 = base_top + c_even;
+            const std::size_t i1 = i0 + 1u;
+            out[i0] = (reg_O[ni][0] * inv_l_top) * (1.0f / (1.0f + expf(-gate[i0])));
+            out[i1] = (reg_O[ni][1] * inv_l_top) * (1.0f / (1.0f + expf(-gate[i1])));
+        }
+    }
+    if (r_loc_bot < valid_rows) {
+        const std::size_t base_bot =
+            (std::size_t(row_base + r_loc_bot) * G::n_heads + h) * dim;
 #pragma unroll
-            for (unsigned i = 0; i < 8u; ++i) {
-                const std::size_t idx = base_idx + d0 + i;
-                const float gv = gate[idx];
-                const float sig = 1.0f / (1.0f + expf(-gv));
-                out[idx] = (reg_O[chunk][i] * inv_l) * sig;
-            }
+        for (unsigned ni = 0u; ni < 8u; ++ni) {
+            const unsigned c_even = w_c * 64u + ni * 8u + sub * 2u;
+            const std::size_t i0 = base_bot + c_even;
+            const std::size_t i1 = i0 + 1u;
+            out[i0] = (reg_O[ni][2] * inv_l_bot) * (1.0f / (1.0f + expf(-gate[i0])));
+            out[i1] = (reg_O[ni][3] * inv_l_bot) * (1.0f / (1.0f + expf(-gate[i1])));
         }
     }
 #endif
