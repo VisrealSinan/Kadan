@@ -1,4 +1,4 @@
-import type { Resource } from "./types.ts";
+import type { PetJob, Resource } from "./types.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -69,4 +69,8 @@ export async function allResources(
     rows.push(...page);
     if (page.length < 200) return rows;
   }
+}
+
+export function upgradePet(key: string, petId: string, request: { id: string; expected_version: number }) {
+  return api<PetJob>(`${agentPath(key)}/pets/${encodeURIComponent(petId)}/upgrade-v3`, request);
 }

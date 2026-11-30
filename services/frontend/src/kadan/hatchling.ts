@@ -274,7 +274,7 @@ const run = Array.from({ length: 8 }, (_, i): Pose => ({
   sway: -2,
 }));
 
-const POSES: Record<PetState, Pose[]> = {
+const POSES = {
   idle: [{}, { eyes: "closed" }, {}, { sy: 0.96, sx: 1.02, sway: 1 }, { sy: 0.96, sx: 1.02, sway: 1 }, {}],
   "running-right": run,
   "running-left": run,
@@ -328,7 +328,7 @@ const POSES: Record<PetState, Pose[]> = {
       lens,
     }),
   ),
-};
+} satisfies Partial<Record<PetState, Pose[]>>;
 
 function lookPose(step: number): Pose {
   const angle = (step * 22.5 * Math.PI) / 180;

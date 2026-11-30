@@ -1,3 +1,5 @@
+import type { PetVersion } from "./pet.ts";
+
 export interface Agent {
   key: string;
   name: string;
@@ -140,7 +142,7 @@ export interface RunSnapshot {
 
 export interface PetManifest {
   schema_version: 1;
-  sprite_version: 1 | 2;
+  sprite_version: PetVersion;
   atlas_asset_id: string;
   /** Null for imported pets, which have no generated base artwork. */
   base_asset_id: string | null;
@@ -170,6 +172,7 @@ export interface PetJob {
   agent_key: string;
   prompt: string;
   origin: "generated" | "imported";
+  preserved_atlas_id?: string | null;
   reference_mode: "template_strips" | "single_image" | "character_sheet";
   status: "queued" | "running" | "cancelling" | "cancelled" | "interrupted" | "failed" | "ready";
   stage: string;

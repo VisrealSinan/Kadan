@@ -839,6 +839,15 @@ main:focus {
   flex-shrink: 0;
   line-height: 0;
 }
+.pet-sleep-indicator {
+  position: absolute;
+  top: 8%;
+  right: 8%;
+  font-size: 0.7rem;
+  line-height: 1;
+  color: var(--muted);
+  pointer-events: none;
+}
 .pet-frame.grounded::before {
   content: "";
   position: absolute;

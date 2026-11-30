@@ -7,17 +7,17 @@ const read = async (file) => file.text;
 const paths = (result) => result.files.map((file) => file.path);
 
 test("a zip is sent on its own", async () => {
-  const result = await resolvePetPackage(files({ "fox.zip": "" }), read);
+  const result = await resolvePetPackage(files({ "expressive-fox.zip": "" }), read);
   assert.equal(result.kind, "zip");
-  assert.deepEqual(paths(result), ["fox.zip"]);
-  const mixed = await resolvePetPackage(files({ "fox.zip": "", "pet.json": "{}" }), read);
+  assert.deepEqual(paths(result), ["expressive-fox.zip"]);
+  const mixed = await resolvePetPackage(files({ "expressive-fox.zip": "", "pet.json": "{}" }), read);
   assert.equal(mixed.kind, "error");
 });
 
 test("a dropped folder follows pet.json to its spritesheet and skips extras", async () => {
   const result = await resolvePetPackage(
     files({
-      "fox/pet.json": JSON.stringify({ displayName: "Copper Fox", description: "Small", spritesheetPath: "art/sheet.png" }),
+      "fox/pet.json": JSON.stringify({ spriteVersionNumber: 3, displayName: "Copper Fox", description: "Small", spritesheetPath: "art/sheet.png" }),
       "fox/art/sheet.png": "",
       "fox/preview.png": "",
       "fox/.DS_Store": "",
@@ -27,6 +27,7 @@ test("a dropped folder follows pet.json to its spritesheet and skips extras", as
   assert.equal(result.kind, "files");
   assert.deepEqual(paths(result), ["fox/pet.json", "fox/art/sheet.png"]);
   assert.equal(result.info.displayName, "Copper Fox");
+  assert.equal(result.info.spriteVersionNumber, 3);
 });
 
 test("loose files match the spritesheet by name", async () => {
@@ -106,5 +107,6 @@ test("paths cannot escape the chosen folder", () => {
 test("atlas version follows Codex dimensions", () => {
   assert.equal(atlasVersion(1536, 1872), 1);
   assert.equal(atlasVersion(1536, 2288), 2);
+  assert.equal(atlasVersion(1536, 6032), 3);
   assert.equal(atlasVersion(1024, 2288), null);
 });

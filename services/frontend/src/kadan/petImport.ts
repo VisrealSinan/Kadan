@@ -1,3 +1,5 @@
+import type { PetVersion } from "./pet.ts";
+
 // Picks the files of a Codex (ChatGPT) pet package from whatever the user
 // dropped or chose: a zip, a pet folder, or loose pet.json + spritesheet files.
 // The server re-validates everything; this only selects files and prefills names.
@@ -104,8 +106,8 @@ export async function resolvePetPackage<F>(
   };
 }
 
-/** Codex atlas version from pixel dimensions: v1 has 9 rows, v2 has 11. */
-export function atlasVersion(width: number, height: number): 1 | 2 | null {
+/** Codex atlas version from pixel dimensions: 9, 11, or 29 rows. */
+export function atlasVersion(width: number, height: number): PetVersion | null {
   if (width !== 1536) return null;
-  return height === 1872 ? 1 : height === 2288 ? 2 : null;
+  return height === 1872 ? 1 : height === 2288 ? 2 : height === 6032 ? 3 : null;
 }
