@@ -1,10 +1,11 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -1070,9 +1071,66 @@ def _require_aware(value: datetime | None, label: str) -> datetime | None:
     return value.astimezone(UTC)
 
 
+WorkMachineRole = Literal["host", "remote"]
+WorkMachineOS = Literal["linux", "windows", "macos"]
+WorkMachineStatus = Literal["online", "offline"]
+WorkMachineName = Annotated[str, Field(min_length=1, max_length=500, pattern=r"\S")]
+
+
+def work_machine_online(
+    status: WorkMachineStatus, last_seen_at: datetime, now: datetime
+) -> bool:
+    return status == "online" and last_seen_at > now - timedelta(seconds=35)
+
+
+class WorkMachineRegister(Model):
+    id: UUID
+    role: WorkMachineRole
+    os: WorkMachineOS
+    hostname: WorkMachineName
+    display_name: WorkMachineName | None = None
+    app_version: str = ""
+    harnesses: list[dict[str, JsonValue]] | None = None
+
+
+class WorkMachineHeartbeat(Model):
+    os: WorkMachineOS | None = None
+    hostname: WorkMachineName | None = None
+    app_version: str | None = None
+    harnesses: list[dict[str, JsonValue]] | None = None
+
+
+class WorkMachineUpdate(Model):
+    display_name: WorkMachineName
+    expected_version: int = Field(ge=1)
+
+
+class WorkMachine(Model):
+    id: UUID
+    display_name: WorkMachineName
+    role: WorkMachineRole
+    os: WorkMachineOS
+    hostname: WorkMachineName
+    app_version: str = ""
+    status: WorkMachineStatus
+    online: bool = False
+    harnesses: list[dict[str, JsonValue]] = Field(default_factory=list)
+    last_seen_at: datetime
+    created_at: datetime
+    updated_at: datetime
+    version: int = Field(ge=1)
+
+    def with_effective_status(self, now: datetime) -> Self:
+        online = work_machine_online(self.status, self.last_seen_at, now)
+        return self.model_copy(
+            update={"online": online, "status": "online" if online else "offline"}
+        )
+
+
 class WorkProjectInput(Model):
     title: Title
     root_path: str = Field(min_length=1, max_length=4000)
+    machine_id: UUID | None = None
 
     @field_validator("title", "root_path")
     @classmethod
@@ -1089,6 +1147,9 @@ class WorkProjectUpdate(WorkProjectInput):
 
 class WorkProject(WorkProjectInput):
     id: UUID
+    machine_id: UUID
+    machine_name: str | None = None
+    machine_online: bool = False
     version: int = Field(ge=1)
     created_at: datetime
     updated_at: datetime
@@ -1139,6 +1200,7 @@ class WorkThreadInput(Model):
     origin_agent_key: AgentKey | None = None
     origin_conversation_id: UUID | None = None
     origin_run_id: UUID | None = None
+    origin_participant_id: UUID | None = None
     harness_session_id: str | None = Field(default=None, max_length=512)
     pending_requests: list[WorkPendingRequest] = Field(
         default_factory=list, max_length=100
@@ -1217,6 +1279,9 @@ class WorkThread(Model):
     id: UUID
     client_request_id: str | None = None
     project_id: UUID
+    machine_id: UUID
+    machine_name: str | None = None
+    machine_online: bool = False
     title: Title
     harness: WorkHarnessId
     model: str | None = None
@@ -1227,6 +1292,7 @@ class WorkThread(Model):
     origin_agent_key: AgentKey | None = None
     origin_conversation_id: UUID | None = None
     origin_run_id: UUID | None = None
+    origin_participant_id: UUID | None = None
     harness_session_id: str | None = None
     pending_requests: list[WorkPendingRequest] = Field(default_factory=list)
     error: str | None = None
@@ -1257,8 +1323,16 @@ class WorkRunInput(Model):
         return _validate_work_images(value)
 
 
+class WorkRunClaimInput(Model):
+    machine_id: UUID
+    owner_id: UUID
+    lease_expires_at: AwareDatetime
+    stale_before: AwareDatetime | None = None
+
+
 class WorkRunUpdate(Model):
     status: WorkRunStatus
+    machine_id: UUID | None = None
     owner_id: UUID | None = None
     lease_expires_at: datetime | None = None
     error: str | None = Field(default=None, max_length=10000)
@@ -1284,6 +1358,7 @@ class WorkRunUpdate(Model):
 class WorkRun(Model):
     id: UUID
     thread_id: UUID
+    machine_id: UUID
     ordinal: int = Field(ge=1)
     client_request_id: str | None = None
     mode: Literal["send", "steer", "queue"] = "send"
@@ -2397,6 +2472,9 @@ class OwnerPasswordVerifyResult(Model):
     configured: bool
 
 
+OwnerSessionKind = Literal["browser", "work_device"]
+
+
 class OwnerSession(Model):
     """Persisted owner session metadata (token hashes are never returned)."""
 
@@ -2405,20 +2483,27 @@ class OwnerSession(Model):
     client_ip: str | None = Field(default=None, max_length=128)
     created_at: datetime
     last_used_at: datetime
-    expires_at: datetime
+    expires_at: datetime | None
     revoked_at: datetime | None = None
+    kind: OwnerSessionKind = "browser"
+    machine_id: UUID | None = None
 
 
 class OwnerSessionInput(Model):
     token_hash: str = Field(min_length=32, max_length=128)
     label: str = Field(default="Remote browser", max_length=200)
     client_ip: str | None = Field(default=None, max_length=128)
-    expires_at: datetime
+    expires_at: AwareDatetime | None = None
+    kind: OwnerSessionKind = "browser"
+    machine_id: UUID | None = None
 
-    @field_validator("expires_at")
-    @classmethod
-    def aware_session_expires(cls, value: datetime) -> datetime:
-        return _require_aware(value, "expires_at")
+    @model_validator(mode="after")
+    def valid_session(self) -> Self:
+        if self.kind == "browser" and self.expires_at is None:
+            raise ValueError("Browser sessions require an expiry")
+        if self.kind == "work_device" and self.machine_id is None:
+            raise ValueError("Work device sessions require a computer")
+        return self
 
 
 class OwnerSessionResolve(Model):

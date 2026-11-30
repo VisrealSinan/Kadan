@@ -73,6 +73,7 @@ from .models import (
     OwnerPasswordVerifyResult,
     OwnerSession,
     OwnerSessionInput,
+    OwnerSessionKind,
     OwnerSessionResolve,
     OwnerSessionsRevoked,
     PetJob,
@@ -114,12 +115,17 @@ from .models import (
     WorkHarnessConfig,
     WorkHarnessConfigInput,
     WorkHarnessId,
+    WorkMachine,
+    WorkMachineHeartbeat,
+    WorkMachineRegister,
+    WorkMachineUpdate,
     WorkPendingRequest,
     WorkPendingRequestResponse,
     WorkProject,
     WorkProjectInput,
     WorkProjectUpdate,
     WorkRun,
+    WorkRunClaimInput,
     WorkRunInput,
     WorkRunUpdate,
     WorkSettings,
@@ -1020,9 +1026,41 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
 
     # ── Native Work storage routes ───────────────────────────────────────────
 
+    @router.get("/work/machines", response_model=list[WorkMachine])
+    def list_work_machines():
+        return repository.list_work_machines()
+
+    @router.post("/work/machines", response_model=WorkMachine)
+    def register_work_machine(value: WorkMachineRegister):
+        return repository.register_work_machine(value)
+
+    @router.get("/work/machines/{machine_id}", response_model=WorkMachine)
+    def get_work_machine(machine_id: UUID):
+        return repository.get_work_machine(machine_id)
+
+    @router.post("/work/machines/{machine_id}/heartbeat", response_model=WorkMachine)
+    def heartbeat_work_machine(
+        machine_id: UUID, value: WorkMachineHeartbeat | None = None
+    ):
+        return repository.heartbeat_work_machine(
+            machine_id, value or WorkMachineHeartbeat()
+        )
+
+    @router.post("/work/machines/{machine_id}/offline", response_model=WorkMachine)
+    def mark_work_machine_offline(machine_id: UUID):
+        return repository.mark_work_machine_offline(machine_id)
+
+    @router.put("/work/machines/{machine_id}", response_model=WorkMachine)
+    def update_work_machine(machine_id: UUID, value: WorkMachineUpdate):
+        return repository.update_work_machine(machine_id, value)
+
+    @router.delete("/work/machines/{machine_id}", status_code=204)
+    def delete_work_machine(machine_id: UUID):
+        repository.delete_work_machine(machine_id)
+
     @router.get("/work/projects", response_model=list[WorkProject])
-    def list_work_projects():
-        return repository.list_work_projects()
+    def list_work_projects(machine_id: UUID | None = None):
+        return repository.list_work_projects(machine_id)
 
     @router.post("/work/projects", response_model=WorkProject, status_code=201)
     def create_work_project(value: WorkProjectInput):
@@ -1044,11 +1082,16 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     def list_work_threads(
         bucket: WorkBucket | None = None,
         project_id: UUID | None = None,
+        machine_id: UUID | None = None,
         q: str = "",
         limit: Annotated[int, Query(ge=1, le=500)] = 200,
     ):
         return repository.list_work_threads(
-            bucket=bucket, project_id=project_id, query=q, limit=limit
+            bucket=bucket,
+            project_id=project_id,
+            machine_id=machine_id,
+            query=q,
+            limit=limit,
         )
 
     @router.post("/work/threads", response_model=WorkThread, status_code=201)
@@ -1094,8 +1137,15 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     def list_work_runs(
         thread_id: UUID | None = None,
         active_only: bool = False,
+        machine_id: UUID | None = None,
     ):
-        return repository.list_work_runs(thread_id=thread_id, active_only=active_only)
+        return repository.list_work_runs(
+            thread_id=thread_id, active_only=active_only, machine_id=machine_id
+        )
+
+    @router.post("/work/runs/claim", response_model=WorkRun | None)
+    def claim_work_run(value: WorkRunClaimInput):
+        return repository.claim_work_run(value)
 
     @router.get("/work/threads/{thread_id}/runs", response_model=list[WorkRun])
     def list_thread_work_runs(thread_id: UUID):
@@ -1210,12 +1260,21 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
         )
 
     @router.get("/owner-auth/sessions", response_model=list[OwnerSession])
-    def list_owner_sessions():
-        return repository.list_owner_sessions()
+    def list_owner_sessions(
+        kind: OwnerSessionKind | None = None, machine_id: UUID | None = None
+    ):
+        return repository.list_owner_sessions(kind=kind, machine_id=machine_id)
 
     @router.delete("/owner-auth/sessions/{session_id}", status_code=204)
     def revoke_owner_session(session_id: UUID):
         repository.revoke_owner_session(session_id)
+
+    @router.delete(
+        "/owner-auth/machines/{machine_id}/sessions",
+        response_model=OwnerSessionsRevoked,
+    )
+    def revoke_work_machine_sessions(machine_id: UUID):
+        return repository.revoke_work_machine_sessions(machine_id)
 
     @router.delete("/owner-auth/sessions", response_model=OwnerSessionsRevoked)
     def revoke_all_owner_sessions(except_session_id: UUID | None = None):
