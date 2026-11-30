@@ -27,10 +27,33 @@ export type WorkRunStatus =
   | "interrupted"
   | "cancelled";
 
+export type WorkMachineRole = "host" | "remote";
+export type WorkMachineOS = "linux" | "windows" | "macos";
+export type WorkMachineStatus = "online" | "offline";
+
+export interface WorkMachine {
+  id: string;
+  display_name: string;
+  role: WorkMachineRole;
+  os: WorkMachineOS;
+  hostname: string;
+  app_version: string;
+  status: WorkMachineStatus;
+  online: boolean;
+  harnesses: WorkHarness[];
+  last_seen_at: string;
+  created_at: string;
+  updated_at: string;
+  version: number;
+}
+
 export interface WorkProject {
   id: string;
   title: string;
   root_path: string;
+  machine_id?: string | null;
+  machine_name?: string | null;
+  machine_online?: boolean;
   version: number;
   created_at: string;
   updated_at: string;
@@ -54,6 +77,9 @@ export interface WorkThread {
   id: string;
   client_request_id: string | null;
   project_id: string;
+  machine_id?: string | null;
+  machine_name?: string | null;
+  machine_online?: boolean;
   title: string;
   harness: string;
   model: string | null;
@@ -64,6 +90,7 @@ export interface WorkThread {
   origin_agent_key: string | null;
   origin_conversation_id: string | null;
   origin_run_id: string | null;
+  origin_participant_id?: string | null;
   harness_session_id: string | null;
   pending_requests: WorkPendingRequest[];
   error: string | null;
@@ -137,6 +164,7 @@ export interface WorkHarness {
   display_name: string;
   description: string;
   installed: boolean;
+  auth_source?: "kadan" | "local" | "server" | "none" | null;
   auth: WorkHarnessAuth;
   models: WorkHarnessModel[];
   default_model: string | null;
@@ -147,10 +175,23 @@ export interface WorkHarness {
   supports_images?: boolean;
 }
 
+export interface FilesystemRoot {
+  name: string;
+  path: string;
+}
+
+export interface FilesystemEntry {
+  name: string;
+  path: string;
+  is_git_repo?: boolean;
+}
+
 export interface FilesystemBrowseResponse {
   current_path: string;
   parent_path: string | null;
-  entries: { name: string; path: string }[];
+  entries: FilesystemEntry[];
+  roots?: FilesystemRoot[];
+  machine_id?: string | null;
 }
 
 export interface WorkBuckets {
@@ -388,13 +429,58 @@ export function projectHue(id: string): number {
   return hash % 360;
 }
 
-export function matchesThreadQuery(thread: WorkThread, query: string, projectTitle = ""): boolean {
+export function harnessMachineStatus(
+  harness: WorkHarness,
+): { label: string; tone: "ok" | "warn" | "muted" } {
+  if (harness.auth.login_method === "local" || harness.id === "inkling") {
+    if (harness.auth.status === "ready") return { label: "Ready", tone: "ok" };
+    if (!harness.installed) return { label: "Unavailable", tone: "muted" };
+    return { label: "Download needed", tone: "warn" };
+  }
+  if (!harness.installed || harness.auth.status === "unavailable") {
+    return { label: "Not installed", tone: "muted" };
+  }
+  if (harness.auth.status === "ready") {
+    return { label: "Ready", tone: "ok" };
+  }
+  return { label: "Not signed in", tone: "warn" };
+}
+
+export function describeHarnessUnavailableOnMachine(
+  harness: WorkHarness | null | undefined,
+  machineName?: string | null,
+): string | null {
+  if (!harness || harness.auth.status === "ready") return null;
+  const target = machineName ? ` on ${machineName}` : "";
+  if (harness.auth.login_method === "local" || harness.id === "inkling") {
+    return harness.auth.message || `Inkling is not ready${target}.`;
+  }
+  if (!harness.installed || harness.auth.status === "unavailable") {
+    return `${harness.display_name} is not installed${target}.`;
+  }
+  return `${harness.display_name} is not signed in${target}.`;
+}
+
+export function formatMachineOs(os: WorkMachineOS): string {
+  if (os === "windows") return "Windows";
+  if (os === "macos") return "macOS";
+  return "Linux";
+}
+
+export function matchesThreadQuery(
+  thread: WorkThread,
+  query: string,
+  projectTitle = "",
+  machineName = "",
+): boolean {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
+  const computer = (machineName || thread.machine_name || "").toLowerCase();
   return (
     thread.title.toLowerCase().includes(needle) ||
     thread.harness.toLowerCase().includes(needle) ||
-    projectTitle.toLowerCase().includes(needle)
+    projectTitle.toLowerCase().includes(needle) ||
+    computer.includes(needle)
   );
 }
 
@@ -403,10 +489,26 @@ export function parseWorkHash(hash: string): string | null {
   return match ? match[1] : null;
 }
 
-export const listWorkProjects = () => api<WorkProject[]>("/work/projects");
+export const listWorkMachines = () => api<WorkMachine[]>("/work/machines");
+export const updateWorkMachine = (
+  id: string,
+  body: { display_name: string; expected_version: number },
+) => api<WorkMachine>(`/work/machines/${encodeURIComponent(id)}`, body, "PUT");
+export const deleteWorkMachine = (id: string) =>
+  api<void>(`/work/machines/${encodeURIComponent(id)}`, undefined, "DELETE");
+export const revokeWorkMachine = (id: string) =>
+  api<{ revoked: number }>(`/work/machines/${encodeURIComponent(id)}/revoke`, {}, "POST");
+export const listWorkMachineHarnesses = (machineId: string) =>
+  api<WorkHarness[]>(`/work/machines/${encodeURIComponent(machineId)}/harnesses`);
+
+export const listWorkProjects = (machineId?: string) =>
+  api<WorkProject[]>(
+    `/work/projects${machineId ? `?machine_id=${encodeURIComponent(machineId)}` : ""}`,
+  );
 export const createWorkProject = (body: {
   title?: string | null;
   root_path: string;
+  machine_id?: string | null;
 }) => api<WorkProject>("/work/projects", body, "POST");
 export const updateWorkProject = (
   id: string,
@@ -415,12 +517,20 @@ export const updateWorkProject = (
 export const deleteWorkProject = (id: string, force = false) =>
   api<void>(`/work/projects/${encodeURIComponent(id)}${force ? "?force=true" : ""}`, undefined, "DELETE");
 
-export const browseWorkFilesystem = (path?: string) =>
-  api<FilesystemBrowseResponse>(
-    `/work/filesystem/browse${path ? `?path=${encodeURIComponent(path)}` : ""}`,
-  );
+export const browseWorkFilesystem = (path?: string, machineId?: string) => {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  if (machineId) {
+    return api<FilesystemBrowseResponse>(
+      `/work/machines/${encodeURIComponent(machineId)}/filesystem/browse${query}`,
+    );
+  }
+  return api<FilesystemBrowseResponse>(`/work/filesystem/browse${query}`);
+};
 
-export const listWorkHarnesses = () => api<WorkHarness[]>("/work/harnesses");
+export const listWorkHarnesses = (machineId?: string) =>
+  machineId
+    ? listWorkMachineHarnesses(machineId)
+    : api<WorkHarness[]>("/work/harnesses");
 export const startHarnessSignIn = (harnessId: string) =>
   api<WorkHarnessAuth>(`/work/harnesses/${encodeURIComponent(harnessId)}/sign-in`, {}, "POST");
 export const getHarnessSignIn = (harnessId: string) =>
@@ -439,6 +549,7 @@ export const updateWorkSettings = (body: { default_permission_mode: WorkPermissi
 export const listWorkThreads = () => api<WorkThread[]>("/work/threads");
 export const createWorkThread = (body: {
   project_id: string;
+  machine_id?: string | null;
   title?: string | null;
   harness: string;
   model?: string | null;

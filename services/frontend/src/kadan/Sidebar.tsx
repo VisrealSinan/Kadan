@@ -151,6 +151,7 @@ interface Props {
   desktopHost?: string;
   onServerSettings?: () => void;
   workThreads?: WorkThread[];
+  workMachinesCount?: number;
   onOpenWorkThread?: (threadId: string) => void;
   onNewWorkThread?: (initialMode?: "work" | "routine") => void;
   onSettleWorkThread?: (threadId: string) => void;
@@ -213,10 +214,24 @@ export default function Sidebar(props: Props) {
   }, [key, unknownProject, workThreads.length]);
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
+  const distinctMachineIds = new Set<string>();
+  for (const t of workThreads) {
+    if (t.machine_id) distinctMachineIds.add(t.machine_id);
+  }
+  for (const p of projects) {
+    if (p.machine_id) distinctMachineIds.add(p.machine_id);
+  }
+  const multiComputer = (props.workMachinesCount ?? 0) >= 2 || distinctMachineIds.size >= 2;
   const searching = query.trim().length > 0;
-  const visible = workThreads.filter((t) =>
-    matchesThreadQuery(t, query, projectById.get(t.project_id)?.title ?? ""),
-  );
+  const visible = workThreads.filter((t) => {
+    const project = projectById.get(t.project_id);
+    return matchesThreadQuery(
+      t,
+      query,
+      project?.title ?? "",
+      t.machine_name ?? project?.machine_name ?? "",
+    );
+  });
   const buckets = groupThreadsByBucket(visible);
   buckets.default.sort(byUpdatedDesc);
   buckets.working.sort(byUpdatedDesc);
@@ -316,6 +331,12 @@ export default function Sidebar(props: Props) {
     const selected = selectedWorkId === thread.id;
     const project = projectById.get(thread.project_id);
     const projectTitle = project?.title ?? "Project";
+    const computerName = thread.machine_name ?? project?.machine_name ?? null;
+    const computerOffline = Boolean(
+      thread.machine_id &&
+        (thread.machine_online === false ||
+          (thread.machine_online === undefined && project?.machine_online === false)),
+    );
     let action: React.ReactNode = null;
     if (thread.bucket === "snoozed") {
       action = (
@@ -378,7 +399,16 @@ export default function Sidebar(props: Props) {
             >
               {projectInitials(projectTitle)}
             </span>
-            <span className="work-row-project">{projectTitle}</span>
+            <span className="work-row-project">
+              {multiComputer && computerName ? `${projectTitle} · ${computerName}` : projectTitle}
+            </span>
+            {multiComputer && computerOffline && (
+              <span
+                className="work-machine-dot is-offline"
+                title={`${computerName ?? "Computer"} is offline`}
+                aria-label="Computer offline"
+              />
+            )}
             <time className="work-row-time" dateTime={thread.updated_at}>
               {relativeTime(thread.updated_at)}
             </time>

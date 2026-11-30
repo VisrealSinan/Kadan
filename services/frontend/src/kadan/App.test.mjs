@@ -80,6 +80,7 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     "./RoutineDetailView": { default: "RoutineDetailView" },
     "./RoutineRunView": { default: "RoutineRunView" },
     "./work": {
+      listWorkMachines: async () => [],
       listWorkThreads: async () => [],
       organizeWorkThread: async () => null,
       parseWorkHash: () => null,
