@@ -707,6 +707,10 @@ def assemble_atlas_from_strips(
         cells = slice_strip(_png(strips[row.name], STRIP_SIZE), row)
         atlas.paste((0, 0, 0, 0), (0, y, size[0], y + CELL[1]))
         for index, cell in enumerate(cells):
+            cell.paste(
+                (0, 0, 0, 0),
+                mask=cell.getchannel("A").point(lambda a: 255 if a == 0 else 0),
+            )
             atlas.paste(cell, (index * CELL[0], y))
     encoded = _encode(atlas, "WEBP")
     if prefix is not None:
