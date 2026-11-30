@@ -4,7 +4,7 @@ Kadan lets users create or import an animated pet for each agent. Every agent st
 
 If Kadan cannot load the selected pet, it reports the failure and offers **Retry** to load it again. The default pet remains visible until the selected pet is available.
 
-In chat, the pet can react to the tone of the agent’s reply, show when the agent is reading, writing, working, or waiting for approval, and briefly animate during a periodic [Heartbeat](routines.md#heartbeat) check. Sleep and active work take priority over conversational moods. When a reaction ends, the pet settles back to idle and can follow the cursor again. Double-clicking an idle pet gives a brief playful reaction while opening the agent card as usual.
+In chat, the pet can react to the tone of the agent’s reply, show when the agent is reading, writing, working, or waiting for approval, and briefly animate during a periodic [Heartbeat](routines.md#heartbeat) check. Sleep and active work take priority over conversational moods. When a reaction ends, the pet settles back to idle and can follow the cursor again. Double-clicking an idle pet gives a brief playful reaction without leaving the agent card open.
 
 Under **New pet**, describe the character and art style, then choose **Create pet**. Hikari generates the artwork in 30 steps. It makes one still image of the character, then uses it and built-in pose templates to make 29 strips for animations and look directions. Tsuchi saves the progress and results. Creation can wait for models or available hardware. Closing the dialog does not cancel it. Only one creation or repair can be active for an agent at a time.
 
