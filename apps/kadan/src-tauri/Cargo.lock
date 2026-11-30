@@ -1979,6 +1979,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "mime_guess",
+ "percent-encoding",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -1991,6 +1992,7 @@ dependencies = [
  "tokio-tungstenite 0.26.2",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

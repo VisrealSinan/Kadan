@@ -66,11 +66,9 @@ pub fn save_config(cfg: &ServerConfig) -> Result<(), String> {
     validate_config(cfg)?;
     let path = config_path();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create settings folder: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create settings folder: {e}"))?;
     }
-    let json =
-        serde_json::to_string_pretty(cfg).map_err(|e| format!("Config error: {e}"))?;
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("Config error: {e}"))?;
     fs::write(&path, json).map_err(|e| format!("Could not write settings: {e}"))?;
     Ok(())
 }
@@ -88,8 +86,10 @@ mod tests {
 
     #[test]
     fn rejects_zero_port() {
-        let mut cfg = ServerConfig::default();
-        cfg.server_port = 0;
+        let cfg = ServerConfig {
+            server_port: 0,
+            ..ServerConfig::default()
+        };
         assert!(validate_config(&cfg).is_err());
     }
 

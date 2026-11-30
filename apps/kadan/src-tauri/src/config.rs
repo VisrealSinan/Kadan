@@ -1,7 +1,7 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,6 +17,15 @@ pub struct SavedServer {
 pub enum RunMode {
     Host,
     Connect,
+}
+
+impl RunMode {
+    pub fn work_role(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Connect => "remote",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -82,7 +91,10 @@ pub fn normalize_host(raw: &str) -> Result<String, String> {
 fn is_loopback(host: &str) -> bool {
     Url::parse(host)
         .ok()
-        .and_then(|url| url.host_str().map(|h| h == "127.0.0.1" || h == "localhost" || h == "::1"))
+        .and_then(|url| {
+            url.host_str()
+                .map(|h| h == "127.0.0.1" || h == "localhost" || h == "::1")
+        })
         .unwrap_or(false)
 }
 
@@ -114,7 +126,7 @@ pub fn load_config() -> DesktopConfig {
     config
 }
 
-pub fn save_config(mut config: DesktopConfig) -> Result<DesktopConfig, String> {
+pub fn save_config(path: &Path, mut config: DesktopConfig) -> Result<DesktopConfig, String> {
     config.mode = Some(config.run_mode());
     config.active_host = normalize_host(&config.active_host)?;
     for server in &mut config.saved_servers {
@@ -127,13 +139,12 @@ pub fn save_config(mut config: DesktopConfig) -> Result<DesktopConfig, String> {
                 .to_string();
         }
     }
-    let path = config_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Could not create config folder: {e}"))?;
     }
     let payload =
         serde_json::to_string_pretty(&config).map_err(|e| format!("Config error: {e}"))?;
-    fs::write(&path, payload).map_err(|e| format!("Could not save settings: {e}"))?;
+    fs::write(path, payload).map_err(|e| format!("Could not save settings: {e}"))?;
     Ok(config)
 }
 
@@ -157,19 +168,28 @@ mod tests {
 
     #[test]
     fn older_settings_keep_doing_what_they_did() {
-        assert_eq!(resolve_mode(None, "http://192.168.0.19:8000"), RunMode::Connect);
+        assert_eq!(
+            resolve_mode(None, "http://192.168.0.19:8000"),
+            RunMode::Connect
+        );
         assert_eq!(resolve_mode(None, "http://127.0.0.1:8000"), RunMode::Host);
         assert_eq!(resolve_mode(None, "http://localhost:9000"), RunMode::Host);
-        assert_eq!(resolve_mode(Some(RunMode::Connect), "http://127.0.0.1:8000"), RunMode::Connect);
+        assert_eq!(
+            resolve_mode(Some(RunMode::Connect), "http://127.0.0.1:8000"),
+            RunMode::Connect
+        );
         let legacy: DesktopConfig =
-            serde_json::from_str(r#"{"active_host":"http://10.0.0.2:8000","saved_servers":[]}"#).unwrap();
+            serde_json::from_str(r#"{"active_host":"http://10.0.0.2:8000","saved_servers":[]}"#)
+                .unwrap();
         assert_eq!(legacy.mode, None);
     }
 
     #[test]
     fn host_mode_talks_to_this_computer() {
-        let mut config = DesktopConfig::default();
-        config.active_host = "http://10.0.0.2:8000".to_string();
+        let mut config = DesktopConfig {
+            active_host: "http://10.0.0.2:8000".to_string(),
+            ..DesktopConfig::default()
+        };
         assert_eq!(config.upstream(8123), "http://127.0.0.1:8123");
         config.mode = Some(RunMode::Connect);
         assert_eq!(config.upstream(8123), "http://10.0.0.2:8000");

@@ -1,3 +1,4 @@
+mod computer_config;
 mod config;
 mod control;
 mod hardware;
@@ -7,12 +8,16 @@ mod proxy;
 mod supervisor;
 mod tray;
 mod updater;
+mod work_computer;
 mod work_sidecar;
 
+use computer_config::ComputerConfig;
 use config::RunMode;
 use host_updater::AppUpdater;
-use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use proxy::ProxyState;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 use supervisor::ServerSupervisor;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use work_sidecar::WorkSidecar;
@@ -24,19 +29,12 @@ fn resolve_web_root(app: &tauri::AppHandle) -> PathBuf {
             return bundled;
         }
     }
-    let dev_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../services/frontend/dist");
+    let dev_dist =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../services/frontend/dist");
     if dev_dist.join("index.html").is_file() {
         return dev_dist;
     }
     PathBuf::from("web")
-}
-
-/// The app-wide pieces the window, tray and exit handler share.
-struct AppShared {
-    config: Arc<RwLock<config::DesktopConfig>>,
-    supervisor: Arc<ServerSupervisor>,
-    work_sidecar: WorkSidecar,
 }
 
 pub fn run() {
@@ -48,6 +46,12 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let cfg = config::load_config();
+            let path = config::config_path();
+            let computer = Arc::new(ComputerConfig::load(
+                path.parent()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .unwrap_or(Path::new(".")),
+            )?);
             let host_cfg = host_config::load_config();
             let web_root = resolve_web_root(&handle);
             let resource_dir = handle.path().resource_dir().ok();
@@ -64,7 +68,7 @@ pub fn run() {
                 supervisor.clone(),
                 Some(handle.clone()),
             ))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            .map_err(std::io::Error::other)?;
             supervisor.set_control_endpoint(control_endpoint);
 
             let hosting = cfg.run_mode() == RunMode::Host;
@@ -75,47 +79,28 @@ pub fn run() {
                 });
             }
 
-            let work_sidecar = WorkSidecar::new(resource_dir);
-            let sidecar_warmup = work_sidecar.clone();
-            let initial_upstream = cfg.upstream(host_cfg.server_port);
-            let initial_local_token = if hosting {
-                Some(supervisor.local_auth_token().to_string())
-            } else {
-                None
-            };
-            let (addr, shared_config) = tauri::async_runtime::block_on(proxy::start_loopback_proxy(
+            let (addr, desktop) = tauri::async_runtime::block_on(proxy::start_loopback_proxy(
                 cfg,
                 web_root,
                 Some(handle.clone()),
-                work_sidecar.clone(),
-                supervisor.clone(),
+                WorkSidecar::new(resource_dir),
+                computer,
+                supervisor,
                 host_updater,
             ))
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            .map_err(std::io::Error::other)?;
 
-            // Warm up the local Work runtime in the background so WorkRunner starts
-            // immediately for local harnesses and agent-launched coding threads.
+            tray::setup_tray(&handle)?;
+            desktop.update_tray();
+            app.manage(desktop.clone());
+
+            // A Connect computer can keep working with the window closed and the
+            // browser session expired. Keep its runner and credential state current.
             tauri::async_runtime::spawn(async move {
-                if let Ok(client) = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                {
-                    let _ = sidecar_warmup
-                        .ensure_running(
-                            &client,
-                            &initial_upstream,
-                            initial_local_token.as_deref(),
-                            None,
-                        )
-                        .await;
+                loop {
+                    desktop.maintain_work().await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                 }
-            });
-
-            tray::setup_tray(&handle, supervisor.clone())?;
-            app.manage(AppShared {
-                config: shared_config,
-                supervisor,
-                work_sidecar,
             });
 
             let url: url::Url = format!("http://{addr}/")
@@ -131,15 +116,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // While this computer hosts Kadan, closing the window keeps it running in the tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let hosting = window
-                    .try_state::<AppShared>()
-                    .map(|shared| shared.config.read().unwrap().run_mode() == RunMode::Host)
-                    .unwrap_or(false);
-                if hosting {
-                    api.prevent_close();
-                    let _ = window.hide();
+                api.prevent_close();
+                let keep_running = window
+                    .try_state::<ProxyState>()
+                    .is_some_and(|desktop| desktop.hide_window_on_close());
+                if let Err(error) = window.hide() {
+                    eprintln!("Could not hide the Kadan window: {error}");
+                }
+                if !keep_running {
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -148,13 +134,8 @@ pub fn run() {
 
     app.run(move |app_handle, event| {
         if let RunEvent::Exit = event {
-            if let Some(shared) = app_handle.try_state::<AppShared>() {
-                let supervisor = shared.supervisor.clone();
-                let sidecar = shared.work_sidecar.clone();
-                tauri::async_runtime::block_on(async move {
-                    sidecar.shutdown().await;
-                    supervisor.stop_all().await;
-                });
+            if let Some(desktop) = app_handle.try_state::<ProxyState>() {
+                tauri::async_runtime::block_on(desktop.shutdown());
             }
         }
     });

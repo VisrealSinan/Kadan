@@ -1,6 +1,6 @@
-use crate::host_config::ServerConfig;
 use crate::control::ControlEndpoint;
 use crate::hardware::collect_hardware;
+use crate::host_config::ServerConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -162,21 +162,18 @@ pub fn discover_runtime_paths(resource_dir: Option<&Path>) -> RuntimePaths {
         #[cfg(windows)]
         {
             python_candidates.push(repo.join(".venv/Scripts/python.exe"));
-            worker_candidates.push(
-                repo.join("apps/kadan/src-tauri/resources/runtime/bin/kadan-worker.exe"),
-            );
+            worker_candidates
+                .push(repo.join("apps/kadan/src-tauri/resources/runtime/bin/kadan-worker.exe"));
             worker_candidates
                 .push(repo.join("services/hikari/inference_worker/build/kadan-worker.exe"));
         }
         #[cfg(not(windows))]
         {
-            python_candidates.push(
-                repo.join("apps/kadan/src-tauri/resources/runtime/venv/bin/python"),
-            );
+            python_candidates
+                .push(repo.join("apps/kadan/src-tauri/resources/runtime/venv/bin/python"));
             python_candidates.push(repo.join(".venv/bin/python"));
-            worker_candidates.push(
-                repo.join("apps/kadan/src-tauri/resources/runtime/bin/kadan-worker"),
-            );
+            worker_candidates
+                .push(repo.join("apps/kadan/src-tauri/resources/runtime/bin/kadan-worker"));
             worker_candidates
                 .push(repo.join("services/hikari/inference_worker/build/kadan-worker"));
         }
@@ -288,7 +285,11 @@ impl ServerSupervisor {
         guard
             .logs
             .iter()
-            .filter(|entry| filter.map(|f| f == "all" || entry.service == f).unwrap_or(true))
+            .filter(|entry| {
+                filter
+                    .map(|f| f == "all" || entry.service == f)
+                    .unwrap_or(true)
+            })
             .cloned()
             .collect()
     }
@@ -368,7 +369,13 @@ impl ServerSupervisor {
     }
 
     async fn stop_service(&self, id: ServiceId) {
-        let children = self.state.lock().unwrap().children.remove(&id).unwrap_or_default();
+        let children = self
+            .state
+            .lock()
+            .unwrap()
+            .children
+            .remove(&id)
+            .unwrap_or_default();
         for mut child in children {
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(4), child.wait()).await;
@@ -406,12 +413,7 @@ impl ServerSupervisor {
 
         let workloads = if workloads.is_empty() {
             if has_gpu {
-                vec![
-                    "llm".into(),
-                    "speech".into(),
-                    "tts".into(),
-                    "image".into(),
-                ]
+                vec!["llm".into(), "speech".into(), "tts".into(), "image".into()]
             } else {
                 Vec::new()
             }
@@ -521,9 +523,11 @@ impl ServerSupervisor {
                     "Kadan’s runtime is missing from this installation. Reinstall Kadan."
                         .to_string()
                 })?;
-                let services = self.paths.services_root.clone().ok_or_else(|| {
-                    "Kadan services directory was not found.".to_string()
-                })?;
+                let services = self
+                    .paths
+                    .services_root
+                    .clone()
+                    .ok_or_else(|| "Kadan services directory was not found.".to_string())?;
                 let pythonpath = [
                     services.join("api"),
                     services.join("hikari"),
@@ -537,10 +541,8 @@ impl ServerSupervisor {
                 .join(sep);
 
                 let db_path = data_dir.join("hikari.db");
-                let sqlite_url = format!(
-                    "sqlite:///{}",
-                    db_path.to_string_lossy().replace('\\', "/")
-                );
+                let sqlite_url =
+                    format!("sqlite:///{}", db_path.to_string_lossy().replace('\\', "/"));
                 let local_base = format!("http://127.0.0.1:{}", cfg.server_port);
 
                 let mut c = Command::new(python);
@@ -576,12 +578,16 @@ impl ServerSupervisor {
                 c
             }
             ServiceId::Runner => {
-                let python = self.paths.python_bin.clone().ok_or_else(|| {
-                    "Python runtime not found.".to_string()
-                })?;
-                let services = self.paths.services_root.clone().ok_or_else(|| {
-                    "Kadan services directory was not found.".to_string()
-                })?;
+                let python = self
+                    .paths
+                    .python_bin
+                    .clone()
+                    .ok_or_else(|| "Python runtime not found.".to_string())?;
+                let services = self
+                    .paths
+                    .services_root
+                    .clone()
+                    .ok_or_else(|| "Kadan services directory was not found.".to_string())?;
                 let kadan_dir = services.join("kadan");
                 let tracing = services.join("tracing");
                 let local_base = format!("http://127.0.0.1:{}", cfg.server_port);
