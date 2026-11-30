@@ -2,7 +2,12 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Search, Settings, Star } from "lucide-react";
 import ProviderIcon from "./ProviderIcon";
 import { usePopover } from "./popover";
-import { harnessAuthLabel, type WorkHarness, type WorkHarnessModel } from "./work";
+import {
+  describeHarnessUnavailableOnMachine,
+  harnessAuthLabel,
+  type WorkHarness,
+  type WorkHarnessModel,
+} from "./work";
 
 const FAVORITES_KEY = "kadan:work:favoriteModels";
 const FAVORITES_RAIL = "favorites";
@@ -79,6 +84,7 @@ interface Props {
   harnessId: string;
   modelId: string | null;
   options: Record<string, unknown>;
+  machineName?: string | null;
   disabled?: boolean;
   onChange: (harnessId: string, modelId: string | null, options: Record<string, unknown>) => void;
   onOpenSettings?: () => void;
@@ -89,6 +95,7 @@ export default function ModelPicker({
   harnessId,
   modelId,
   options,
+  machineName,
   disabled,
   onChange,
   onOpenSettings,
@@ -243,11 +250,13 @@ export default function ModelPicker({
   const statusHarness = activeItem?.harness ?? railHarness ?? currentHarness;
   const statusReady = statusHarness?.auth.status === "ready";
 
+  const currentUnavailable = Boolean(currentHarness && currentHarness.auth.status !== "ready");
+
   return (
     <div className="model-picker" ref={rootRef}>
       <button
         type="button"
-        className={`model-picker-trigger ${open ? "is-open" : ""}`}
+        className={`model-picker-trigger ${open ? "is-open" : ""} ${currentUnavailable ? "is-unavailable" : ""}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`Model: ${triggerName}${triggerEffort ? ` ${triggerEffort}` : ""}`}
@@ -256,7 +265,9 @@ export default function ModelPicker({
       >
         {currentHarness && <ProviderIcon harness={currentHarness.id} size={16} />}
         <span className="model-picker-trigger-name">{triggerName}</span>
-        {triggerEffort && <span className="model-picker-trigger-effort">{triggerEffort}</span>}
+        {triggerEffort && !currentUnavailable && (
+          <span className="model-picker-trigger-effort">{triggerEffort}</span>
+        )}
       </button>
 
       {open && (
@@ -324,8 +335,10 @@ export default function ModelPicker({
                 {!searching && railHarness && railHarness.auth.status !== "ready" && (
                   <div className="model-picker-notice">
                     <span>
-                      {railHarness.display_name} isn't ready yet.{" "}
-                      {railHarness.auth.message || harnessAuthLabel(railHarness.auth, railHarness.installed)}
+                      {machineName
+                        ? (describeHarnessUnavailableOnMachine(railHarness, machineName) ??
+                          `${railHarness.display_name} isn't ready yet.`)
+                        : `${railHarness.display_name} isn't ready yet. ${railHarness.auth.message || harnessAuthLabel(railHarness.auth, railHarness.installed)}`}
                     </span>
                     {onOpenSettings && (
                       <button

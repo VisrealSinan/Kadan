@@ -29,7 +29,13 @@ import WorkThreadView from "./WorkThreadView";
 import NewRoutineView from "./NewRoutineView";
 import RoutineDetailView from "./RoutineDetailView";
 import RoutineRunView from "./RoutineRunView";
-import { listWorkThreads, organizeWorkThread, parseWorkHash, type WorkThread } from "./work";
+import {
+  listWorkMachines,
+  listWorkThreads,
+  organizeWorkThread,
+  parseWorkHash,
+  type WorkThread,
+} from "./work";
 import {
   EMPTY_SETTLED_RUNS,
   appendSettledRunsPage,
@@ -90,6 +96,7 @@ export default function App() {
   const handledDesktopUpdateId = useRef<string | null>(null);
   const [deletingAgent, setDeletingAgent] = useState(false);
   const [workThreads, setWorkThreads] = useState<WorkThread[]>([]);
+  const [workMachinesCount, setWorkMachinesCount] = useState(0);
   const { profile, setProfile, reload: reloadProfile } = useProfile(!!agent);
   const profileRef = useRef(profile);
   profileRef.current = profile;
@@ -297,7 +304,12 @@ export default function App() {
   }
   const refreshWorkThreads = useCallback(async () => {
     try {
-      setWorkThreads(await listWorkThreads());
+      const [threads, machines] = await Promise.all([
+        listWorkThreads(),
+        listWorkMachines().catch(() => null),
+      ]);
+      setWorkThreads(threads);
+      if (machines) setWorkMachinesCount(machines.length);
     } catch {
       // Ignore transient Work polling errors so chat stays uninterrupted.
     }
@@ -588,6 +600,7 @@ export default function App() {
             }
           }}
           workThreads={workThreads}
+          workMachinesCount={workMachinesCount}
           onOpenWorkThread={(threadId) => {
             if (typeof window !== "undefined") {
               window.history?.replaceState?.(null, "", `#work/${threadId}`);
@@ -767,6 +780,14 @@ export default function App() {
             key={page.name === "work-thread" ? page.threadId : "work-new"}
             threadId={page.name === "work-thread" ? page.threadId : null}
             newThreadHeader={page.name === "work-new" ? creationModeToggle : undefined}
+            agentName={agent?.name || key}
+            participantNames={
+              groupChat.summary
+                ? Object.fromEntries(
+                    groupChat.summary.participants.map((p) => [p.id, p.display_name]),
+                  )
+                : undefined
+            }
             onThreadCreated={(threadId) => {
               window.history.replaceState(null, "", `#work/${threadId}`);
               show({ name: "work-thread", threadId });

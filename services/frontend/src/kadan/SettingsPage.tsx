@@ -11,24 +11,35 @@ import {
   Trash2,
   ExternalLink,
 } from "lucide-react";
+import ComputersSettings from "./ComputersSettings";
 import FolderPickerDialog from "./FolderPickerDialog";
 import ProviderIcon from "./ProviderIcon";
 import RemoteAccessSettings from "./RemoteAccessSettings";
-import { pickDesktopFolder } from "./desktop";
+import {
+  getDesktopWorkComputer,
+  pickDesktopFolder,
+  updateDesktopWorkComputer,
+  type DesktopWorkComputer,
+} from "./desktop";
 import type { Status } from "./types";
 import {
   createWorkProject,
+  deleteWorkMachine,
   deleteWorkProject,
   getHarnessSignIn,
   getWorkSettings,
   harnessAuthLabel,
   listWorkHarnesses,
+  listWorkMachines,
   listWorkProjects,
+  revokeWorkMachine,
   signOutHarness,
   startHarnessSignIn,
   submitHarnessSignIn,
+  updateWorkMachine,
   updateWorkSettings,
   type WorkHarness,
+  type WorkMachine,
   type WorkPermissionMode,
   type WorkProject,
 } from "./work";
@@ -62,28 +73,38 @@ export default function SettingsPage({
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const [defaultPermissionMode, setDefaultPermissionMode] =
     useState<WorkPermissionMode>("full_auto");
+  const [machines, setMachines] = useState<WorkMachine[]>([]);
+  const [desktopComputer, setDesktopComputer] = useState<DesktopWorkComputer | null>(null);
+  const [folderDialogMachine, setFolderDialogMachine] = useState<{
+    id?: string;
+    name?: string;
+  }>({});
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [harnessList, projList, workSettings] = await Promise.all([
+      const [harnessList, projList, machineList, workSettings, localComp] = await Promise.all([
         listWorkHarnesses(),
         listWorkProjects(),
+        listWorkMachines().catch(() => [] as WorkMachine[]),
         getWorkSettings().catch(() => ({
           default_permission_mode: "full_auto" as WorkPermissionMode,
           updated_at: null,
         })),
+        desktopMode ? getDesktopWorkComputer() : Promise.resolve(null),
       ]);
       setHarnesses(harnessList);
       setProjects(projList);
+      setMachines(machineList);
       setDefaultPermissionMode(workSettings.default_permission_mode);
+      setDesktopComputer(localComp);
       setError("");
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [desktopMode]);
 
   useEffect(() => {
     void refresh();
@@ -114,11 +135,11 @@ export default function SettingsPage({
     return () => clearInterval(timer);
   }, [harnesses]);
 
-  async function addFolderPath(path: string) {
+  async function addFolderPath(path: string, machineId?: string) {
     setBusy(true);
     setError("");
     try {
-      await createWorkProject({ root_path: path });
+      await createWorkProject({ root_path: path, machine_id: machineId });
       await refresh();
       onChanged();
     } catch (err) {
@@ -128,16 +149,90 @@ export default function SettingsPage({
     }
   }
 
-  async function handleAddFolder() {
+  async function handleAddFolder(targetMachine?: WorkMachine) {
     setError("");
-    if (desktopMode) {
+    const isThisDesktop =
+      desktopMode &&
+      (!targetMachine ||
+        !desktopComputer ||
+        targetMachine.id === desktopComputer.machine_id);
+    if (isThisDesktop) {
       const picked = await pickDesktopFolder();
       if (picked.supported) {
-        if (picked.path) await addFolderPath(picked.path);
+        if (picked.path) {
+          await addFolderPath(
+            picked.path,
+            targetMachine?.id ?? desktopComputer?.machine_id,
+          );
+        }
         return;
       }
     }
+    setFolderDialogMachine({
+      id: targetMachine?.id,
+      name: targetMachine?.display_name,
+    });
     setFolderDialogOpen(true);
+  }
+
+  async function handleRenameMachine(machine: WorkMachine, displayName: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await updateWorkMachine(machine.id, {
+        display_name: displayName,
+        expected_version: machine.version,
+      });
+      await refresh();
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevokeMachine(machine: WorkMachine) {
+    setBusy(true);
+    setError("");
+    try {
+      await revokeWorkMachine(machine.id);
+      await refresh();
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteMachine(machine: WorkMachine) {
+    setBusy(true);
+    setError("");
+    try {
+      await deleteWorkMachine(machine.id);
+      await refresh();
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleBackground(enabled: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await updateDesktopWorkComputer({
+        keep_available_in_background: enabled,
+      });
+      setDesktopComputer(updated);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleDeleteProject(project: WorkProject) {
@@ -422,43 +517,58 @@ export default function SettingsPage({
           </ul>
         </section>
 
-        <section className="page-card settings-card" aria-labelledby="projects-title">
-          <header className="settings-section-head">
-            <h2 id="projects-title">Projects</h2>
-            <button className="button" disabled={busy} onClick={() => void handleAddFolder()}>
-              <Plus size={14} />
-              Add folder
-            </button>
-          </header>
+        <ComputersSettings
+          machines={machines}
+          projects={projects}
+          desktopComputer={desktopComputer}
+          busy={busy}
+          onRenameMachine={handleRenameMachine}
+          onRevokeMachine={handleRevokeMachine}
+          onDeleteMachine={handleDeleteMachine}
+          onAddFolderForMachine={(machine) => handleAddFolder(machine)}
+          onDeleteProject={handleDeleteProject}
+          onToggleBackground={handleToggleBackground}
+        />
 
-          {projects.length === 0 ? (
-            <p className="field-hint">No project folders added yet.</p>
-          ) : (
-            <ul className="settings-list">
-              {projects.map((project) => (
-                <li key={project.id} className="settings-list-item">
-                  <div className="settings-row">
-                    <div className="settings-project-info">
-                      <Folder size={15} />
-                      <div className="settings-project-text">
-                        <strong>{project.title}</strong>
-                        <span className="field-hint">{project.root_path}</span>
+        {machines.length === 0 && (
+          <section className="page-card settings-card" aria-labelledby="projects-title">
+            <header className="settings-section-head">
+              <h2 id="projects-title">Projects</h2>
+              <button className="button" disabled={busy} onClick={() => void handleAddFolder()}>
+                <Plus size={14} />
+                Add folder
+              </button>
+            </header>
+
+            {projects.length === 0 ? (
+              <p className="field-hint">No project folders added yet.</p>
+            ) : (
+              <ul className="settings-list">
+                {projects.map((project) => (
+                  <li key={project.id} className="settings-list-item">
+                    <div className="settings-row">
+                      <div className="settings-project-info">
+                        <Folder size={15} />
+                        <div className="settings-project-text">
+                          <strong>{project.title}</strong>
+                          <span className="field-hint">{project.root_path}</span>
+                        </div>
                       </div>
+                      <button
+                        className="icon"
+                        aria-label={`Remove ${project.title}`}
+                        disabled={busy}
+                        onClick={() => void handleDeleteProject(project)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
                     </div>
-                    <button
-                      className="icon"
-                      aria-label={`Remove ${project.title}`}
-                      disabled={busy}
-                      onClick={() => void handleDeleteProject(project)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         <RemoteAccessSettings
           variant="kadan"
@@ -496,11 +606,18 @@ export default function SettingsPage({
 
       {folderDialogOpen && (
         <FolderPickerDialog
-          onSelect={(path) => {
+          machineId={folderDialogMachine.id}
+          machineName={folderDialogMachine.name}
+          machines={machines}
+          onSelect={(path, targetMachineId) => {
             setFolderDialogOpen(false);
-            void addFolderPath(path);
+            setFolderDialogMachine({});
+            void addFolderPath(path, targetMachineId);
           }}
-          onClose={() => setFolderDialogOpen(false)}
+          onClose={() => {
+            setFolderDialogOpen(false);
+            setFolderDialogMachine({});
+          }}
         />
       )}
     </section>

@@ -234,6 +234,39 @@ async function hostRequest<T>(path: string, method = "GET", body?: unknown): Pro
   return (await response.json()) as T;
 }
 
+export interface DesktopWorkComputer {
+  machine_id: string;
+  role: "host" | "remote";
+  keep_available_in_background: boolean;
+  auth_revoked: boolean;
+}
+
+export async function getDesktopWorkComputer(): Promise<DesktopWorkComputer | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    const response = await fetch("/__kadan_desktop__/work-computer", { cache: "no-store" });
+    if (!response.ok) return null;
+    return (await response.json()) as DesktopWorkComputer;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateDesktopWorkComputer(body: {
+  keep_available_in_background: boolean;
+}): Promise<DesktopWorkComputer> {
+  const response = await fetch("/__kadan_desktop__/work-computer", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    throw new Error(detail?.detail || "Could not update background availability.");
+  }
+  return (await response.json()) as DesktopWorkComputer;
+}
+
 export const getHostStatus = () => hostRequest<HostStatus>("");
 export const startHost = () => hostRequest<HostStatus["status"]>("/start", "POST");
 export const stopHost = () => hostRequest<HostStatus["status"]>("/stop", "POST");

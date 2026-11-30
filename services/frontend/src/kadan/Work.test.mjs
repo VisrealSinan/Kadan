@@ -293,10 +293,15 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ComputersSettings": { default: () => null },
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
-    "./desktop": { pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+    "./desktop": {
+      pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }),
+      getDesktopWorkComputer: async () => null,
+      updateDesktopWorkComputer: async () => null,
+    },
     "./work": {
       ...work,
       updateWorkSettings: async body => {
@@ -1067,4 +1072,337 @@ test("mergeWorkActivity orders by position and WorkThreadView offers Show earlie
   assert.equal(loadedPages[0].id, "thr-long");
   assert.equal(loadedPages[0].params.before_position, 249);
   assert.equal(loadedPages[0].params.limit, 200);
+});
+
+
+test("multi-computer Work helpers format statuses, unavailable notices, and computer search", () => {
+  const notInstalled = {
+    id: "codex",
+    display_name: "Codex",
+    installed: false,
+    auth: { status: "unavailable", login_method: "device_code", message: "" },
+  };
+  const notSignedIn = {
+    id: "claude",
+    display_name: "Claude Code",
+    installed: true,
+    auth: { status: "sign_in_required", login_method: "oauth_code", message: "" },
+  };
+  const ready = {
+    id: "inkling",
+    display_name: "Inkling",
+    installed: true,
+    auth: { status: "ready", login_method: "local", message: "" },
+  };
+  assert.equal(work.harnessMachineStatus(notInstalled).label, "Not installed");
+  assert.equal(work.harnessMachineStatus(notSignedIn).label, "Not signed in");
+  assert.equal(work.harnessMachineStatus(ready).label, "Ready");
+  assert.equal(
+    work.describeHarnessUnavailableOnMachine(notInstalled, "Work Laptop"),
+    "Codex is not installed on Work Laptop.",
+  );
+  assert.equal(
+    work.describeHarnessUnavailableOnMachine(notSignedIn, "Work Laptop"),
+    "Claude Code is not signed in on Work Laptop.",
+  );
+  assert.equal(work.describeHarnessUnavailableOnMachine(ready, "Work Laptop"), null);
+  assert.equal(
+    work.matchesThreadQuery(
+      { id: "t1", title: "Refactor router", harness: "codex", machine_name: "Omarchy Desktop" },
+      "omarchy",
+      "Kadan",
+    ),
+    true,
+  );
+});
+
+test("ProjectPicker groups projects under computers with online/offline indicators and per-computer Add folder", () => {
+  const jsx = (type, props) => ({ type, props });
+  const added = [];
+  const ProjectPicker = loadTs("./ProjectPicker.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+      useRef: current => ({ current }),
+      useState: () => [true, () => {}],
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./popover": { usePopover: () => "down" },
+  }).default;
+
+  const machines = [
+    { id: "m-host", display_name: "Omarchy Desktop", role: "host", os: "linux", online: true },
+    { id: "m-laptop", display_name: "Work Laptop", role: "remote", os: "windows", online: false },
+  ];
+  const projects = [
+    { id: "p-1", title: "Kadan", root_path: "/home/ai/Kadan", machine_id: "m-host", machine_name: "Omarchy Desktop", machine_online: true },
+    { id: "p-2", title: "Kadan", root_path: "C:\\Code\\Kadan", machine_id: "m-laptop", machine_name: "Work Laptop", machine_online: false },
+  ];
+
+  const tree = ProjectPicker({
+    projects,
+    machines,
+    value: "p-1",
+    onChange() {},
+    onAddFolder: id => added.push(id),
+    onManage() {},
+  });
+  const fullText = textOf(tree);
+  assert.ok(fullText.includes("Kadan · Omarchy Desktop"));
+  assert.ok(fullText.includes("Work Laptop"));
+  assert.ok(fullText.includes("Offline"));
+  assert.ok(fullText.includes("Add folder on Omarchy Desktop…"));
+  assert.ok(!fullText.includes("Add folder on Work Laptop…"));
+
+  const addBtn = elements(tree).find(
+    n => n.type === "button" && textOf(n).includes("Add folder on Omarchy Desktop"),
+  );
+  assert.ok(addBtn);
+  addBtn.props.onClick();
+  assert.deepEqual(added, ["m-host"]);
+});
+
+test("WorkThreadView shows unavailable harness notice, offline notice, computer header, and Started by attribution", () => {
+  const jsx = (type, props) => ({ type, props });
+  const detail = {
+    thread: {
+      id: "thr-off",
+      project_id: "proj-2",
+      machine_id: "m-laptop",
+      machine_name: "Work Laptop",
+      machine_online: false,
+      origin_participant_id: "part-dot",
+      title: "Fix Windows path handling",
+      harness: "codex",
+      model: "gpt-6.2",
+      run_status: "completed",
+      bucket: "default",
+      snoozed_until: null,
+      pending_requests: [],
+      version: 2,
+    },
+    project: {
+      id: "proj-2",
+      title: "Kadan",
+      root_path: "C:\\Code\\Kadan",
+      machine_id: "m-laptop",
+      machine_name: "Work Laptop",
+      machine_online: false,
+      version: 1,
+    },
+    runs: [],
+    activity: [],
+  };
+  const states = [detail, [], [], "", "", false, false, "", "Follow up", false, "", false, [], false];
+  let idx = 0;
+
+  const WorkThreadView = loadTs("./WorkThreadView.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useRef: current => ({ current }),
+      useState: initial => {
+        const i = idx++;
+        const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
+        return [val, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+    "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./desktop": {
+      isDesktopApp: () => false,
+      pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }),
+      getDesktopWorkComputer: async () => null,
+    },
+    "./work": work,
+  }).default;
+
+  const tree = WorkThreadView({
+    threadId: "thr-off",
+    participantNames: { "part-dot": "Dot" },
+    onChanged() {},
+    onDeleted() {},
+  });
+  const fullText = textOf(tree);
+  assert.ok(fullText.includes("Work Laptop"));
+  assert.ok(fullText.includes("Started by Dot"));
+  assert.ok(fullText.includes("Work Laptop is offline."));
+  const sendBtn = elements(tree).find(n => n.type === "button" && n.props?.className === "work-send");
+  assert.ok(sendBtn);
+  assert.equal(sendBtn.props.disabled, true);
+
+  // Now check new thread on online computer with unavailable harness selected: Send disabled & notice shown
+  const onlineProjects = [
+    { id: "proj-3", title: "Kadan", root_path: "/repo", machine_id: "m-laptop", machine_name: "Work Laptop", machine_online: true, version: 1 },
+  ];
+  const unavailableHarnesses = [
+    {
+      id: "codex",
+      display_name: "Codex",
+      installed: false,
+      auth: { status: "unavailable", login_method: "device_code", message: "" },
+      models: [],
+    },
+  ];
+  const newStates = [null, unavailableHarnesses, onlineProjects, "proj-3", "codex::", false, false, "", "Build it", false, "", false, [], false];
+  idx = 0;
+  const WorkThreadViewNew = loadTs("./WorkThreadView.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useRef: current => ({ current }),
+      useState: initial => {
+        const i = idx++;
+        const val = i < newStates.length ? newStates[i] : (typeof initial === "function" ? initial() : initial);
+        return [val, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+    "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./desktop": {
+      isDesktopApp: () => false,
+      pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }),
+      getDesktopWorkComputer: async () => null,
+    },
+    "./work": work,
+  }).default;
+
+  const newTree = WorkThreadViewNew({ threadId: null, onOpenSettings() {}, onChanged() {}, onDeleted() {} });
+  const newText = textOf(newTree);
+  assert.ok(newText.includes("Codex is not installed on Work Laptop."));
+  assert.ok(newText.includes("Open settings"));
+  const newSendBtn = elements(newTree).find(n => n.type === "button" && n.props?.className === "work-send");
+  assert.equal(newSendBtn.props.disabled, true);
+});
+
+test("ComputersSettings renders machines, harness readiness, Connect-mode tray toggle, and actions", () => {
+  const jsx = (type, props) => ({ type, props });
+  const toggled = [];
+  const ComputersSettings = loadTs("./ComputersSettings.tsx", {
+    react: {
+      useMemo: fn => fn(),
+      useState: initial => [typeof initial === "function" ? initial() : initial, () => {}],
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./ProviderIcon": { default: "ProviderIcon" },
+    "./work": work,
+  }).default;
+
+  const machines = [
+    {
+      id: "m-host",
+      display_name: "Omarchy Desktop",
+      role: "host",
+      os: "linux",
+      online: true,
+      version: 1,
+      harnesses: [
+        { id: "inkling", display_name: "Inkling", installed: true, auth: { status: "ready", login_method: "local", message: "" } },
+      ],
+    },
+    {
+      id: "m-laptop",
+      display_name: "Work Laptop",
+      role: "remote",
+      os: "windows",
+      online: true,
+      version: 2,
+      harnesses: [
+        { id: "codex", display_name: "Codex", installed: false, auth: { status: "unavailable", login_method: "device_code", message: "" } },
+        { id: "claude", display_name: "Claude Code", installed: true, auth: { status: "sign_in_required", login_method: "oauth_code", message: "" } },
+      ],
+    },
+  ];
+  const tree = ComputersSettings({
+    machines,
+    projects: [{ id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" }],
+    desktopComputer: {
+      machine_id: "m-laptop",
+      role: "remote",
+      keep_available_in_background: true,
+      auth_revoked: false,
+    },
+    busy: false,
+    onRenameMachine: async () => {},
+    onRevokeMachine: async () => {},
+    onDeleteMachine: async () => {},
+    onAddFolderForMachine: async () => {},
+    onDeleteProject: async () => {},
+    onToggleBackground: async val => { toggled.push(val); },
+  });
+  const fullText = textOf(tree);
+  assert.ok(fullText.includes("Omarchy Desktop"));
+  assert.ok(fullText.includes("Work Laptop"));
+  assert.ok(fullText.includes("Keep this computer available for Work in the background"));
+  assert.ok(fullText.includes("Not installed"));
+  assert.ok(fullText.includes("Not signed in"));
+  assert.ok(fullText.includes("Revoke"));
+
+  const checkbox = elements(tree).find(n => n.type === "input" && n.props?.type === "checkbox");
+  assert.ok(checkbox);
+  assert.equal(checkbox.props.checked, true);
+  checkbox.props.onChange({ target: { checked: false } });
+  assert.deepEqual(toggled, [false]);
+});
+
+test("FolderPickerDialog displays remote computer title, Windows drive roots, and git badges", () => {
+  const jsx = (type, props) => ({ type, props });
+  const selected = [];
+  const browser = {
+    current_path: "C:\\Users\\Andrew",
+    parent_path: "C:\\Users",
+    roots: [
+      { name: "Home", path: "C:\\Users\\Andrew" },
+      { name: "C:\\", path: "C:\\" },
+      { name: "D:\\", path: "D:\\" },
+    ],
+    entries: [
+      { name: "Kadan", path: "C:\\Users\\Andrew\\Kadan", is_git_repo: true },
+      { name: "Notes", path: "C:\\Users\\Andrew\\Notes", is_git_repo: false },
+    ],
+  };
+  const states = ["m-laptop", browser, false, ""];
+  let idx = 0;
+  const FolderPickerDialog = loadTs("./FolderPickerDialog.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useMemo: fn => fn(),
+      useRef: current => ({ current }),
+      useState: () => [states[idx++], () => {}],
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./work": work,
+  }).default;
+
+  const tree = FolderPickerDialog({
+    machineId: "m-laptop",
+    machineName: "Work Laptop",
+    onSelect: (path, machineId) => selected.push({ path, machineId }),
+    onClose() {},
+  });
+  const fullText = textOf(tree);
+  assert.ok(fullText.includes("Choose folder on Work Laptop"));
+  assert.ok(fullText.includes("C:\\"));
+  assert.ok(fullText.includes("D:\\"));
+  assert.ok(fullText.includes("git"));
+  const selectBtn = elements(tree).find(
+    n => n.type === "button" && n.props?.className === "primary",
+  );
+  selectBtn.props.onClick();
+  assert.deepEqual(selected, [{ path: "C:\\Users\\Andrew", machineId: "m-laptop" }]);
 });

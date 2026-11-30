@@ -547,3 +547,67 @@ test("sidebar routine row tooltips use plain language for once_exact instead of 
   assert.equal(whenNode.props.title.includes("2026-12-01T"), false);
   assert.equal(whenNode.props.title.includes("America/New_York"), false);
 });
+
+
+test("sidebar shows Project · Computer labels and offline indicator only when 2+ computers exist, and searches by computer name", () => {
+  const threads = [
+    {
+      id: "t-host",
+      project_id: "p-1",
+      machine_id: "m-1",
+      machine_name: "Omarchy Desktop",
+      machine_online: true,
+      title: "Build server API",
+      harness: "inkling",
+      bucket: "default",
+      run_status: "completed",
+      pending_requests: [],
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: "t-laptop",
+      project_id: "p-2",
+      machine_id: "m-2",
+      machine_name: "Work Laptop",
+      machine_online: false,
+      title: "Fix tray icon",
+      harness: "codex",
+      bucket: "default",
+      run_status: "completed",
+      pending_requests: [],
+      updated_at: new Date().toISOString(),
+    },
+  ];
+  const projects = [
+    { id: "p-1", title: "Kadan", machine_id: "m-1", machine_name: "Omarchy Desktop", machine_online: true },
+    { id: "p-2", title: "Kadan", machine_id: "m-2", machine_name: "Work Laptop", machine_online: false },
+  ];
+  const defaultShelves = { working: true, snoozed: false, settled: false };
+  // State order: query, shelves, settledLimit, projects
+  const multiTree = renderSidebar(
+    { workThreads: threads, workMachinesCount: 2 },
+    ["", defaultShelves, 25, projects],
+  );
+  const multiText = textOf(multiTree);
+  assert.ok(multiText.includes("Kadan · Omarchy Desktop"));
+  assert.ok(multiText.includes("Kadan · Work Laptop"));
+  assert.ok(elements(multiTree).some(n => n.props?.["aria-label"] === "Computer offline"));
+
+  // Searching by computer name filters down to matching computer's thread
+  const filteredTree = renderSidebar(
+    { workThreads: threads, workMachinesCount: 2 },
+    ["laptop", defaultShelves, 25, projects],
+  );
+  const filteredText = textOf(filteredTree);
+  assert.ok(filteredText.includes("Fix tray icon"));
+  assert.ok(!filteredText.includes("Build server API"));
+
+  // Single-computer view stays uncluttered without "· Computer"
+  const singleTree = renderSidebar(
+    { workThreads: [threads[0]], workMachinesCount: 1 },
+    ["", defaultShelves, 25, [projects[0]]],
+  );
+  const singleText = textOf(singleTree);
+  assert.ok(singleText.includes("Kadan"));
+  assert.ok(!singleText.includes("Kadan · Omarchy Desktop"));
+});

@@ -5,12 +5,14 @@ import {
   Archive,
   ArchiveRestore,
   ArrowUp,
+  Bot,
   Brain,
   Check,
   ChevronRight,
   FileCode2,
   Folder,
   FolderPlus,
+  Monitor,
   Paperclip,
   Shield,
   ShieldOff,
@@ -24,13 +26,14 @@ import FolderPickerDialog from "./FolderPickerDialog";
 import Markdown from "./Markdown";
 import ModelPicker from "./ModelPicker";
 import ProjectPicker from "./ProjectPicker";
-import { isDesktopApp, pickDesktopFolder } from "./desktop";
+import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
   coalesceWorkActivity,
   createWorkProject,
   createWorkThread,
   decodeModelSelection,
   deleteWorkThread,
+  describeHarnessUnavailableOnMachine,
   encodeModelSelection,
   extractContextUsage,
   formatCompactTokens,
@@ -41,6 +44,7 @@ import {
   isThreadActive,
   listWorkActivity,
   listWorkHarnesses,
+  listWorkMachines,
   listWorkProjects,
   mergeWorkActivity,
   organizeWorkThread,
@@ -53,6 +57,7 @@ import {
   workStatusLabel,
   type WorkActivityItem,
   type WorkHarness,
+  type WorkMachine,
   type WorkPendingRequest,
   type WorkPermissionMode,
   type WorkProject,
@@ -66,6 +71,8 @@ const LAST_OPTIONS_KEY = "kadan:work:lastModelOptions";
 interface Props {
   threadId: string | null;
   newThreadHeader?: React.ReactNode;
+  agentName?: string;
+  participantNames?: Record<string, string>;
   onThreadCreated?: (threadId: string) => void;
   onOpenSettings?: () => void;
   onChanged: () => void;
@@ -339,6 +346,8 @@ function ActivityRow({ item, isLive = false }: { item: WorkActivityItem; isLive?
 export default function WorkThreadView({
   threadId,
   newThreadHeader,
+  agentName,
+  participantNames,
   onThreadCreated,
   onOpenSettings,
   onChanged,
@@ -364,6 +373,9 @@ export default function WorkThreadView({
     useState<WorkPermissionMode>("full_auto");
   const [earlierActivity, setEarlierActivity] = useState<WorkActivityItem[]>([]);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [machines, setMachines] = useState<WorkMachine[]>([]);
+  const [folderDialogMachineId, setFolderDialogMachineId] = useState<string | undefined>(undefined);
+  const [localDesktopMachineId, setLocalDesktopMachineId] = useState<string | null>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(
@@ -396,24 +408,37 @@ export default function WorkThreadView({
       setLoading(true);
       void Promise.all([
         listWorkProjects(),
-        listWorkHarnesses(),
+        listWorkMachines().catch(() => [] as WorkMachine[]),
         getWorkSettings().catch(() => ({
           default_permission_mode: "full_auto" as WorkPermissionMode,
           updated_at: null,
         })),
+        isDesktopApp() && typeof getDesktopWorkComputer === "function"
+          ? getDesktopWorkComputer().catch(() => null)
+          : Promise.resolve(null),
       ])
-        .then(([projList, harnessList, workSettings]) => {
+        .then(async ([projList, machineList, workSettings, localComp]) => {
           setProjects(projList);
-          setHarnesses(harnessList);
+          setMachines(machineList);
           setDefaultPermissionMode(workSettings.default_permission_mode);
+          setLocalDesktopMachineId(localComp?.machine_id ?? null);
           const savedProject = readStorage(LAST_PROJECT_KEY);
+          const firstOnlineProject = projList.find((p) => {
+            if (!p.machine_id) return true;
+            const m = machineList.find((item) => item.id === p.machine_id);
+            return m ? m.online : p.machine_online !== false;
+          });
           const initialProject =
             (savedProject && projList.some((p) => p.id === savedProject)
               ? savedProject
-              : projList[0]?.id) ?? "";
+              : (firstOnlineProject?.id ?? projList[0]?.id)) ?? "";
           setSelectedProjectId((prev) =>
             prev && projList.some((p) => p.id === prev) ? prev : initialProject,
           );
+          const chosenProj = projList.find((p) => p.id === initialProject) ?? null;
+          const targetMachineId = chosenProj?.machine_id ?? undefined;
+          const harnessList = await listWorkHarnesses(targetMachineId);
+          setHarnesses(harnessList);
           setSelectedModelKey((prev) => prev || pickInitialModel(harnessList));
           setError("");
         })
@@ -425,13 +450,45 @@ export default function WorkThreadView({
     }
 
     void load(true);
-    void listWorkHarnesses()
-      .then(setHarnesses)
+    void listWorkMachines()
+      .then(setMachines)
       .catch(() => {});
     void getWorkSettings()
       .then((workSettings) => setDefaultPermissionMode(workSettings.default_permission_mode))
       .catch(() => {});
   }, [isNew, load]);
+
+  // Reactively fetch per-computer harness snapshot whenever the selected computer changes,
+  // keeping the currently chosen harness selected even if unavailable on the target computer.
+  const selectedNewProject = isNew ? (projects.find((p) => p.id === selectedProjectId) ?? null) : null;
+  const activeMachineId = isNew
+    ? (selectedNewProject?.machine_id ?? null)
+    : (detail?.thread.machine_id ?? detail?.project?.machine_id ?? null);
+
+  useEffect(() => {
+    if (isNew && loading) return;
+    if (!isNew && !detail) return;
+    let cancelled = false;
+    const cachedMachine = activeMachineId
+      ? machines.find((m) => m.id === activeMachineId)
+      : null;
+    if (cachedMachine && cachedMachine.harnesses.length > 0) {
+      setHarnesses(cachedMachine.harnesses);
+    }
+    void listWorkHarnesses(activeMachineId ?? undefined)
+      .then((list) => {
+        if (!cancelled) {
+          setHarnesses(list);
+          if (isNew) {
+            setSelectedModelKey((prev) => prev || pickInitialModel(list));
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMachineId, isNew, loading, Boolean(detail)]);
 
   const active = detail ? isThreadActive(detail.thread.run_status) : false;
 
@@ -474,11 +531,11 @@ export default function WorkThreadView({
     }
   }
 
-  async function addFolderPath(path: string) {
+  async function addFolderPath(path: string, machineId?: string) {
     setBusy(true);
     setError("");
     try {
-      const created = await createWorkProject({ root_path: path });
+      const created = await createWorkProject({ root_path: path, machine_id: machineId });
       const nextProjects = await listWorkProjects();
       setProjects(nextProjects);
       setSelectedProjectId(created.id);
@@ -491,15 +548,21 @@ export default function WorkThreadView({
     }
   }
 
-  async function handleChooseFolder() {
+  async function handleChooseFolder(machineId?: string) {
     setError("");
-    if (isDesktopApp()) {
+    const isThisDesktop =
+      isDesktopApp() &&
+      (!machineId || !localDesktopMachineId || machineId === localDesktopMachineId);
+    if (isThisDesktop) {
       const picked = await pickDesktopFolder();
       if (picked.supported) {
-        if (picked.path) await addFolderPath(picked.path);
+        if (picked.path) {
+          await addFolderPath(picked.path, machineId ?? localDesktopMachineId ?? undefined);
+        }
         return;
       }
     }
+    setFolderDialogMachineId(machineId);
     setFolderDialogOpen(true);
   }
 
@@ -759,9 +822,43 @@ export default function WorkThreadView({
     : decodedSelection.model;
   const activeOptions = thread ? (thread.model_options ?? {}) : selectedOptions;
   const permissionMode = permissionModeOf(activeOptions, defaultPermissionMode);
-  const canSend = !busy && (draft.trim().length > 0 || attachedImages.length > 0);
+
+  const targetMachineId = thread
+    ? (thread.machine_id ?? project?.machine_id ?? null)
+    : (project?.machine_id ?? null);
+  const targetMachineRecord = targetMachineId
+    ? (machines.find((m) => m.id === targetMachineId) ?? null)
+    : null;
+  const targetMachineName =
+    targetMachineRecord?.display_name ??
+    thread?.machine_name ??
+    project?.machine_name ??
+    null;
+  const targetMachineOffline = Boolean(
+    targetMachineId &&
+      (targetMachineRecord
+        ? !targetMachineRecord.online
+        : thread
+          ? thread.machine_online === false
+          : project?.machine_online === false),
+  );
+  const unavailableHarnessNotice =
+    !targetMachineOffline && currentHarness && currentHarness.auth.status !== "ready"
+      ? describeHarnessUnavailableOnMachine(currentHarness, targetMachineName)
+      : null;
+  const sendBlocked = targetMachineOffline || Boolean(unavailableHarnessNotice);
+  const canSend =
+    !busy && !sendBlocked && (draft.trim().length > 0 || attachedImages.length > 0);
   const followUpMode =
     currentHarness?.supports_steer && attachedImages.length === 0 ? "steer" : "queue";
+
+  const startedByLabel = thread
+    ? thread.origin_participant_id
+      ? (participantNames?.[thread.origin_participant_id] ?? "External agent")
+      : thread.origin_agent_key
+        ? (agentName || thread.origin_agent_key)
+        : null
+    : null;
 
   const composer = (
     <div className={`work-composer-dock ${isNew ? "is-new" : ""}`}>
@@ -773,7 +870,29 @@ export default function WorkThreadView({
         </div>
       )}
 
-      <div className={`work-composer ${active ? "is-running" : ""}`}>
+      {targetMachineOffline && (
+        <div className="work-composer-notice is-offline" role="status">
+          <AlertCircle size={15} aria-hidden="true" />
+          <span>
+            {targetMachineName || "This computer"} is offline. Open Kadan on{" "}
+            {targetMachineName || "that computer"} to {isNew ? "start" : "continue"} work there.
+          </span>
+        </div>
+      )}
+
+      {unavailableHarnessNotice && (
+        <div className="work-composer-notice is-warn" role="status">
+          <AlertCircle size={15} aria-hidden="true" />
+          <span>{unavailableHarnessNotice}</span>
+          {onOpenSettings && (
+            <button type="button" className="work-notice-link" onClick={onOpenSettings}>
+              Open settings
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className={`work-composer ${active ? "is-running" : ""} ${sendBlocked ? "is-blocked" : ""}`}>
         {attachedImages.length > 0 && (
           <div className="work-image-chips">
             {attachedImages.map((img, idx) => (
@@ -808,7 +927,7 @@ export default function WorkThreadView({
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              if ((draft.trim() || attachedImages.length > 0) && !busy) {
+              if (canSend) {
                 void handleSend(active ? followUpMode : "send");
               }
             }
@@ -854,6 +973,7 @@ export default function WorkThreadView({
               harnessId={activeHarnessId}
               modelId={activeModelId}
               options={activeOptions}
+              machineName={targetMachineName}
               disabled={busy || active}
               onChange={(h, m, o) => void handleHarnessOrModelChange(h, m, o)}
               onOpenSettings={onOpenSettings}
@@ -915,20 +1035,21 @@ export default function WorkThreadView({
         {isNew ? (
           <ProjectPicker
             projects={projects}
+            machines={machines}
             value={selectedProjectId}
             disabled={busy}
             onChange={(id) => {
               setSelectedProjectId(id);
               writeStorage(LAST_PROJECT_KEY, id);
             }}
-            onAddFolder={() => void handleChooseFolder()}
+            onAddFolder={(machineId) => void handleChooseFolder(machineId)}
             onManage={onOpenSettings}
           />
         ) : (
           project && (
             <span className="work-meta-item" title={project.root_path}>
               <Folder size={14} />
-              {project.title}
+              {targetMachineName ? `${project.title} · ${targetMachineName}` : project.title}
             </span>
           )
         )}
@@ -964,7 +1085,11 @@ export default function WorkThreadView({
         ) : (
           currentHarness && (
             <span className="work-meta-item">
-              {currentHarness.auth.login_method === "local" ? "Runs on Kadan Server" : "Runs on this computer"}
+              {currentHarness.auth.login_method === "local"
+                ? "Runs on Kadan Server"
+                : targetMachineName
+                  ? `Runs on ${targetMachineName}`
+                  : "Runs on this computer"}
             </span>
           )
         )}
@@ -972,15 +1097,26 @@ export default function WorkThreadView({
     </div>
   );
 
+  const folderDialogMachine = folderDialogMachineId
+    ? (machines.find((m) => m.id === folderDialogMachineId) ?? null)
+    : null;
+
   const dialogs = (
     <>
       {folderDialogOpen && (
         <FolderPickerDialog
-          onSelect={(path) => {
+          machineId={folderDialogMachineId}
+          machineName={folderDialogMachine?.display_name}
+          machines={machines}
+          onSelect={(path, machineId) => {
             setFolderDialogOpen(false);
-            void addFolderPath(path);
+            setFolderDialogMachineId(undefined);
+            void addFolderPath(path, machineId);
           }}
-          onClose={() => setFolderDialogOpen(false)}
+          onClose={() => {
+            setFolderDialogOpen(false);
+            setFolderDialogMachineId(undefined);
+          }}
         />
       )}
       {confirmDelete && (
@@ -1043,6 +1179,25 @@ export default function WorkThreadView({
             {project && (
               <span className="work-header-project" title={project.root_path}>
                 {project.title}
+                {targetMachineName && (
+                  <>
+                    {" · "}
+                    <span className="work-header-computer">
+                      <span
+                        className={`work-machine-dot ${targetMachineOffline ? "is-offline" : "is-online"}`}
+                        aria-hidden="true"
+                      />
+                      <Monitor size={11} aria-hidden="true" />
+                      {targetMachineName}
+                    </span>
+                  </>
+                )}
+              </span>
+            )}
+            {startedByLabel && (
+              <span className="work-status-badge work-origin-badge">
+                <Bot size={12} aria-hidden="true" />
+                Started by {startedByLabel}
               </span>
             )}
             <span className={`work-status-badge status-${thread.run_status}`}>
