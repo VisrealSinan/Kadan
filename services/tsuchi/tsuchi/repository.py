@@ -76,6 +76,7 @@ from .models import (
     OwnerPasswordVerifyResult,
     OwnerSession,
     OwnerSessionInput,
+    OwnerSessionKind,
     OwnerSessionsRevoked,
     PetJob,
     PetManifest,
@@ -118,12 +119,17 @@ from .models import (
     WorkBucket,
     WorkHarnessConfig,
     WorkHarnessConfigInput,
+    WorkMachine,
+    WorkMachineHeartbeat,
+    WorkMachineRegister,
+    WorkMachineUpdate,
     WorkPendingRequest,
     WorkPendingRequestResponse,
     WorkProject,
     WorkProjectInput,
     WorkProjectUpdate,
     WorkRun,
+    WorkRunClaimInput,
     WorkRunInput,
     WorkRunStatus,
     WorkRunUpdate,
@@ -138,10 +144,16 @@ from .models import (
     resource_adapter,
     resource_input_adapter,
     utc_now,
+    work_machine_online,
 )
 from .owner_passwords import hash_password, verify_password
 from .routine_schedules import compute_next_run_at, iso_utc
 from .transcript_migration import upgrade_transcripts
+from .work_schema import (
+    LEGACY_HOST_MACHINE_ID,
+    ensure_legacy_host_machine,
+    upgrade_work_storage,
+)
 
 
 def search_expression(query: str) -> str:
@@ -212,6 +224,7 @@ class Repository:
         with closing(sqlite3.connect(self.database_path)) as db:
             db.executescript("""
                 PRAGMA journal_mode = WAL;
+                PRAGMA foreign_keys = OFF;
                 CREATE TABLE IF NOT EXISTS agents (
                     key TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL
                 );
@@ -375,36 +388,6 @@ class Repository:
                 );
                 CREATE INDEX IF NOT EXISTS group_chat_oauth_tokens_participant
                     ON group_chat_oauth_tokens(participant_id, revoked_at);
-                CREATE TABLE IF NOT EXISTS work_projects (
-                    id TEXT PRIMARY KEY,
-                    root_path TEXT NOT NULL UNIQUE,
-                    updated_at TEXT NOT NULL,
-                    data TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS work_threads (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES work_projects(id),
-                    client_request_id TEXT UNIQUE,
-                    bucket TEXT NOT NULL,
-                    run_status TEXT NOT NULL,
-                    snoozed_until TEXT,
-                    updated_at TEXT NOT NULL,
-                    data TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS work_threads_bucket ON work_threads(bucket, updated_at);
-                CREATE INDEX IF NOT EXISTS work_threads_snooze ON work_threads(bucket, snoozed_until);
-                CREATE INDEX IF NOT EXISTS work_threads_project ON work_threads(project_id, updated_at);
-                CREATE TABLE IF NOT EXISTS work_runs (
-                    id TEXT PRIMARY KEY,
-                    thread_id TEXT NOT NULL REFERENCES work_threads(id) ON DELETE CASCADE,
-                    client_request_id TEXT UNIQUE,
-                    ordinal INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    data TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS work_runs_thread ON work_runs(thread_id, ordinal);
-                CREATE INDEX IF NOT EXISTS work_runs_status ON work_runs(status, updated_at);
                 CREATE TABLE IF NOT EXISTS work_activity (
                     id TEXT PRIMARY KEY,
                     thread_id TEXT NOT NULL REFERENCES work_threads(id) ON DELETE CASCADE,
@@ -436,18 +419,6 @@ class Repository:
                     updated_at TEXT NOT NULL,
                     password_updated_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS owner_sessions (
-                    id TEXT PRIMARY KEY,
-                    token_hash TEXT NOT NULL UNIQUE,
-                    label TEXT NOT NULL,
-                    client_ip TEXT,
-                    created_at TEXT NOT NULL,
-                    last_used_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    revoked_at TEXT
-                );
-                CREATE INDEX IF NOT EXISTS owner_sessions_active
-                    ON owner_sessions(revoked_at, expires_at);
                 CREATE TABLE IF NOT EXISTS remote_access_settings (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     updated_at TEXT NOT NULL,
@@ -492,7 +463,7 @@ class Repository:
                     data TEXT NOT NULL
                 );
             """)
-            # Serialize the additive migration for existing storage volumes.
+            # Serialize migrations for existing storage volumes.
             db.execute("BEGIN IMMEDIATE")
             self._migrate_delivery_uniqueness(db)
             columns = {row[1] for row in db.execute("PRAGMA table_info(agents)")}
@@ -500,6 +471,7 @@ class Repository:
                 db.execute("ALTER TABLE agents ADD COLUMN selected_pet_id TEXT")
             if "persona_id" not in columns:
                 db.execute("ALTER TABLE agents ADD COLUMN persona_id TEXT")
+            upgrade_work_storage(db)
             upgrade_transcripts(db)
             db.commit()
 
@@ -4651,87 +4623,302 @@ class Repository:
 
     # ── Native Work projects, threads, runs, activity & harness configs ────────
 
-    def list_work_projects(self) -> list[WorkProject]:
+    @staticmethod
+    def _read_work_machine(row: sqlite3.Row) -> WorkMachine:
+        return WorkMachine.model_validate(
+            {**row, "harnesses": json.loads(row["harnesses"])}
+        )
+
+    @classmethod
+    def _work_machine(cls, db: sqlite3.Connection, machine_id: UUID) -> WorkMachine:
+        row = db.execute(
+            "SELECT * FROM work_machines WHERE id = ?", (str(machine_id),)
+        ).fetchone()
+        if row is None:
+            raise StorageError("Computer not found", 404)
+        return cls._read_work_machine(row)
+
+    @staticmethod
+    def _save_work_machine(db: sqlite3.Connection, machine: WorkMachine) -> None:
+        fields = machine.model_dump(mode="json", exclude={"online"})
+        fields["harnesses"] = json.dumps(fields["harnesses"])
+        db.execute(
+            """INSERT INTO work_machines (
+                id, display_name, role, os, hostname, app_version, status, harnesses,
+                last_seen_at, created_at, updated_at, version
+            ) VALUES (
+                :id, :display_name, :role, :os, :hostname, :app_version, :status, :harnesses,
+                :last_seen_at, :created_at, :updated_at, :version
+            ) ON CONFLICT(id) DO UPDATE SET
+                display_name=excluded.display_name, role=excluded.role, os=excluded.os,
+                hostname=excluded.hostname, app_version=excluded.app_version,
+                status=excluded.status, harnesses=excluded.harnesses,
+                last_seen_at=excluded.last_seen_at, updated_at=excluded.updated_at,
+                version=excluded.version""",
+            fields,
+        )
+
+    def list_work_machines(self) -> list[WorkMachine]:
         with self.connect() as db:
+            now = utc_now()
             return [
-                WorkProject.model_validate_json(row[0])
+                self._read_work_machine(row).with_effective_status(now)
                 for row in db.execute(
-                    "SELECT data FROM work_projects ORDER BY updated_at DESC, id"
+                    "SELECT * FROM work_machines ORDER BY display_name COLLATE NOCASE, id"
                 )
             ]
 
+    def get_work_machine(self, machine_id: UUID) -> WorkMachine:
+        with self.connect() as db:
+            return self._work_machine(db, machine_id).with_effective_status(utc_now())
+
+    def register_work_machine(self, value: WorkMachineRegister) -> WorkMachine:
+        with self.connect(write=True) as db:
+            now = utc_now()
+            row = db.execute(
+                "SELECT * FROM work_machines WHERE id = ?", (str(value.id),)
+            ).fetchone()
+            fields = value.model_dump(exclude_none=True)
+            if row is None:
+                fields.setdefault("display_name", value.hostname)
+                machine = WorkMachine(
+                    **fields,
+                    status="online",
+                    last_seen_at=now,
+                    created_at=now,
+                    updated_at=now,
+                    version=1,
+                )
+            else:
+                current = self._read_work_machine(row)
+                machine = current.model_copy(
+                    update={
+                        **fields,
+                        "status": "online",
+                        "last_seen_at": now,
+                        "updated_at": now,
+                        "version": current.version + 1,
+                    }
+                )
+            self._save_work_machine(db, machine)
+            if value.role == "host" and value.id != LEGACY_HOST_MACHINE_ID:
+                self._adopt_legacy_work(db, value.id)
+            return machine.with_effective_status(now)
+
+    @staticmethod
+    def _adopt_legacy_work(db: sqlite3.Connection, machine_id: UUID) -> None:
+        placeholder = str(LEGACY_HOST_MACHINE_ID)
+        if not db.execute(
+            "SELECT 1 FROM work_machines WHERE id = ?", (placeholder,)
+        ).fetchone():
+            return
+        target = str(machine_id)
+        duplicate = db.execute(
+            """SELECT 1 FROM work_projects AS legacy
+            JOIN work_projects AS current ON current.root_path = legacy.root_path
+            WHERE legacy.machine_id = ? AND current.machine_id = ?""",
+            (placeholder, target),
+        ).fetchone()
+        if duplicate:
+            raise StorageError(
+                "This computer already has a project for a host folder", 409
+            )
+        # Activity points to the same threads and runs after the ownership transfer.
+        for table in ("work_projects", "work_threads", "work_runs"):
+            db.execute(
+                f"UPDATE {table} SET machine_id = ?, data = json_set(data, '$.machine_id', ?) "
+                "WHERE machine_id = ?",
+                (target, target, placeholder),
+            )
+        db.execute(
+            "UPDATE owner_sessions SET machine_id = ? WHERE machine_id = ?",
+            (target, placeholder),
+        )
+        db.execute("DELETE FROM work_machines WHERE id = ?", (placeholder,))
+
+    def heartbeat_work_machine(
+        self, machine_id: UUID, value: WorkMachineHeartbeat
+    ) -> WorkMachine:
+        with self.connect(write=True) as db:
+            current = self._work_machine(db, machine_id)
+            now = utc_now()
+            updated = current.model_copy(
+                update={
+                    **value.model_dump(exclude_none=True),
+                    "status": "online",
+                    "last_seen_at": now,
+                    "updated_at": now,
+                    "version": current.version + 1,
+                }
+            )
+            self._save_work_machine(db, updated)
+            return updated.with_effective_status(now)
+
+    def mark_work_machine_offline(self, machine_id: UUID) -> WorkMachine:
+        with self.connect(write=True) as db:
+            current = self._work_machine(db, machine_id)
+            now = utc_now()
+            updated = current.model_copy(
+                update={
+                    "status": "offline",
+                    "updated_at": now,
+                    "version": current.version + 1,
+                }
+            )
+            self._save_work_machine(db, updated)
+            return updated.with_effective_status(now)
+
+    def update_work_machine(
+        self, machine_id: UUID, value: WorkMachineUpdate
+    ) -> WorkMachine:
+        with self.connect(write=True) as db:
+            current = self._work_machine(db, machine_id)
+            if current.version != value.expected_version:
+                raise StorageError("Computer changed; reload before saving", 409)
+            now = utc_now()
+            updated = current.model_copy(
+                update={
+                    "display_name": value.display_name,
+                    "updated_at": now,
+                    "version": current.version + 1,
+                }
+            )
+            self._save_work_machine(db, updated)
+            return updated.with_effective_status(now)
+
+    def delete_work_machine(self, machine_id: UUID) -> None:
+        with self.connect(write=True) as db:
+            now = utc_now()
+            if self._work_machine(db, machine_id).with_effective_status(now).online:
+                raise StorageError("Take the computer offline before removing it", 409)
+            self._revoke_owner_sessions(
+                db,
+                now,
+                "AND kind = 'work_device' AND machine_id = ?",
+                (str(machine_id),),
+            )
+            db.execute("DELETE FROM work_machines WHERE id = ?", (str(machine_id),))
+
+    @staticmethod
+    def _work_item_with_machine[T: (WorkProject, WorkThread)](
+        model: type[T], row: sqlite3.Row, now: datetime
+    ) -> T:
+        return model.model_validate_json(row["data"]).model_copy(
+            update={
+                "machine_name": row["display_name"],
+                "machine_online": work_machine_online(
+                    row["status"], datetime.fromisoformat(row["last_seen_at"]), now
+                ),
+            }
+        )
+
+    def list_work_projects(self, machine_id: UUID | None = None) -> list[WorkProject]:
+        with self.connect() as db:
+            where = "WHERE p.machine_id = ?" if machine_id is not None else ""
+            params = (str(machine_id),) if machine_id is not None else ()
+            now = utc_now()
+            return [
+                self._work_item_with_machine(WorkProject, row, now)
+                for row in db.execute(
+                    f"""SELECT p.data, m.display_name, m.status, m.last_seen_at
+                    FROM work_projects AS p JOIN work_machines AS m ON m.id = p.machine_id
+                    {where} ORDER BY p.updated_at DESC, p.id""",
+                    params,
+                )
+            ]
+
+    @classmethod
+    def _work_project(cls, db: sqlite3.Connection, project_id: UUID) -> WorkProject:
+        row = db.execute(
+            """SELECT p.data, m.display_name, m.status, m.last_seen_at
+            FROM work_projects AS p JOIN work_machines AS m ON m.id = p.machine_id
+            WHERE p.id = ?""",
+            (str(project_id),),
+        ).fetchone()
+        if row is None:
+            raise StorageError("Work project not found", 404)
+        return cls._work_item_with_machine(WorkProject, row, utc_now())
+
     def get_work_project(self, project_id: UUID) -> WorkProject:
         with self.connect() as db:
-            row = db.execute(
-                "SELECT data FROM work_projects WHERE id = ?", (str(project_id),)
-            ).fetchone()
-            if not row:
-                raise StorageError("Work project not found", 404)
-            return WorkProject.model_validate_json(row[0])
+            return self._work_project(db, project_id)
 
     def create_work_project(self, value: WorkProjectInput) -> WorkProject:
         with self.connect(write=True) as db:
+            now = utc_now()
+            machine_id = value.machine_id
+            if machine_id is None:
+                host = db.execute(
+                    """SELECT id FROM work_machines WHERE role = 'host'
+                    ORDER BY id = ?, created_at, id LIMIT 1""",
+                    (str(LEGACY_HOST_MACHINE_ID),),
+                ).fetchone()
+                machine_id = (
+                    UUID(host[0]) if host else ensure_legacy_host_machine(db, now)
+                )
+            self._work_machine(db, machine_id)
             if db.execute(
-                "SELECT 1 FROM work_projects WHERE root_path = ?", (value.root_path,)
+                "SELECT 1 FROM work_projects WHERE machine_id = ? AND root_path = ?",
+                (str(machine_id), value.root_path),
             ).fetchone():
                 raise StorageError(
                     "A project for this folder is already registered", 409
                 )
-            now = utc_now()
             project = WorkProject(
                 id=uuid4(),
+                machine_id=machine_id,
                 version=1,
                 created_at=now,
                 updated_at=now,
-                **value.model_dump(),
+                **value.model_dump(exclude={"machine_id"}),
             )
             db.execute(
-                "INSERT INTO work_projects (id, root_path, updated_at, data) VALUES (?, ?, ?, ?)",
+                "INSERT INTO work_projects (id, machine_id, root_path, updated_at, data) "
+                "VALUES (?, ?, ?, ?, ?)",
                 (
                     str(project.id),
+                    str(machine_id),
                     project.root_path,
                     now.isoformat(),
-                    project.model_dump_json(),
+                    project.model_dump_json(exclude={"machine_name", "machine_online"}),
                 ),
             )
-            return project
+            return self._work_project(db, project.id)
 
     def update_work_project(
         self, project_id: UUID, value: WorkProjectUpdate
     ) -> WorkProject:
         with self.connect(write=True) as db:
-            row = db.execute(
-                "SELECT data FROM work_projects WHERE id = ?", (str(project_id),)
-            ).fetchone()
-            if not row:
-                raise StorageError("Work project not found", 404)
-            current = WorkProject.model_validate_json(row[0])
+            current = self._work_project(db, project_id)
             if current.version != value.expected_version:
                 raise StorageError("Work project changed; reload before saving", 409)
+            if value.machine_id is not None and value.machine_id != current.machine_id:
+                raise StorageError("Work projects cannot move to another computer", 409)
             if (
                 value.root_path != current.root_path
                 and db.execute(
-                    "SELECT 1 FROM work_projects WHERE root_path = ? AND id != ?",
-                    (value.root_path, str(project_id)),
+                    "SELECT 1 FROM work_projects WHERE machine_id = ? AND root_path = ? AND id != ?",
+                    (str(current.machine_id), value.root_path, str(project_id)),
                 ).fetchone()
             ):
                 raise StorageError(
                     "A project for this folder is already registered", 409
                 )
             now = utc_now()
-            updated = WorkProject(
-                id=current.id,
-                version=current.version + 1,
-                created_at=current.created_at,
-                updated_at=now,
-                **value.model_dump(exclude={"expected_version"}),
+            updated = current.model_copy(
+                update={
+                    "title": value.title,
+                    "root_path": value.root_path,
+                    "version": current.version + 1,
+                    "updated_at": now,
+                }
             )
             db.execute(
                 "UPDATE work_projects SET root_path = ?, updated_at = ?, data = ? WHERE id = ?",
                 (
                     updated.root_path,
                     now.isoformat(),
-                    updated.model_dump_json(),
+                    updated.model_dump_json(exclude={"machine_name", "machine_online"}),
                     str(project_id),
                 ),
             )
@@ -4763,8 +4950,8 @@ class Repository:
     def _save_work_thread(db: sqlite3.Connection, thread: WorkThread) -> None:
         db.execute(
             """INSERT INTO work_threads (
-                id, project_id, client_request_id, bucket, run_status, snoozed_until, updated_at, data
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                id, machine_id, project_id, client_request_id, bucket, run_status, snoozed_until, updated_at, data
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 project_id=excluded.project_id,
                 bucket=excluded.bucket,
@@ -4774,30 +4961,35 @@ class Repository:
                 data=excluded.data""",
             (
                 str(thread.id),
+                str(thread.machine_id),
                 str(thread.project_id),
                 thread.client_request_id,
                 thread.bucket,
                 thread.run_status,
                 thread.snoozed_until.isoformat() if thread.snoozed_until else None,
                 thread.updated_at.isoformat(),
-                thread.model_dump_json(),
+                thread.model_dump_json(exclude={"machine_name", "machine_online"}),
             ),
         )
 
-    @staticmethod
-    def _work_thread(db: sqlite3.Connection, thread_id: UUID) -> WorkThread:
+    @classmethod
+    def _work_thread(cls, db: sqlite3.Connection, thread_id: UUID) -> WorkThread:
         row = db.execute(
-            "SELECT data FROM work_threads WHERE id = ?", (str(thread_id),)
+            """SELECT t.data, m.display_name, m.status, m.last_seen_at
+            FROM work_threads AS t JOIN work_machines AS m ON m.id = t.machine_id
+            WHERE t.id = ?""",
+            (str(thread_id),),
         ).fetchone()
         if not row:
             raise StorageError("Work thread not found", 404)
-        return WorkThread.model_validate_json(row[0])
+        return cls._work_item_with_machine(WorkThread, row, utc_now())
 
     def list_work_threads(
         self,
         *,
         bucket: WorkBucket | None = None,
         project_id: UUID | None = None,
+        machine_id: UUID | None = None,
         query: str = "",
         limit: int = 200,
     ) -> list[WorkThread]:
@@ -4810,12 +5002,20 @@ class Repository:
             if project_id is not None:
                 clauses.append("project_id = ?")
                 params.append(str(project_id))
+            if machine_id is not None:
+                clauses.append("t.machine_id = ?")
+                params.append(str(machine_id))
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            now = utc_now()
             rows = db.execute(
-                f"SELECT data FROM work_threads {where} ORDER BY updated_at DESC, id",
+                f"""SELECT t.data, m.display_name, m.status, m.last_seen_at
+                FROM work_threads AS t JOIN work_machines AS m ON m.id = t.machine_id
+                {where} ORDER BY t.updated_at DESC, t.id""",
                 params,
             )
-            threads = (WorkThread.model_validate_json(row[0]) for row in rows)
+            threads = (
+                self._work_item_with_machine(WorkThread, row, now) for row in rows
+            )
             tokens = query.casefold().split()
             if tokens:
                 threads = (
@@ -4836,31 +5036,31 @@ class Repository:
         with self.connect(write=True) as db:
             if value.client_request_id:
                 existing_row = db.execute(
-                    "SELECT data FROM work_threads WHERE client_request_id = ?",
+                    "SELECT id FROM work_threads WHERE client_request_id = ?",
                     (value.client_request_id,),
                 ).fetchone()
                 if existing_row:
-                    return WorkThread.model_validate_json(existing_row[0])
-            if not db.execute(
-                "SELECT 1 FROM work_projects WHERE id = ?", (str(value.project_id),)
-            ).fetchone():
-                raise StorageError("Work project not found", 404)
+                    return self._work_thread(db, UUID(existing_row[0]))
+            project = self._work_project(db, value.project_id)
             now = utc_now()
             thread_id = value.id or uuid4()
             existing_by_id = db.execute(
-                "SELECT data FROM work_threads WHERE id = ?", (str(thread_id),)
+                "SELECT client_request_id FROM work_threads WHERE id = ?",
+                (str(thread_id),),
             ).fetchone()
             if existing_by_id:
-                existing = WorkThread.model_validate_json(existing_by_id[0])
                 if (
                     value.client_request_id
-                    and existing.client_request_id == value.client_request_id
+                    and existing_by_id[0] == value.client_request_id
                 ):
-                    return existing
+                    return self._work_thread(db, thread_id)
                 raise StorageError("Work thread ID already exists", 409)
             thread = WorkThread(
                 **value.model_dump(exclude={"id"}),
                 id=thread_id,
+                machine_id=project.machine_id,
+                machine_name=project.machine_name,
+                machine_online=project.machine_online,
                 version=1,
                 created_at=now,
                 updated_at=now,
@@ -4925,11 +5125,13 @@ class Repository:
         with self.connect(write=True) as db:
             now = utc_now()
             rows = db.execute(
-                "SELECT data FROM work_threads WHERE bucket = 'snoozed' AND snoozed_until IS NOT NULL ORDER BY snoozed_until"
+                """SELECT t.data, m.display_name, m.status, m.last_seen_at
+                FROM work_threads AS t JOIN work_machines AS m ON m.id = t.machine_id
+                WHERE t.bucket = 'snoozed' AND t.snoozed_until IS NOT NULL ORDER BY t.snoozed_until"""
             ).fetchall()
             woken: list[WorkThread] = []
             for row in rows:
-                thread = WorkThread.model_validate_json(row[0])
+                thread = self._work_item_with_machine(WorkThread, row, now)
                 if thread.snoozed_until is not None and thread.snoozed_until <= now:
                     next_bucket: WorkBucket = (
                         "working"
@@ -5057,14 +5259,15 @@ class Repository:
     def _save_work_run(db: sqlite3.Connection, run: WorkRun) -> None:
         db.execute(
             """INSERT INTO work_runs (
-                id, thread_id, client_request_id, ordinal, status, updated_at, data
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                id, machine_id, thread_id, client_request_id, ordinal, status, updated_at, data
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 status=excluded.status,
                 updated_at=excluded.updated_at,
                 data=excluded.data""",
             (
                 str(run.id),
+                str(run.machine_id),
                 str(run.thread_id),
                 run.client_request_id,
                 run.ordinal,
@@ -5079,20 +5282,29 @@ class Repository:
         *,
         thread_id: UUID | None = None,
         active_only: bool = False,
+        machine_id: UUID | None = None,
     ) -> list[WorkRun]:
         with self.connect() as db:
+            clauses: list[str] = []
+            params: list[str] = []
+            if machine_id is not None:
+                clauses.append("machine_id = ?")
+                params.append(str(machine_id))
             if thread_id is not None:
-                rows = db.execute(
-                    "SELECT data FROM work_runs WHERE thread_id = ? ORDER BY ordinal ASC",
-                    (str(thread_id),),
-                )
+                clauses.append("thread_id = ?")
+                params.append(str(thread_id))
+                order = "ordinal ASC"
             elif active_only:
-                rows = db.execute(
-                    "SELECT data FROM work_runs WHERE status IN ('queued', 'preparing', 'running', 'waiting') "
-                    "ORDER BY updated_at ASC, ordinal ASC"
+                clauses.append(
+                    "status IN ('queued', 'preparing', 'running', 'waiting')"
                 )
+                order = "updated_at ASC, ordinal ASC"
             else:
-                rows = db.execute("SELECT data FROM work_runs ORDER BY updated_at DESC")
+                order = "updated_at DESC"
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = db.execute(
+                f"SELECT data FROM work_runs {where} ORDER BY {order}", params
+            )
             return [WorkRun.model_validate_json(row[0]) for row in rows]
 
     def get_work_run(self, run_id: UUID) -> WorkRun:
@@ -5124,9 +5336,15 @@ class Repository:
                 (str(thread_id),),
             ).fetchone()[0]
             now = utc_now()
+            run_id = value.id or uuid4()
+            if db.execute(
+                "SELECT 1 FROM work_runs WHERE id = ?", (str(run_id),)
+            ).fetchone():
+                raise StorageError("Work run ID already exists", 409)
             run = WorkRun(
-                id=value.id or uuid4(),
+                id=run_id,
                 thread_id=thread_id,
+                machine_id=thread.machine_id,
                 ordinal=int(max_ord) + 1,
                 client_request_id=value.client_request_id,
                 mode=value.mode,
@@ -5157,6 +5375,70 @@ class Repository:
             self._save_work_thread(db, updated_thread)
             return run
 
+    def _set_work_thread_active(
+        self,
+        db: sqlite3.Connection,
+        thread: WorkThread,
+        status: Literal["preparing", "running"],
+        now: datetime,
+    ) -> None:
+        bucket = "working" if thread.bucket == "default" else thread.bucket
+        self._save_work_thread(
+            db,
+            thread.model_copy(
+                update={
+                    "run_status": status,
+                    "bucket": bucket,
+                    "snoozed_until": thread.snoozed_until
+                    if bucket == "snoozed"
+                    else None,
+                    "error": None,
+                    "version": thread.version + 1,
+                    "updated_at": now,
+                }
+            ),
+        )
+
+    def claim_work_run(self, value: WorkRunClaimInput) -> WorkRun | None:
+        with self.connect(write=True) as db:
+            now = utc_now()
+            if value.lease_expires_at <= now:
+                raise StorageError("The Work run lease must expire in the future", 422)
+            cutoff = min(value.stale_before or now, now)
+            # A thread must finish or reclaim its active turn before taking a follow-up.
+            rows = db.execute(
+                """WITH candidates AS (
+                    SELECT id, ordinal, updated_at,
+                        row_number() OVER (
+                            PARTITION BY thread_id ORDER BY status = 'queued', ordinal, id
+                        ) AS position
+                    FROM work_runs
+                    WHERE machine_id = ? AND status IN ('queued', 'preparing', 'running', 'waiting')
+                )
+                SELECT r.data FROM candidates AS c JOIN work_runs AS r ON r.id = c.id
+                WHERE c.position = 1 ORDER BY c.ordinal, c.updated_at, c.id""",
+                (str(value.machine_id),),
+            )
+            for row in rows:
+                run = WorkRun.model_validate_json(row[0])
+                if run.status == "queued" or (
+                    run.lease_expires_at is not None and run.lease_expires_at <= cutoff
+                ):
+                    claimed = run.model_copy(
+                        update={
+                            "status": "preparing",
+                            "owner_id": value.owner_id,
+                            "lease_expires_at": value.lease_expires_at,
+                            "version": run.version + 1,
+                            "updated_at": now,
+                        }
+                    )
+                    self._save_work_run(db, claimed)
+                    thread = self._work_thread(db, run.thread_id)
+                    self._set_work_thread_active(db, thread, "preparing", now)
+                    return claimed
+            return None
+
     def update_work_run(self, run_id: UUID, value: WorkRunUpdate) -> WorkRun:
         with self.connect(write=True) as db:
             row = db.execute(
@@ -5165,6 +5447,8 @@ class Repository:
             if not row:
                 raise StorageError("Work run not found", 404)
             current = WorkRun.model_validate_json(row[0])
+            if value.machine_id is not None and current.machine_id != value.machine_id:
+                raise StorageError("This Work run belongs to another computer", 409)
             if current.version != value.expected_version:
                 raise StorageError("Work run changed; reload before saving", 409)
             now = utc_now()
@@ -5216,24 +5500,7 @@ class Repository:
                         )
                         self._save_work_thread(db, updated_thread)
                 elif updated.status in {"preparing", "running"}:
-                    next_bucket = (
-                        "working" if thread.bucket == "default" else thread.bucket
-                    )
-                    updated_thread = thread.model_copy(
-                        update={
-                            "run_status": updated.status,
-                            "bucket": next_bucket,
-                            "snoozed_until": (
-                                None
-                                if next_bucket != "snoozed"
-                                else thread.snoozed_until
-                            ),
-                            "error": None,
-                            "version": thread.version + 1,
-                            "updated_at": now,
-                        }
-                    )
-                    self._save_work_thread(db, updated_thread)
+                    self._set_work_thread_active(db, thread, updated.status, now)
             return updated
 
     def cancel_work_run(self, run_id: UUID) -> WorkRun:
@@ -5498,16 +5765,31 @@ class Repository:
 
     # ── Owner Authentication & Sessions ──────────────────────────────────────
 
-    def _row_to_owner_session(self, row: tuple) -> OwnerSession:
-        return OwnerSession(
-            id=UUID(row[0]),
-            label=row[1],
-            client_ip=row[2],
-            created_at=datetime.fromisoformat(row[3]),
-            last_used_at=datetime.fromisoformat(row[4]),
-            expires_at=datetime.fromisoformat(row[5]),
-            revoked_at=datetime.fromisoformat(row[6]) if row[6] else None,
+    _OWNER_SESSION_FIELDS = "id, label, client_ip, created_at, last_used_at, expires_at, revoked_at, kind, machine_id"
+
+    @staticmethod
+    def _revoke_owner_sessions(
+        db: sqlite3.Connection,
+        now: datetime,
+        criteria: str,
+        params: tuple[str | None, ...] = (),
+    ) -> OwnerSessionsRevoked:
+        where = f"WHERE revoked_at IS NULL {criteria}"
+        machines = db.execute(
+            f"""SELECT DISTINCT machine_id FROM owner_sessions
+            {where} AND kind = 'work_device' AND machine_id IS NOT NULL""",
+            params,
+        ).fetchall()
+        cursor = db.execute(
+            f"UPDATE owner_sessions SET revoked_at = ? {where}",
+            (now.isoformat(), *params),
         )
+        db.executemany(
+            """UPDATE work_machines SET status = 'offline', updated_at = ?, version = version + 1
+            WHERE id = ? AND status = 'online'""",
+            [(now.isoformat(), row[0]) for row in machines],
+        )
+        return OwnerSessionsRevoked(revoked=cursor.rowcount)
 
     def get_owner_auth_status(self) -> OwnerAuthRecord:
         with self.connect() as db:
@@ -5580,18 +5862,12 @@ class Repository:
                 ),
             )
             if value.revoke_other_sessions:
-                if value.keep_session_id is not None:
-                    db.execute(
-                        """UPDATE owner_sessions SET revoked_at = ?
-                        WHERE revoked_at IS NULL AND id != ?""",
-                        (now.isoformat(), str(value.keep_session_id)),
-                    )
-                else:
-                    db.execute(
-                        """UPDATE owner_sessions SET revoked_at = ?
-                        WHERE revoked_at IS NULL""",
-                        (now.isoformat(),),
-                    )
+                self._revoke_owner_sessions(
+                    db,
+                    now,
+                    "AND (kind = 'work_device' OR id IS NOT ?)",
+                    (str(value.keep_session_id) if value.keep_session_id else None,),
+                )
             return OwnerAuthRecord(
                 configured=True,
                 created_at=created_at,
@@ -5601,14 +5877,8 @@ class Repository:
 
     def delete_owner_password(self) -> OwnerSessionsRevoked:
         with self.connect(write=True) as db:
-            now = utc_now().isoformat()
             db.execute("DELETE FROM owner_auth WHERE id = 1")
-            cursor = db.execute(
-                """UPDATE owner_sessions SET revoked_at = ?
-                WHERE revoked_at IS NULL""",
-                (now,),
-            )
-            return OwnerSessionsRevoked(revoked=max(0, cursor.rowcount))
+            return self._revoke_owner_sessions(db, utc_now(), "")
 
     def verify_owner_password(self, password: str) -> OwnerPasswordVerifyResult:
         with self.connect() as db:
@@ -5625,36 +5895,37 @@ class Repository:
     def create_owner_session(self, value: OwnerSessionInput) -> OwnerSession:
         with self.connect(write=True) as db:
             now = utc_now()
-            session_id = uuid4()
-            label = value.label.strip() or "Remote browser"
-            client_ip = (
-                value.client_ip.strip()[:128]
-                if value.client_ip and value.client_ip.strip()
-                else None
+            if value.machine_id is not None:
+                self._work_machine(db, value.machine_id)
+            session = OwnerSession(
+                id=uuid4(),
+                label=value.label.strip() or "Remote browser",
+                client_ip=(value.client_ip or "").strip() or None,
+                created_at=now,
+                last_used_at=now,
+                expires_at=value.expires_at.astimezone(UTC)
+                if value.expires_at
+                else None,
+                kind=value.kind,
+                machine_id=value.machine_id,
             )
             db.execute(
                 """INSERT INTO owner_sessions
-                    (id, token_hash, label, client_ip, created_at, last_used_at, expires_at, revoked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL)""",
+                    (id, token_hash, label, client_ip, created_at, last_used_at, expires_at, kind, machine_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    str(session_id),
+                    str(session.id),
                     value.token_hash,
-                    label[:200],
-                    client_ip,
+                    session.label,
+                    session.client_ip,
                     now.isoformat(),
                     now.isoformat(),
-                    value.expires_at.astimezone(UTC).isoformat(),
+                    session.expires_at.isoformat() if session.expires_at else None,
+                    session.kind,
+                    str(session.machine_id) if session.machine_id else None,
                 ),
             )
-            return OwnerSession(
-                id=session_id,
-                label=label[:200],
-                client_ip=client_ip,
-                created_at=now,
-                last_used_at=now,
-                expires_at=value.expires_at.astimezone(UTC),
-                revoked_at=None,
-            )
+            return session
 
     def resolve_owner_session(
         self,
@@ -5667,74 +5938,105 @@ class Repository:
             return None
         now = utc_now()
         with self.connect() as db:
-            row = db.execute(
-                """SELECT id, label, client_ip, created_at, last_used_at, expires_at, revoked_at
-                FROM owner_sessions WHERE token_hash = ?""",
-                (token_hash,),
-            ).fetchone()
-            if not row:
-                return None
-            session = self._row_to_owner_session(row)
-        if session.revoked_at is not None or session.expires_at <= now:
-            return None
-        if touch and (now - session.last_used_at) >= timedelta(minutes=15):
+            session = self._active_owner_session(db, token_hash, now)
+        touch_interval = timedelta(minutes=15)
+        if session is None or not touch or now - session.last_used_at < touch_interval:
+            return session
+
+        with self.connect(write=True) as db:
+            now = utc_now()
+            session = self._active_owner_session(db, token_hash, now)
+            if session is None or now - session.last_used_at < touch_interval:
+                return session
             new_expires = (
                 now + timedelta(seconds=extend_ttl_seconds)
-                if extend_ttl_seconds is not None
+                if extend_ttl_seconds is not None and session.kind == "browser"
                 else session.expires_at
             )
-            with self.connect(write=True) as db:
-                db.execute(
-                    """UPDATE owner_sessions
-                    SET last_used_at = ?, expires_at = ?
-                    WHERE id = ? AND revoked_at IS NULL""",
-                    (now.isoformat(), new_expires.isoformat(), str(session.id)),
-                )
-            session = session.model_copy(
+            db.execute(
+                "UPDATE owner_sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+                (
+                    now.isoformat(),
+                    new_expires.isoformat() if new_expires else None,
+                    str(session.id),
+                ),
+            )
+            return session.model_copy(
                 update={"last_used_at": now, "expires_at": new_expires}
             )
+
+    @classmethod
+    def _active_owner_session(
+        cls, db: sqlite3.Connection, token_hash: str, now: datetime
+    ) -> OwnerSession | None:
+        row = db.execute(
+            f"""SELECT {cls._OWNER_SESSION_FIELDS} FROM owner_sessions
+            WHERE token_hash = ? AND revoked_at IS NULL""",
+            (token_hash,),
+        ).fetchone()
+        if row is None:
+            return None
+        session = OwnerSession.model_validate(dict(row))
+        if session.expires_at is not None and session.expires_at <= now:
+            return None
         return session
 
-    def list_owner_sessions(self) -> list[OwnerSession]:
+    def list_owner_sessions(
+        self,
+        *,
+        kind: OwnerSessionKind | None = None,
+        machine_id: UUID | None = None,
+    ) -> list[OwnerSession]:
         now = utc_now()
+        clauses = ["revoked_at IS NULL"]
+        params: list[str] = []
+        if kind is not None:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if machine_id is not None:
+            clauses.append("machine_id = ?")
+            params.append(str(machine_id))
         with self.connect() as db:
             rows = db.execute(
-                """SELECT id, label, client_ip, created_at, last_used_at, expires_at, revoked_at
+                f"""SELECT {self._OWNER_SESSION_FIELDS}
                 FROM owner_sessions
-                WHERE revoked_at IS NULL
-                ORDER BY last_used_at DESC, created_at DESC"""
-            ).fetchall()
-            sessions = [self._row_to_owner_session(row) for row in rows]
-            return [s for s in sessions if s.expires_at > now]
+                WHERE {" AND ".join(clauses)}
+                ORDER BY last_used_at DESC, created_at DESC""",
+                params,
+            )
+            sessions = (OwnerSession.model_validate(dict(row)) for row in rows)
+            return [
+                session
+                for session in sessions
+                if session.expires_at is None or session.expires_at > now
+            ]
 
     def revoke_owner_session(self, session_id: UUID) -> bool:
         with self.connect(write=True) as db:
-            now = utc_now().isoformat()
-            cursor = db.execute(
-                """UPDATE owner_sessions SET revoked_at = ?
-                WHERE id = ? AND revoked_at IS NULL""",
-                (now, str(session_id)),
+            return bool(
+                self._revoke_owner_sessions(
+                    db, utc_now(), "AND id = ?", (str(session_id),)
+                ).revoked
             )
-            return cursor.rowcount > 0
+
+    def revoke_work_machine_sessions(self, machine_id: UUID) -> OwnerSessionsRevoked:
+        with self.connect(write=True) as db:
+            return self._revoke_owner_sessions(
+                db,
+                utc_now(),
+                "AND kind = 'work_device' AND machine_id = ?",
+                (str(machine_id),),
+            )
 
     def revoke_all_owner_sessions(
         self, *, except_session_id: UUID | None = None
     ) -> OwnerSessionsRevoked:
         with self.connect(write=True) as db:
-            now = utc_now().isoformat()
             if except_session_id is not None:
-                cursor = db.execute(
-                    """UPDATE owner_sessions SET revoked_at = ?
-                    WHERE revoked_at IS NULL AND id != ?""",
-                    (now, str(except_session_id)),
+                return self._revoke_owner_sessions(
+                    db, utc_now(), "AND id != ?", (str(except_session_id),)
                 )
-            else:
-                cursor = db.execute(
-                    """UPDATE owner_sessions SET revoked_at = ?
-                    WHERE revoked_at IS NULL""",
-                    (now,),
-                )
-            return OwnerSessionsRevoked(revoked=max(0, cursor.rowcount))
+            return self._revoke_owner_sessions(db, utc_now(), "")
 
     # ── Remote Access Settings ───────────────────────────────────────────────
 

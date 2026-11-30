@@ -84,6 +84,7 @@ def test_initialize_adds_persona_pointer_only_when_missing(
         else None
     )
     monkeypatch.setattr("tsuchi.repository.sqlite3.connect", Mock(return_value=db))
+    monkeypatch.setattr("tsuchi.repository.upgrade_work_storage", Mock())
 
     Repository(tmp_path).initialize()
 

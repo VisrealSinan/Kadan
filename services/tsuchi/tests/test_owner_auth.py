@@ -5,11 +5,19 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from tsuchi.config import Settings
 from tsuchi.main import create_app
+from tsuchi.models import (
+    OwnerPasswordUpdate,
+    OwnerSessionInput,
+    WorkMachineHeartbeat,
+    WorkMachineRegister,
+)
 from tsuchi.owner_passwords import hash_password, verify_password
+from tsuchi.repository import Repository
 
 
 def _hash_token(raw: str) -> str:
@@ -244,3 +252,53 @@ def test_owner_sessions_create_resolve_list_and_revoke(tmp_path):
         assert revoked_all.status_code == 200
         assert revoked_all.json()["revoked"] == 1
         assert client.get("/api/owner-auth/sessions").json() == []
+
+
+def test_password_change_and_removal_revoke_work_device_tokens(tmp_path):
+    repository = Repository(tmp_path)
+    repository.initialize()
+    machine = repository.register_work_machine(
+        WorkMachineRegister(id=uuid4(), role="remote", os="windows", hostname="laptop")
+    )
+    expires_at = datetime.now(UTC) + timedelta(days=1)
+
+    def create_device_session(name):
+        return repository.create_owner_session(
+            OwnerSessionInput(
+                kind="work_device", machine_id=machine.id, token_hash=_hash_token(name)
+            )
+        )
+
+    repository.set_owner_password(OwnerPasswordUpdate(password="initial passphrase"))
+    device = create_device_session("device")
+    browser = repository.create_owner_session(
+        OwnerSessionInput(token_hash=_hash_token("browser"), expires_at=expires_at)
+    )
+    repository.set_owner_password(
+        OwnerPasswordUpdate(password="new passphrase", revoke_other_sessions=False)
+    )
+    assert repository.resolve_owner_session(_hash_token("device")) == device
+    repository.set_owner_password(
+        OwnerPasswordUpdate(password="next passphrase", keep_session_id=browser.id)
+    )
+    assert repository.resolve_owner_session(_hash_token("device")) is None
+    assert repository.resolve_owner_session(_hash_token("browser")) == browser
+    assert repository.get_work_machine(machine.id).status == "offline"
+
+    repository.heartbeat_work_machine(machine.id, WorkMachineHeartbeat())
+    next_device = create_device_session("next device")
+    repository.set_owner_password(
+        OwnerPasswordUpdate(password="last passphrase", keep_session_id=next_device.id)
+    )
+    assert repository.resolve_owner_session(_hash_token("next device")) is None
+    assert repository.resolve_owner_session(_hash_token("browser")) is None
+
+    repository.heartbeat_work_machine(machine.id, WorkMachineHeartbeat())
+    create_device_session("final device")
+    repository.create_owner_session(
+        OwnerSessionInput(token_hash=_hash_token("last browser"), expires_at=expires_at)
+    )
+    assert repository.delete_owner_password().revoked == 2
+    assert repository.resolve_owner_session(_hash_token("final device")) is None
+    assert repository.resolve_owner_session(_hash_token("last browser")) is None
+    assert repository.get_work_machine(machine.id).status == "offline"
