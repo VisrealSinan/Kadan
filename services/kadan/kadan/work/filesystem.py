@@ -22,10 +22,14 @@ def windows_drives() -> list[str]:
 
 
 def _directory_info(path: Path) -> dict:
+    try:
+        is_git_repo = (path / ".git").exists()
+    except OSError:
+        is_git_repo = False
     return {
         "name": path.name or str(path),
         "path": str(path),
-        "is_git_repo": (path / ".git").exists(),
+        "is_git_repo": is_git_repo,
     }
 
 
@@ -65,15 +69,17 @@ def _browse_directory(path_str: str | None) -> dict:
         volumes = windows_drives() if platform.system() == "Windows" else ["/"]
         roots = [{"name": "Home", "path": home}]
         roots.extend({"name": path, "path": path} for path in volumes if path != home)
-        children = sorted(
-            (
-                child
-                for child in target.iterdir()
-                if not child.name.startswith(".") and child.is_dir()
-            ),
-            key=lambda child: child.name.casefold(),
-        )
-        entries = [_directory_info(child) for child in children]
+        children: list[Path] = []
+        for child in target.iterdir():
+            if child.name.startswith("."):
+                continue
+            try:
+                if child.is_dir():
+                    children.append(child)
+            except OSError:
+                continue
+        children.sort(key=lambda child: child.name.casefold())
+        entries = [_directory_info(child) for child in children[:500]]
     except OSError as exc:
         raise ServiceError(
             "Kadan does not have permission to open that folder.",

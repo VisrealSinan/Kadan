@@ -300,6 +300,7 @@ def create_desktop_work_app(
         return {
             "status": "ok",
             "mode": "desktop",
+            "machine_id": services.settings.machine_id,
             "tsuchi_url": services.settings.tsuchi_url,
             "hikari_url": services.settings.hikari_url,
             "auth_revoked": request.app.state.work_presence.auth_revoked,

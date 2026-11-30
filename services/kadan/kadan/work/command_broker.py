@@ -25,14 +25,24 @@ class PendingCommand:
 class WorkCommandBroker:
     def __init__(self):
         self._pending: dict[UUID, PendingCommand] = {}
-        self._changed = asyncio.Event()
+        self._events: dict[UUID, asyncio.Event] = {}
         self._listeners: dict[UUID, float] = {}
+
+    def _event_for(self, machine_id: UUID) -> asyncio.Event:
+        event = self._events.get(machine_id)
+        if event is None:
+            event = asyncio.Event()
+            self._events[machine_id] = event
+        return event
 
     def has_listener(self, machine_id: UUID) -> bool:
         return self._listeners.get(machine_id, 0) > asyncio.get_running_loop().time()
 
     def disconnect(self, machine_id: UUID, error: str) -> None:
         self._listeners.pop(machine_id, None)
+        event = self._events.pop(machine_id, None)
+        if event is not None:
+            event.set()
         for pending in self._pending.values():
             if pending.machine_id == machine_id and not pending.result.done():
                 pending.result.set_result(
@@ -52,7 +62,7 @@ class WorkCommandBroker:
         command = WorkMachineCommand(id=uuid4(), kind=kind, payload={"path": path})
         result = asyncio.get_running_loop().create_future()
         self._pending[command.id] = PendingCommand(machine_id, command, result)
-        self._changed.set()
+        self._event_for(machine_id).set()
         try:
             reply = await asyncio.wait_for(result, timeout)
         except TimeoutError as exc:
@@ -78,6 +88,7 @@ class WorkCommandBroker:
         try:
             async with asyncio.timeout(timeout):
                 while True:
+                    event = self._event_for(machine_id)
                     for pending in self._pending.values():
                         if (
                             pending.machine_id == machine_id
@@ -86,8 +97,8 @@ class WorkCommandBroker:
                         ):
                             pending.dispatched = True
                             return pending.command
-                    self._changed.clear()
-                    await self._changed.wait()
+                    event.clear()
+                    await event.wait()
         except TimeoutError:
             return None
 
