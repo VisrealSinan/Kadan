@@ -52,6 +52,7 @@ PENDING_POLL_SECONDS = 0.5
 DELTA_FLUSH_CHARS = 240
 REASONING_FLUSH_CHARS = 120
 REASONING_FLUSH_INTERVAL_SECONDS = 0.35
+ASSISTANT_FLUSH_INTERVAL_SECONDS = 0.35
 MAX_WAKEUP_SUMMARY_CHARS = 8000
 
 
@@ -406,6 +407,13 @@ class WorkRunner:
         error_msg: str | None = None
         heartbeat = asyncio.create_task(self._lease_heartbeat(active))
         reasoning_flush_task: asyncio.Task[None] | None = None
+        assistant_flush_task: asyncio.Task[None] | None = None
+
+        async def flush_buffers(
+            *, finalize_reasoning: bool = True, finalize_assistant: bool = True
+        ) -> None:
+            return
+
         try:
             thread = await self.services.work.get_thread(run.thread_id)
             project: WorkProject = await self.services.work.get_project(
@@ -463,7 +471,11 @@ class WorkRunner:
             active.session = session
 
             seq = 0
-            text_buf: list[str] = []
+            assistant_id: str | None = None
+            assistant_text = ""
+            assistant_flushed_len = 0
+            assistant_dirty = False
+            assistant_last_flush = 0.0
             reasoning_id: str | None = None
             reasoning_text = ""
             reasoning_flushed_len = 0
@@ -476,6 +488,12 @@ class WorkRunner:
                 if reasoning_flush_task is not None and not reasoning_flush_task.done():
                     reasoning_flush_task.cancel()
                 reasoning_flush_task = None
+
+            def cancel_assistant_timer() -> None:
+                nonlocal assistant_flush_task
+                if assistant_flush_task is not None and not assistant_flush_task.done():
+                    assistant_flush_task.cancel()
+                assistant_flush_task = None
 
             async def flush_reasoning(*, finalize: bool = False) -> None:
                 nonlocal seq, reasoning_id, reasoning_text, reasoning_flushed_len
@@ -573,21 +591,114 @@ class WorkRunner:
                 else:
                     schedule_reasoning_timer()
 
-            async def flush_buffers(*, finalize_reasoning: bool = True) -> None:
-                nonlocal seq
+            async def flush_assistant(
+                *, finalize: bool = False, override_text: str | None = None
+            ) -> None:
+                nonlocal seq, assistant_id, assistant_text, assistant_flushed_len
+                nonlocal assistant_dirty, assistant_last_flush
+                async with flush_lock:
+                    if override_text is not None:
+                        assistant_text = override_text
+                        assistant_dirty = True
+                    if not assistant_text:
+                        if finalize:
+                            assistant_id = None
+                            assistant_flushed_len = 0
+                            assistant_dirty = False
+                        return
+                    if not assistant_dirty and not (
+                        finalize and assistant_id is not None
+                    ):
+                        return
+                    is_first = assistant_id is None
+                    if is_first:
+                        seq += 1
+                        assistant_id = f"run-{run.id}-ev-{seq}"
+                    target_text = assistant_text
+                    data: dict[str, Any] = {} if finalize else {"streaming": True}
+                    saved = await self._append_activity(
+                        thread.id,
+                        [
+                            {
+                                "id": assistant_id,
+                                "run_id": str(run.id),
+                                "kind": "assistant_message",
+                                "text": target_text,
+                                "data": data,
+                            }
+                        ],
+                    )
+                    if (
+                        not is_first
+                        and saved
+                        and isinstance(saved[0], dict)
+                        and saved[0].get("text") != target_text
+                    ):
+                        suffix = target_text[assistant_flushed_len:]
+                        if suffix:
+                            seq += 1
+                            assistant_id = f"run-{run.id}-ev-{seq}"
+                            await self._append_activity(
+                                thread.id,
+                                [
+                                    {
+                                        "id": assistant_id,
+                                        "run_id": str(run.id),
+                                        "kind": "assistant_message",
+                                        "text": suffix,
+                                        "data": data,
+                                    }
+                                ],
+                            )
+                            assistant_text = suffix
+                    assistant_flushed_len = len(assistant_text)
+                    assistant_dirty = False
+                    assistant_last_flush = time.monotonic()
+                    if finalize:
+                        assistant_id = None
+                        assistant_text = ""
+                        assistant_flushed_len = 0
+
+            async def _delayed_assistant_flush() -> None:
+                try:
+                    await asyncio.sleep(ASSISTANT_FLUSH_INTERVAL_SECONDS)
+                    await flush_assistant(finalize=False)
+                except asyncio.CancelledError:
+                    return
+
+            def schedule_assistant_timer() -> None:
+                nonlocal assistant_flush_task
+                if assistant_flush_task is None or assistant_flush_task.done():
+                    assistant_flush_task = asyncio.create_task(
+                        _delayed_assistant_flush()
+                    )
+
+            async def append_assistant(chunk: str) -> None:
+                nonlocal assistant_text, assistant_dirty
+                async with flush_lock:
+                    is_first = assistant_id is None and not assistant_text
+                    assistant_text += chunk
+                    assistant_dirty = True
+                    pending_chars = len(assistant_text) - assistant_flushed_len
+                    elapsed = time.monotonic() - assistant_last_flush
+                    should_flush = (
+                        is_first
+                        or pending_chars >= DELTA_FLUSH_CHARS
+                        or elapsed >= ASSISTANT_FLUSH_INTERVAL_SECONDS
+                    )
+                if should_flush:
+                    cancel_assistant_timer()
+                    await flush_assistant(finalize=False)
+                else:
+                    schedule_assistant_timer()
+
+            async def flush_buffers(
+                *, finalize_reasoning: bool = True, finalize_assistant: bool = True
+            ) -> None:
                 cancel_reasoning_timer()
                 await flush_reasoning(finalize=finalize_reasoning)
-                if text_buf:
-                    seq += 1
-                    item = {
-                        "id": f"run-{run.id}-ev-{seq}",
-                        "run_id": str(run.id),
-                        "kind": "assistant_message",
-                        "text": "".join(text_buf),
-                        "data": {"streaming": True},
-                    }
-                    text_buf.clear()
-                    await self._append_activity(thread.id, [item])
+                cancel_assistant_timer()
+                await flush_assistant(finalize=finalize_assistant)
 
             if run.images and getattr(session, "supports_images", False):
                 turn_stream = session.start_turn(run.prompt, images=run.images)  # type: ignore[call-arg]
@@ -614,17 +725,26 @@ class WorkRunner:
                     if reasoning_text or reasoning_id is not None:
                         cancel_reasoning_timer()
                         await flush_reasoning(finalize=True)
-                    text_buf.append(event.text)
+                    await append_assistant(event.text)
                     final_text += event.text
-                    if sum(len(p) for p in text_buf) >= DELTA_FLUSH_CHARS:
-                        await flush_buffers()
                 elif event.kind == "reasoning_delta":
+                    if assistant_text or assistant_id is not None:
+                        cancel_assistant_timer()
+                        await flush_assistant(finalize=True)
                     await append_reasoning(event.text)
                 elif event.kind == "assistant_message":
-                    text_buf.clear()
-                    await flush_buffers()
+                    if reasoning_text or reasoning_id is not None:
+                        cancel_reasoning_timer()
+                        await flush_reasoning(finalize=True)
                     if event.text:
                         final_text = event.text
+                    cancel_assistant_timer()
+                    if assistant_text or assistant_id is not None:
+                        await flush_assistant(
+                            finalize=True,
+                            override_text=event.text if event.text else None,
+                        )
+                    elif event.text:
                         seq += 1
                         await self._append_activity(
                             thread.id,
@@ -764,6 +884,10 @@ class WorkRunner:
             final_status = "failed"
             error_msg = str(exc)
             if thread is not None:
+                with suppress(Exception):
+                    await flush_buffers(
+                        finalize_reasoning=True, finalize_assistant=True
+                    )
                 await self._append_activity(
                     thread.id,
                     [
@@ -784,6 +908,12 @@ class WorkRunner:
             if reasoning_flush_task is not None:
                 reasoning_flush_task.cancel()
                 await asyncio.gather(reasoning_flush_task, return_exceptions=True)
+            if assistant_flush_task is not None:
+                assistant_flush_task.cancel()
+                await asyncio.gather(assistant_flush_task, return_exceptions=True)
+            # Final flush so partially streamed text survives cancellation/errors.
+            with suppress(Exception):
+                await flush_buffers(finalize_reasoning=True, finalize_assistant=True)
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
 
