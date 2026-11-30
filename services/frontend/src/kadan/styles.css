@@ -49,6 +49,8 @@ body {
   color: var(--text);
   font: 14px / 1.55 var(--font);
   -webkit-font-smoothing: antialiased;
+  /* Stabilize sub-pixel scroll anchoring at fractional DPI in Windows WebView2. */
+  overflow-anchor: auto;
 }
 button,
 input,
