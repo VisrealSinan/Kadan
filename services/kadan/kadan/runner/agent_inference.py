@@ -161,7 +161,8 @@ class HikariChatModel(BaseChatModel):
     @classmethod
     def _reject_bool_sampling_floats(cls, value):
         if isinstance(value, bool):
-            raise ValueError("Sampling parameters must be numbers, not booleans")
+            # Pydantic turns ValueError into a field validation error.
+            raise ValueError("Sampling parameters must be numbers, not booleans")  # noqa: TRY004
         return value
 
     @property
@@ -579,9 +580,32 @@ class AgentInference:
         task_class: TaskClass | None = None,
     ) -> dict[str, float]:
         """Evaluate Noul (yes/no probability) questions via Hikari Decisions."""
+        answers = await self.decision_answers(
+            state, questions, weight_variant=weight_variant, task_class=task_class
+        )
+        try:
+            return {
+                answer["key"]: max(0.0, min(1.0, float(answer["value"])))
+                for answer in answers
+            }
+        except (ValueError, KeyError, TypeError) as error:
+            raise ServiceError(
+                "Hikari returned an invalid decisions response.",
+                502,
+                "invalid_response",
+            ) from error
+
+    async def decision_answers(
+        self,
+        state: str,
+        questions: Sequence[dict[str, Any]],
+        *,
+        weight_variant: WeightVariant | None = None,
+        task_class: TaskClass | None = None,
+    ) -> list[dict[str, Any]]:
         cleaned_state = state.strip()
         if not cleaned_state or not questions:
-            return {}
+            return []
         resolved_variant = resolve_task_weight_variant(
             task_class=task_class, weight_variant=weight_variant
         )
@@ -624,12 +648,11 @@ class AgentInference:
         try:
             data = response.json()
             answers = data["answers"]
-            scores: dict[str, float] = {}
-            for answer in answers:
-                key = answer["key"]
-                value = float(answer["value"])
-                scores[key] = max(0.0, min(1.0, value))
-            return scores
+            if not isinstance(answers, list) or not all(
+                isinstance(answer, dict) for answer in answers
+            ):
+                raise ValueError("Expected a list of decision answers")
+            return answers
         except (ValueError, KeyError, TypeError) as error:
             raise ServiceError(
                 "Hikari returned an invalid decisions response.",
