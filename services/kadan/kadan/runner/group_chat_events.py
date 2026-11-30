@@ -11,7 +11,7 @@ from uuid import UUID
 import httpx
 
 from ..api.config import ServiceError
-from ..api.group_chat_mcp import EVENT_TURN_REQUESTED
+from ..api.group_chat_mcp import EVENT_TURN_REQUESTED, EVENT_WORK_THREAD_UPDATED
 from ..api.group_chat_webhooks import (
     build_webhook_headers,
     encode_bounded_webhook_payload,
@@ -192,7 +192,10 @@ class GroupChatWebhookEvents:
             )
             return
 
-        if room.consecutive_agent_turns >= room.max_consecutive_agent_turns:
+        if (
+            sub.event_name == EVENT_TURN_REQUESTED
+            and room.consecutive_agent_turns >= room.max_consecutive_agent_turns
+        ):
             await self.services.group_chat.update_webhook_delivery(
                 delivery.id,
                 status="dropped",
@@ -205,9 +208,26 @@ class GroupChatWebhookEvents:
         payload_data: dict[str, Any] = (
             dict(delivery.payload) if isinstance(delivery.payload, dict) else {}
         )
+        if sub.event_name == EVENT_WORK_THREAD_UPDATED:
+            thread_filter = sub.filters.get("thread_id")
+            if (
+                thread_filter is not None
+                and payload_data.get("thread_id") != thread_filter
+            ) or (
+                sub.filters.get("origin_only", True)
+                and payload_data.get("origin_participant_id") != str(sub.participant_id)
+            ):
+                await self.services.group_chat.update_webhook_delivery(
+                    delivery.id,
+                    status="dropped",
+                    attempts=delivery.attempts,
+                    expected_version=delivery.version,
+                    last_error="The Work update no longer matches this subscription.",
+                )
+                return
         payload_bytes = encode_bounded_webhook_payload(
             event_id=str(delivery.id),
-            name=EVENT_TURN_REQUESTED,
+            name=sub.event_name,
             timestamp_iso=delivery.created_at.astimezone(UTC).isoformat(),
             cursor=str(delivery.seq),
             data=payload_data,

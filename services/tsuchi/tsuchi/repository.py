@@ -3996,23 +3996,7 @@ class Repository:
                             created_at=now,
                             updated_at=now,
                         )
-                        cursor = db.execute(
-                            """INSERT OR IGNORE INTO group_chat_webhook_deliveries
-                            (id, subscription_id, room_id, participant_id, seq, status, next_attempt_at, updated_at, data)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                            (
-                                str(delivery.id),
-                                str(delivery.subscription_id),
-                                str(room_id),
-                                str(target_id),
-                                seq,
-                                delivery.status,
-                                now.isoformat(),
-                                now.isoformat(),
-                                delivery.model_dump_json(),
-                            ),
-                        )
-                        if cursor.rowcount > 0:
+                        if self._enqueue_group_chat_webhook(db, delivery):
                             enqueued_delivery_ids.append(delivery.id)
 
             return GroupChatMessageWriteResult(
@@ -4247,6 +4231,119 @@ class Repository:
                     ),
                 )
             return updated
+
+    @staticmethod
+    def _enqueue_group_chat_webhook(
+        db: sqlite3.Connection, delivery: GroupChatWebhookDelivery
+    ) -> bool:
+        cursor = db.execute(
+            """INSERT INTO group_chat_webhook_deliveries
+            (id, subscription_id, room_id, participant_id, seq, status, next_attempt_at, updated_at, data)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
+            (
+                str(delivery.id),
+                str(delivery.subscription_id),
+                str(delivery.room_id),
+                str(delivery.participant_id),
+                delivery.seq,
+                delivery.status,
+                delivery.next_attempt_at.isoformat(),
+                delivery.updated_at.isoformat(),
+                delivery.model_dump_json(),
+            ),
+        )
+        return cursor.rowcount > 0
+
+    def _enqueue_work_thread_updated(
+        self,
+        db: sqlite3.Connection,
+        thread: WorkThread,
+        *,
+        event_id: UUID,
+        trigger: Literal["pending_request", "completed", "failed", "cancelled"],
+        run_status: WorkRunStatus,
+        now: datetime,
+        message: str = "",
+        error: str | None = None,
+    ) -> None:
+        rows = db.execute(
+            """SELECT data FROM group_chat_event_subscriptions
+            WHERE room_id = ? AND event_name = 'work.thread_updated'
+            AND status = 'active' AND expires_at > ?""",
+            (str(DEFAULT_GROUP_CHAT_ROOM_ID), now.isoformat()),
+        )
+        thread_id = str(thread.id)
+        for row in rows:
+            sub = GroupChatEventSubscription.model_validate_json(row[0])
+            thread_filter = sub.filters.get("thread_id")
+            if thread_filter is not None and thread_filter != thread_id:
+                continue
+            if (
+                sub.filters.get("origin_only", True)
+                and thread.origin_participant_id != sub.participant_id
+            ):
+                continue
+
+            # Work subscriptions have their own cursor, independent of room messages.
+            next_seq = db.execute(
+                """SELECT COALESCE(MAX(seq), 0) + 1 FROM group_chat_webhook_deliveries
+                WHERE subscription_id = ? AND room_id = ?""",
+                (str(sub.id), str(sub.room_id)),
+            ).fetchone()[0]
+            title = thread.title.replace("[", "(").replace("]", ")")
+            url = f"#work/{thread_id}"
+            pending_requests = [
+                request
+                for request in thread.pending_requests
+                if request.status == "pending"
+            ]
+            # Retain a small preview so a subscriber can read the full request in Work.
+            payload = {
+                "event_type": sub.event_name,
+                "trigger": trigger,
+                "thread_id": thread_id,
+                "thread_title": thread.title,
+                "thread_url": url,
+                "thread_link": f"[{title}]({url})",
+                "project_id": str(thread.project_id),
+                "machine_id": str(thread.machine_id),
+                "machine_name": thread.machine_name,
+                "harness": thread.harness,
+                "run_status": run_status,
+                "origin_participant_id": (
+                    str(thread.origin_participant_id)
+                    if thread.origin_participant_id
+                    else None
+                ),
+                "pending_requests": [
+                    {
+                        "id": request.id,
+                        "kind": request.kind,
+                        "title": request.title,
+                        "prompt": request.prompt[:1000],
+                        "tool_name": request.tool_name,
+                        "status": request.status,
+                    }
+                    for request in pending_requests[-5:]
+                ],
+                "message": message[:4000],
+                "error": error[:2000] if error else None,
+            }
+            self._enqueue_group_chat_webhook(
+                db,
+                GroupChatWebhookDelivery(
+                    id=uuid5(sub.id, str(event_id)),
+                    subscription_id=sub.id,
+                    room_id=sub.room_id,
+                    participant_id=sub.participant_id,
+                    seq=next_seq,
+                    payload=payload,
+                    next_attempt_at=now,
+                    version=1,
+                    created_at=now,
+                    updated_at=now,
+                ),
+            )
 
     def list_group_chat_webhook_deliveries(
         self,
@@ -5262,6 +5359,18 @@ class Repository:
                 }
             )
             self._save_work_thread(db, updated)
+            if pending.status == "pending":
+                self._enqueue_work_thread_updated(
+                    db,
+                    updated,
+                    event_id=uuid5(
+                        pending.run_id or thread_id, f"work-pending:{pending.id}"
+                    ),
+                    trigger="pending_request",
+                    run_status="waiting",
+                    now=now,
+                    message=pending.prompt,
+                )
             return updated
 
     def respond_work_pending_request(
@@ -5572,6 +5681,24 @@ class Repository:
                             }
                         )
                         self._save_work_thread(db, updated_thread)
+                        thread = updated_thread
+                    if not (
+                        current.status == "queued"
+                        and updated.mode == "steer"
+                        and updated.status == "completed"
+                    ):
+                        self._enqueue_work_thread_updated(
+                            db,
+                            thread,
+                            event_id=uuid5(run_id, "work-done"),
+                            trigger="cancelled"
+                            if updated.status == "interrupted"
+                            else updated.status,
+                            run_status=updated.status,
+                            now=now,
+                            message=updated.final_message or "",
+                            error=updated.error,
+                        )
                 elif updated.status in {"preparing", "running"}:
                     self._set_work_thread_active(db, thread, updated.status, now)
             return updated
@@ -5629,6 +5756,14 @@ class Repository:
                 }
             )
             self._save_work_thread(db, updated_thread)
+            self._enqueue_work_thread_updated(
+                db,
+                updated_thread,
+                event_id=uuid5(run_id, "work-done"),
+                trigger="cancelled",
+                run_status="cancelled",
+                now=now,
+            )
             return updated
 
     def append_work_activity(

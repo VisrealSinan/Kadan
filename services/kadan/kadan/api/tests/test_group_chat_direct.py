@@ -309,7 +309,7 @@ def test_mcp_http_exposes_dedicated_direct_chat_tools_and_isolates_rooms():
             headers=headers,
             json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         ).json()["result"]
-        assert init["serverInfo"]["version"] == "1.3.2"
+        assert init["serverInfo"]["version"] == "1.4.0"
         assert "direct_chat_send_message" in init["instructions"]
         assert "direct_chat_read_messages" in init["instructions"]
 
@@ -320,7 +320,7 @@ def test_mcp_http_exposes_dedicated_direct_chat_tools_and_isolates_rooms():
             json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         ).json()["result"]["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        assert set(by_name) == {
+        assert {name for name in by_name if not name.startswith("work_")} == {
             "group_chat_list_participants",
             "group_chat_read_messages",
             "group_chat_send_message",

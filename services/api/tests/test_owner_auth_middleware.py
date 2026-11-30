@@ -116,6 +116,13 @@ def _build_combined(repo: _FakeRepo):
     def kadan_create_agent():
         return {"created": True}
 
+    @kadan.get("/api/work/machines")
+    @kadan.get("/api/work/projects")
+    @kadan.get("/api/work/threads")
+    @kadan.get("/api/work/machines/{machine_id}/filesystem/browse")
+    def work():
+        return {"work": True}
+
     @kadan.post("/mcp/group-chat")
     def mcp_group_chat():
         return {"jsonrpc": "2.0", "result": {}}
@@ -484,6 +491,26 @@ def test_tailscale_funnel_isolates_public_surface_and_blocks_non_mcp_routes(
                 f"Expected 404 for POST {path} on Funnel, got {res.status_code}"
             )
 
+        work_paths = (
+            "/kadan/api/work/machines",
+            "/kadan/api/work/projects",
+            "/kadan/api/work/threads",
+            f"/kadan/api/work/machines/{uuid4()}/filesystem/browse",
+        )
+        for credentials in (
+            {"Cookie": f"{OWNER_SESSION_COOKIE}={raw_token}"},
+            {"Authorization": f"Bearer {raw_token}"},
+            {"Authorization": "Bearer kdn_gco_external_agent"},
+        ):
+            headers = {**funnel, **credentials}
+            assert (
+                client.post("/kadan/mcp/group-chat", headers=headers).status_code == 200
+            )
+            for path in work_paths:
+                res = client.get(path, headers=headers)
+                assert res.status_code == 404, path
+                assert res.headers["cache-control"] == "no-store"
+
         # ALL WebSockets (including /hikari/v1/workers!) are refused on Funnel.
         for ws_path in ("/hikari/v1/workers", "/kadan/api/agents/kadan/calls"):
             with (
@@ -498,6 +525,8 @@ def test_tailscale_funnel_isolates_public_surface_and_blocks_non_mcp_routes(
             "X-Forwarded-Proto": "https",
             "Cookie": f"{OWNER_SESSION_COOKIE}={raw_token}",
         }
+        for path in work_paths:
+            assert client.get(path, headers=tailnet_authed).json() == {"work": True}
         assert client.get("/", headers=tailnet_authed).status_code == 200
         assert (
             client.get("/kadan/api/agents", headers=tailnet_authed).status_code == 200

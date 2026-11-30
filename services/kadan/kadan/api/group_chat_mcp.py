@@ -13,13 +13,16 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4, uuid5
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .config import ServiceError
+from .group_chat_plugin import PLUGIN_VERSION, WORK_INSTRUCTIONS
 from .group_chat_webhooks import (
     build_webhook_headers,
     decode_whsec_secret,
     validate_webhook_callback_url,
 )
+from .group_chat_work import WORK_MCP_TOOLS, WORK_TOOL_ARGUMENTS, WorkMcpTools
 from .pydantic_models.group_chat import (
     GroupChatMessage,
     GroupChatParticipant,
@@ -34,6 +37,7 @@ SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset(
     {"2025-03-26", "2025-06-18", "2025-11-25", MCP_EVENTS_PROTOCOL_VERSION}
 )
 EVENT_TURN_REQUESTED = "group_chat.turn_requested"
+EVENT_WORK_THREAD_UPDATED = "work.thread_updated"
 DEFAULT_SUBSCRIPTION_TTL_SECONDS = 3600
 MIN_SUBSCRIPTION_TTL_SECONDS = 60
 MAX_SUBSCRIPTION_TTL_SECONDS = 86400
@@ -308,6 +312,50 @@ DIRECT_CHAT_MCP_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+
+class WorkEventFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: UUID | None = Field(
+        default=None, description="Receive updates only for this thread."
+    )
+    origin_only: bool = Field(
+        default=True,
+        strict=True,
+        description="Receive updates only for threads started by this agent. Set false to receive updates for any matching Work thread.",
+    )
+
+
+WORK_MCP_EVENT = {
+    "name": EVENT_WORK_THREAD_UPDATED,
+    "description": "A Work turn finished, failed, stopped, or needs an answer or approval.",
+    "payloadSchema": {
+        "type": "object",
+        "properties": {
+            "event_type": {"const": EVENT_WORK_THREAD_UPDATED},
+            "trigger": {
+                "enum": ["pending_request", "completed", "failed", "cancelled"]
+            },
+            "thread_id": {"type": "string", "format": "uuid"},
+            "thread_title": {"type": "string"},
+            "thread_url": {"type": "string"},
+            "thread_link": {"type": "string"},
+            "project_id": {"type": "string", "format": "uuid"},
+            "machine_id": {"type": "string", "format": "uuid"},
+            "machine_name": {"type": ["string", "null"]},
+            "harness": {"type": "string"},
+            "run_status": {"type": "string"},
+            "origin_participant_id": {"type": ["string", "null"], "format": "uuid"},
+            "pending_requests": {"type": "array", "items": {"type": "object"}},
+            "message": {"type": "string"},
+            "error": {"type": ["string", "null"]},
+        },
+    },
+    "inputSchema": WorkEventFilters.model_json_schema(),
+    "delivery": ["webhook"],
+}
+
+
 GROUP_CHAT_MCP_EVENTS: list[dict[str, Any]] = [
     {
         "name": EVENT_TURN_REQUESTED,
@@ -502,7 +550,7 @@ class GroupChatMcpHandler:
                     },
                     "serverInfo": {
                         "name": "kadan-group-chat",
-                        "version": "1.3.2",
+                        "version": PLUGIN_VERSION,
                     },
                     "instructions": (
                         "You are connected to Kadan. Use group_chat_list_participants, "
@@ -511,7 +559,12 @@ class GroupChatMcpHandler:
                         "Use direct_chat_read_messages and direct_chat_send_message for your "
                         "private 1-on-1 chat with the user. Subscribe via events/subscribe for "
                         "push wake-ups, and reply with direct_chat_send_message when room_kind is "
-                        '"direct" or group_chat_send_message when room_kind is "group".'
+                        '"direct" or group_chat_send_message when room_kind is "group". '
+                        + (
+                            WORK_INSTRUCTIONS
+                            if participant.kind == "external_agent"
+                            else ""
+                        )
                     ),
                 },
             )
@@ -521,7 +574,7 @@ class GroupChatMcpHandler:
 
         if method == "tools/list":
             tools = (
-                [*GROUP_CHAT_MCP_TOOLS, *DIRECT_CHAT_MCP_TOOLS]
+                [*GROUP_CHAT_MCP_TOOLS, *DIRECT_CHAT_MCP_TOOLS, *WORK_MCP_TOOLS]
                 if participant.kind == "external_agent"
                 else GROUP_CHAT_MCP_TOOLS
             )
@@ -542,7 +595,12 @@ class GroupChatMcpHandler:
             )
 
         if method == "events/list":
-            return 200, self._rpc_result(req_id, {"events": GROUP_CHAT_MCP_EVENTS})
+            events = (
+                [*GROUP_CHAT_MCP_EVENTS, WORK_MCP_EVENT]
+                if participant.kind == "external_agent"
+                else GROUP_CHAT_MCP_EVENTS
+            )
+            return 200, self._rpc_result(req_id, {"events": events})
 
         if method == "events/subscribe":
             try:
@@ -590,8 +648,16 @@ class GroupChatMcpHandler:
         name: str,
         arguments: dict[str, Any],
     ) -> tuple[dict[str, Any], bool]:
-        """Dispatch a Group Chat or Direct Chat MCP tool call."""
+        """Dispatch a Group Chat, Direct Chat, or Work MCP tool call."""
         try:
+            if name in WORK_TOOL_ARGUMENTS:
+                work_tools = WorkMcpTools(
+                    self.services,
+                    participant,
+                    self.rate_limiter,
+                    self.wait_poll_interval,
+                )
+                return await work_tools.call(name, arguments), False
             if name == "group_chat_list_participants":
                 return await self.list_participants(participant, arguments), False
             if name == "group_chat_read_messages":
@@ -1115,9 +1181,9 @@ class GroupChatMcpHandler:
         event_name = (
             params.get("event") or params.get("eventName") or params.get("name")
         )
-        if event_name != EVENT_TURN_REQUESTED:
+        if event_name not in (EVENT_TURN_REQUESTED, EVENT_WORK_THREAD_UPDATED):
             raise ServiceError(
-                f"Unsupported event '{event_name}'. Supported events: {EVENT_TURN_REQUESTED}.",
+                f"Unsupported event '{event_name}'. Supported events: {EVENT_TURN_REQUESTED}, {EVENT_WORK_THREAD_UPDATED}.",
                 422,
                 "unsupported_event",
             )
@@ -1163,16 +1229,28 @@ class GroupChatMcpHandler:
         filters = raw_args if raw_args is not None else {}
         if not isinstance(filters, dict):
             raise ServiceError("arguments must be an object.", 422, "invalid_arguments")
-        allowed_room_ids = {
-            str(participant.room_id),
-            str(self._direct_room_id(participant.id)),
-        }
-        if "room_id" in filters and str(filters["room_id"]) not in allowed_room_ids:
-            raise ServiceError(
-                "room_id argument does not match this participant's room.",
-                422,
-                "invalid_filter",
-            )
+        if event_name == EVENT_WORK_THREAD_UPDATED:
+            try:
+                filters = WorkEventFilters.model_validate(filters).model_dump(
+                    mode="json", exclude_none=True
+                )
+            except ValidationError as exc:
+                issue = exc.errors(include_input=False, include_url=False)[0]
+                field = ".".join(map(str, issue["loc"]))
+                raise ServiceError(
+                    f"{field}: {issue['msg']}", 422, "invalid_filter"
+                ) from exc
+        else:
+            allowed_room_ids = {
+                str(participant.room_id),
+                str(self._direct_room_id(participant.id)),
+            }
+            if "room_id" in filters and str(filters["room_id"]) not in allowed_room_ids:
+                raise ServiceError(
+                    "room_id argument does not match this participant's room.",
+                    422,
+                    "invalid_filter",
+                )
 
         if "ttlMs" in params and params["ttlMs"] is not None:
             ttl_ms = params["ttlMs"]

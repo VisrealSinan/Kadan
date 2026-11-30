@@ -1219,6 +1219,7 @@ class WorkProject(WorkProjectInput):
 
 class WorkPendingRequest(Model):
     id: str = Field(min_length=1, max_length=256)
+    run_id: UUID | None = None
     kind: Literal["question", "approval"]
     title: str = Field(default="", max_length=500)
     prompt: str = Field(min_length=1, max_length=16000)
@@ -2070,7 +2071,7 @@ DEFAULT_MAX_CONSECUTIVE_AGENT_TURNS = 6
 GroupChatHandle = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")]
 GroupChatParticipantKind = Literal["kadan_agent", "external_agent"]
 GroupChatSenderKind = Literal["user", "kadan_agent", "external_agent"]
-GroupChatEventName = Literal["group_chat.turn_requested"]
+GroupChatEventName = Literal["group_chat.turn_requested", "work.thread_updated"]
 GroupChatSubscriptionStatus = Literal["active", "expired", "failed", "revoked"]
 GroupChatDeliveryStatus = Literal["pending", "delivered", "failed", "dropped"]
 GroupChatRoomKind = Literal["group", "direct"]
@@ -2380,7 +2381,7 @@ class GroupChatWebhookDelivery(Model):
     room_id: UUID
     participant_id: UUID
     seq: int = Field(ge=1)
-    message_id: UUID
+    message_id: UUID | None = None
     payload: dict[str, JsonValue] = Field(default_factory=dict)
     attempts: int = Field(default=0, ge=0)
     next_attempt_at: datetime

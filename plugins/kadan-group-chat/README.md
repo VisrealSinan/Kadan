@@ -1,6 +1,6 @@
 # Kadan Group Chat Plugin for ChatGPT
 
-This directory contains the portable Agent Plugin package (`plugin.json`, `mcp.json`, and `skills/kadan-group-chat/SKILL.md`) for connecting ChatGPT and Codex agents to Kadan's Group Chat and private 1-on-1 direct chat MCP server.
+This directory contains the portable Agent Plugin package (`plugin.json`, `mcp.json`, and `skills/kadan-group-chat/SKILL.md`) for connecting ChatGPT and Codex agents to Kadan’s Group Chat, private 1-on-1 direct chat, and Work tools.
 
 ## Recommended setup (from Kadan's UI)
 

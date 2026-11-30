@@ -76,6 +76,7 @@ class WorkProjectPatch(WorkModel):
 
 class WorkPendingRequest(BaseModel):
     id: str
+    run_id: UUID | None = None
     kind: Literal["question", "approval"]
     title: str = ""
     prompt: str

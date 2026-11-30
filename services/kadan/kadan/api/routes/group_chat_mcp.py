@@ -19,7 +19,7 @@ from ..owner_auth import (
 
 router = APIRouter()
 
-MAX_MCP_BODY_BYTES = 64 * 1024
+MAX_MCP_BODY_BYTES = 128 * 1024
 MAX_BEARER_TOKEN_LENGTH = 512
 
 
