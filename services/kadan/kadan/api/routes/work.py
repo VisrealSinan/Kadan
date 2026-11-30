@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 
+from ..config import ServiceError
+from ..owner_auth import require_owner_auth, require_work_access
 from ..pydantic_models.work import (
     FilesystemBrowseResponse,
     WorkActivityItem,
@@ -14,6 +16,12 @@ from ..pydantic_models.work import (
     WorkHarnessAuthPublic,
     WorkHarnessPublic,
     WorkHarnessSignInSubmit,
+    WorkMachine,
+    WorkMachineCommand,
+    WorkMachineCommandResult,
+    WorkMachineHeartbeat,
+    WorkMachineRegister,
+    WorkMachineUpdate,
     WorkPendingRespondRequest,
     WorkProject,
     WorkProjectCreate,
@@ -32,24 +40,132 @@ from ..pydantic_models.work import (
 router = APIRouter(prefix="/api/work", tags=["work"])
 
 
+def work_client(request: Request):
+    return request.app.state.services.work
+
+
+@router.get("/machines", response_model=list[WorkMachine])
+async def list_machines(request: Request):
+    await require_owner_auth(request)
+    return await work_client(request).list_machines()
+
+
+@router.post("/machines", response_model=WorkMachine)
+async def register_machine(request: Request, body: WorkMachineRegister):
+    device = await require_work_access(request, machine_id=body.id)
+    work = work_client(request)
+    if device is not None:
+        current = await work.get_machine(body.id)
+        if current.role != body.role:
+            raise ServiceError(
+                "This computer's role has changed.", 403, "machine_access_denied"
+            )
+    return await work.register_machine(body)
+
+
+@router.get("/machines/{machine_id}", response_model=WorkMachine)
+async def get_machine(request: Request, machine_id: UUID):
+    await require_owner_auth(request)
+    return await work_client(request).get_machine(machine_id)
+
+
+@router.post("/machines/{machine_id}/heartbeat", response_model=WorkMachine)
+async def heartbeat_machine(
+    request: Request, machine_id: UUID, body: WorkMachineHeartbeat | None = None
+):
+    await require_work_access(request, machine_id=machine_id)
+    return await work_client(request).heartbeat_machine(
+        machine_id, body or WorkMachineHeartbeat()
+    )
+
+
+@router.post("/machines/{machine_id}/offline", response_model=WorkMachine)
+async def offline_machine(request: Request, machine_id: UUID):
+    await require_work_access(request, machine_id=machine_id)
+    machine = await work_client(request).offline_machine(machine_id)
+    request.app.state.services.work_commands.disconnect(
+        machine_id,
+        f"{machine.display_name} is offline. Open Kadan there to browse folders.",
+    )
+    return machine
+
+
+@router.put("/machines/{machine_id}", response_model=WorkMachine)
+async def update_machine(request: Request, machine_id: UUID, body: WorkMachineUpdate):
+    await require_work_access(request)
+    return await work_client(request).update_machine(machine_id, body)
+
+
+@router.delete("/machines/{machine_id}", status_code=204)
+async def delete_machine(request: Request, machine_id: UUID):
+    await require_work_access(request)
+    await work_client(request).delete_machine(machine_id)
+
+
+@router.post("/machines/{machine_id}/revoke")
+async def revoke_machine(request: Request, machine_id: UUID):
+    await require_work_access(request)
+    return await work_client(request).revoke_machine(machine_id)
+
+
+@router.get("/machines/{machine_id}/harnesses", response_model=list[WorkHarnessPublic])
+async def machine_harnesses(request: Request, machine_id: UUID):
+    await require_owner_auth(request)
+    return await work_client(request).list_harnesses(machine_id)
+
+
+@router.get(
+    "/machines/{machine_id}/filesystem/browse", response_model=FilesystemBrowseResponse
+)
+async def browse_machine(request: Request, machine_id: UUID, path: str | None = None):
+    await require_owner_auth(request)
+    return await work_client(request).browse_filesystem(path, machine_id)
+
+
+@router.get("/machines/{machine_id}/commands", response_model=WorkMachineCommand | None)
+async def poll_commands(request: Request, machine_id: UUID):
+    await require_work_access(request, machine_id=machine_id)
+    await work_client(request).get_machine(machine_id)
+    command = await request.app.state.services.work_commands.poll(machine_id)
+    if command is None:
+        return Response(status_code=204)
+    # Revocation can happen while this request is waiting for a command.
+    await require_work_access(request, machine_id=machine_id)
+    return command
+
+
+@router.post("/machines/{machine_id}/commands/{command_id}/result", status_code=204)
+async def complete_command(
+    request: Request, machine_id: UUID, command_id: UUID, body: WorkMachineCommandResult
+):
+    await require_work_access(request, machine_id=machine_id)
+    request.app.state.services.work_commands.complete(machine_id, command_id, body)
+
+
 # ── Filesystem picker ────────────────────────────────────────────────────────
 
 
 @router.get("/filesystem/browse", response_model=FilesystemBrowseResponse)
-async def browse_filesystem(request: Request, path: str | None = None):
-    return await request.app.state.services.work.browse_filesystem(path)
+async def browse_filesystem(
+    request: Request, path: str | None = None, machine_id: UUID | None = None
+):
+    if machine_id is not None:
+        await require_owner_auth(request)
+    return await work_client(request).browse_filesystem(path, machine_id)
 
 
 # ── Projects ─────────────────────────────────────────────────────────────────
 
 
 @router.get("/projects", response_model=list[WorkProject])
-async def list_projects(request: Request):
-    return await request.app.state.services.work.list_projects()
+async def list_projects(request: Request, machine_id: UUID | None = None):
+    return await work_client(request).list_projects(machine_id)
 
 
 @router.post("/projects", response_model=WorkProject, status_code=201)
 async def create_project(request: Request, body: WorkProjectCreate):
+    if body.machine_id is not None:
+        await require_owner_auth(request)
     return await request.app.state.services.work.create_project(body)
 
 
@@ -67,8 +183,8 @@ async def delete_project(request: Request, project_id: UUID, force: bool = False
 
 
 @router.get("/harnesses", response_model=list[WorkHarnessPublic])
-async def list_harnesses(request: Request):
-    return await request.app.state.services.work.list_harnesses()
+async def list_harnesses(request: Request, machine_id: UUID | None = None):
+    return await work_client(request).list_harnesses(machine_id)
 
 
 @router.post("/harnesses/{harness}/sign-in", response_model=WorkHarnessAuthPublic)
@@ -116,11 +232,12 @@ async def list_threads(
     request: Request,
     bucket: WorkBucket | None = None,
     project_id: UUID | None = None,
+    machine_id: UUID | None = None,
     q: str = "",
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ):
     return await request.app.state.services.work.list_threads(
-        bucket=bucket, project_id=project_id, q=q, limit=limit
+        bucket=bucket, project_id=project_id, machine_id=machine_id, q=q, limit=limit
     )
 
 

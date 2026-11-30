@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -16,6 +18,11 @@ from ..api.pydantic_models.work import (
     WorkHarnessModelInfo,
     WorkHarnessPublic,
     WorkHarnessSignInSubmit,
+    WorkMachine,
+    WorkMachineCommandKind,
+    WorkMachineHeartbeat,
+    WorkMachineRegister,
+    WorkMachineUpdate,
     WorkPendingRespondRequest,
     WorkProject,
     WorkProjectCreate,
@@ -30,9 +37,12 @@ from ..api.pydantic_models.work import (
     WorkThreadOrganizeRequest,
     WorkThreadPatch,
 )
-from .contract import HarnessAuthStatus, HarnessError
+from .contract import HarnessAdapter, HarnessAuthStatus, HarnessError
 from .filesystem import browse_directory, inspect_directory
 from .registry import HarnessRegistry, default_registry
+
+LEGACY_HOST_MACHINE_ID = UUID("7433ef7b-d691-5f7e-882c-9e81190dbc4a")
+
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -87,19 +97,157 @@ class WorkClient:
     ):
         self.services = services
         self.registry = registry or default_registry()
+        self.on_harness_change: Callable[[], None] | None = None
 
-    # ── Filesystem picker ────────────────────────────────────────────────────
+    async def list_machines(self) -> list[WorkMachine]:
+        rows = await self.services.json_request("Tsuchi", "GET", "/api/work/machines")
+        return [WorkMachine.model_validate(row) for row in rows]
+
+    async def get_machine(self, machine_id: UUID) -> WorkMachine:
+        raw = await self.services.json_request(
+            "Tsuchi", "GET", f"/api/work/machines/{machine_id}"
+        )
+        return WorkMachine.model_validate(raw)
+
+    async def register_machine(
+        self, body: WorkMachineRegister, *, upstream: bool = False
+    ) -> WorkMachine:
+        service = (
+            "Kadan"
+            if upstream and self.services.settings.kadan_server_url
+            else "Tsuchi"
+        )
+        raw = await self.services.json_request(
+            service,
+            "POST",
+            "/api/work/machines",
+            json=body.model_dump(mode="json", exclude_none=True),
+        )
+        return WorkMachine.model_validate(raw)
+
+    async def heartbeat_machine(
+        self, machine_id: UUID, body: WorkMachineHeartbeat, *, upstream: bool = False
+    ) -> WorkMachine:
+        service = (
+            "Kadan"
+            if upstream and self.services.settings.kadan_server_url
+            else "Tsuchi"
+        )
+        raw = await self.services.json_request(
+            service,
+            "POST",
+            f"/api/work/machines/{machine_id}/heartbeat",
+            json=body.model_dump(mode="json", exclude_none=True),
+        )
+        return WorkMachine.model_validate(raw)
+
+    async def offline_machine(
+        self, machine_id: UUID, *, upstream: bool = False
+    ) -> WorkMachine:
+        service = (
+            "Kadan"
+            if upstream and self.services.settings.kadan_server_url
+            else "Tsuchi"
+        )
+        raw = await self.services.json_request(
+            service, "POST", f"/api/work/machines/{machine_id}/offline", timeout=2
+        )
+        return WorkMachine.model_validate(raw)
+
+    async def update_machine(
+        self, machine_id: UUID, body: WorkMachineUpdate
+    ) -> WorkMachine:
+        raw = await self.services.json_request(
+            "Tsuchi",
+            "PUT",
+            f"/api/work/machines/{machine_id}",
+            json=body.model_dump(mode="json"),
+        )
+        return WorkMachine.model_validate(raw)
+
+    async def delete_machine(self, machine_id: UUID) -> None:
+        await self.services.json_request(
+            "Tsuchi", "DELETE", f"/api/work/machines/{machine_id}"
+        )
+
+    async def revoke_machine(self, machine_id: UUID) -> dict:
+        raw = await self.services.owner_auth.revoke_machine_sessions(machine_id)
+        self.services.work_commands.disconnect(
+            machine_id, "This computer was disconnected."
+        )
+        return raw
+
+    def is_local_machine(self, machine: WorkMachine) -> bool:
+        settings = self.services.settings
+        if settings.machine_id is not None:
+            return str(machine.id) == settings.machine_id
+        return (
+            machine.role == "host"
+            and not settings.kadan_server_url
+            and machine.hostname == (settings.machine_hostname or socket.gethostname())
+        )
+
+    async def resolve_local_machine_id(self) -> UUID | None:
+        settings = self.services.settings
+        if settings.machine_id:
+            return UUID(settings.machine_id)
+        machines = [
+            machine
+            for machine in await self.list_machines()
+            if self.is_local_machine(machine)
+        ]
+        return machines[0].id if len(machines) == 1 else None
+
+    async def require_online(
+        self, machine_id: UUID, *, action: str = "run work"
+    ) -> WorkMachine:
+        machine = await self.get_machine(machine_id)
+        if not machine.online:
+            raise ServiceError(
+                f"{machine.display_name} is offline. Open Kadan on "
+                f"{machine.display_name} to {action} there.",
+                409,
+                "computer_offline",
+            )
+        return machine
+
+    async def _filesystem_request(
+        self, machine_id: UUID | None, kind: WorkMachineCommandKind, path: str | None
+    ) -> dict:
+        if machine_id is not None:
+            machine = await self.require_online(machine_id, action="browse folders")
+            broker = self.services.work_commands
+            if not self.is_local_machine(machine) or broker.has_listener(machine_id):
+                return await broker.dispatch(machine_id, kind, path)
+        if kind == "inspect_directory":
+            assert path is not None
+            return await inspect_directory(path)
+        return await browse_directory(path)
 
     async def browse_filesystem(
-        self, path: str | None = None
+        self, path: str | None = None, machine_id: UUID | None = None
     ) -> FilesystemBrowseResponse:
-        raw = await browse_directory(path)
-        return FilesystemBrowseResponse.model_validate(raw)
+        settings = self.services.settings
+        local_id = UUID(settings.machine_id) if settings.machine_id else None
+        if machine_id and machine_id != local_id and settings.kadan_server_url:
+            raw = await self.services.json_request(
+                "Kadan",
+                "GET",
+                f"/api/work/machines/{machine_id}/filesystem/browse",
+                params={"path": path} if path is not None else None,
+                timeout=35,
+            )
+        else:
+            raw = await self._filesystem_request(machine_id, "list_directory", path)
+        return FilesystemBrowseResponse.model_validate(
+            {**raw, "machine_id": machine_id or local_id}
+        )
 
-    # ── Projects ─────────────────────────────────────────────────────────────
-
-    async def list_projects(self) -> list[WorkProject]:
-        rows = await self.services.json_request("Tsuchi", "GET", "/api/work/projects")
+    async def list_projects(self, machine_id: UUID | None = None) -> list[WorkProject]:
+        params = {"machine_id": str(machine_id)} if machine_id is not None else None
+        rows = await self.services.json_request(
+            "Tsuchi", "GET", "/api/work/projects", params=params
+        )
         return [WorkProject.model_validate(row) for row in rows]
 
     async def get_project(self, project_id: UUID) -> WorkProject:
@@ -109,18 +257,53 @@ class WorkClient:
         return WorkProject.model_validate(raw)
 
     async def create_project(self, data: WorkProjectCreate) -> WorkProject:
-        info = await inspect_directory(data.root_path)
-        root_path = info["path"]
-        title = (data.title or "").strip() or info["name"]
-        raw = await self.services.json_request(
-            "Tsuchi",
-            "POST",
-            "/api/work/projects",
-            json={
-                "title": title,
-                "root_path": root_path,
-            },
-        )
+        settings = self.services.settings
+        local_id = UUID(settings.machine_id) if settings.machine_id else None
+        machine_id = data.machine_id or local_id
+        if settings.kadan_server_url and machine_id is None:
+            raise ServiceError(
+                "Connect this computer to Kadan Server before adding a project here.",
+                409,
+                "computer_offline",
+            )
+        if machine_id and machine_id != local_id and settings.kadan_server_url:
+            raw = await self.services.json_request(
+                "Kadan",
+                "POST",
+                "/api/work/projects",
+                json=data.model_dump(
+                    mode="json", exclude={"machine_name", "machine_online"}
+                ),
+                timeout=35,
+            )
+        else:
+            info = await self._filesystem_request(
+                machine_id, "inspect_directory", data.root_path
+            )
+            payload = {
+                "title": (data.title or "").strip() or info["name"],
+                "root_path": info["path"],
+                "machine_id": str(machine_id) if machine_id else None,
+            }
+            try:
+                raw = await self.services.json_request(
+                    "Tsuchi", "POST", "/api/work/projects", json=payload
+                )
+            except ServiceError as exc:
+                if exc.status != 409 or machine_id is None:
+                    raise
+                projects = await self.list_projects(machine_id)
+                existing = next(
+                    (
+                        project
+                        for project in projects
+                        if project.root_path == info["path"]
+                    ),
+                    None,
+                )
+                if existing is None:
+                    raise
+                return existing
         return WorkProject.model_validate(raw)
 
     async def update_project(
@@ -130,6 +313,7 @@ class WorkClient:
         payload = {
             "title": patch.title if patch.title is not None else current.title,
             "root_path": current.root_path,
+            "machine_id": str(current.machine_id) if current.machine_id else None,
             "expected_version": patch.expected_version,
         }
         raw = await self.services.json_request(
@@ -147,8 +331,37 @@ class WorkClient:
 
     # ── Harnesses ────────────────────────────────────────────────────────────
 
-    async def list_harnesses(self) -> list[WorkHarnessPublic]:
-        adapters = self.registry.list()
+    async def list_harnesses(
+        self, machine_id: UUID | None = None
+    ) -> list[WorkHarnessPublic]:
+        if machine_id is not None:
+            machine = await self.get_machine(machine_id)
+            return await self.machine_harnesses(machine)
+        harnesses = await self.probe_harnesses()
+        if self.on_harness_change is not None:
+            self.on_harness_change()
+        return harnesses
+
+    async def machine_harnesses(self, machine: WorkMachine) -> list[WorkHarnessPublic]:
+        if not machine.online:
+            return machine.harnesses
+        if self.is_local_machine(
+            machine
+        ) and not self.services.work_commands.has_listener(machine.id):
+            return await self.probe_harnesses()
+        adapters = [
+            adapter
+            for adapter in self.registry.list()
+            if adapter.harness_id == "inkling"
+        ]
+        inkling = await self.probe_harnesses(adapters)
+        return [*inkling, *(h for h in machine.harnesses if h.id != "inkling")]
+
+    async def probe_harnesses(
+        self, adapters: list[HarnessAdapter] | None = None, *, snapshot: bool = False
+    ) -> list[WorkHarnessPublic]:
+        if adapters is None:
+            adapters = self.registry.list()
         availabilities = await asyncio.gather(
             *(adapter.check_availability(self.services) for adapter in adapters)
         )
@@ -158,7 +371,16 @@ class WorkClient:
                 display_name=avail.display_name,
                 description=avail.description,
                 installed=avail.installed,
-                auth=_public_auth(avail.auth),
+                auth=(
+                    _public_auth(avail.auth).model_copy(
+                        update={"authorize_url": None, "user_code": None}
+                    )
+                    if snapshot
+                    else _public_auth(avail.auth)
+                ),
+                auth_source="server"
+                if avail.harness_id == "inkling"
+                else avail.auth_source,
                 models=[
                     WorkHarnessModelInfo(
                         id=m.id,
@@ -187,11 +409,16 @@ class WorkClient:
             auth = await adapter.start_sign_in(self.services, payload)
         except HarnessError as exc:
             raise ServiceError(str(exc), 422, "harness_sign_in_failed") from exc
+        if self.on_harness_change is not None:
+            self.on_harness_change()
         return _public_auth(auth)
 
     async def get_harness_sign_in(self, harness_id: str) -> WorkHarnessAuthPublic:
         adapter = self.registry.get(harness_id)
-        return _public_auth(await adapter.sign_in_status(self.services))
+        auth = await adapter.sign_in_status(self.services)
+        if self.on_harness_change is not None and auth.status == "ready":
+            self.on_harness_change()
+        return _public_auth(auth)
 
     async def submit_harness_sign_in(
         self, harness_id: str, data: WorkHarnessSignInSubmit
@@ -203,11 +430,16 @@ class WorkClient:
             )
         except HarnessError as exc:
             raise ServiceError(str(exc), 422, "harness_sign_in_failed") from exc
+        if self.on_harness_change is not None:
+            self.on_harness_change()
         return _public_auth(auth)
 
     async def sign_out_harness(self, harness_id: str) -> WorkHarnessAuthPublic:
         adapter = self.registry.get(harness_id)
-        return _public_auth(await adapter.sign_out(self.services))
+        auth = await adapter.sign_out(self.services)
+        if self.on_harness_change is not None:
+            self.on_harness_change()
+        return _public_auth(auth)
 
     # ── Settings ─────────────────────────────────────────────────────────────
 
@@ -231,6 +463,7 @@ class WorkClient:
         *,
         bucket: str | None = None,
         project_id: UUID | None = None,
+        machine_id: UUID | None = None,
         q: str = "",
         limit: int = 200,
     ) -> list[WorkThread]:
@@ -239,6 +472,8 @@ class WorkClient:
             params["bucket"] = bucket
         if project_id is not None:
             params["project_id"] = str(project_id)
+        if machine_id is not None:
+            params["machine_id"] = str(machine_id)
         if q:
             params["q"] = q
         rows = await self.services.json_request(
@@ -270,6 +505,42 @@ class WorkClient:
             activity=activity,
         )
 
+    async def _validate_harness(
+        self, machine: WorkMachine | None, harness_id: str, model: str | None
+    ) -> str | None:
+        if machine is None:
+            adapter = self.registry.get(harness_id)
+            return (
+                model or (await adapter.check_availability(self.services)).default_model
+            )
+        harnesses = await self.machine_harnesses(machine)
+        harness = next((item for item in harnesses if item.id == harness_id), None)
+        name = harness.display_name if harness else harness_id
+        if harness_id == "inkling" and harness and harness.auth.status != "ready":
+            reason = f"{machine.display_name}: {harness.auth.message or 'Inkling is unavailable.'}"
+        elif harness is None or not harness.installed:
+            reason = f"{name} is not installed on {machine.display_name}."
+        elif harness.auth.status != "ready":
+            reason = f"{name} is not signed in on {machine.display_name}."
+        elif (
+            model
+            and harness.models
+            and model not in {item.id for item in harness.models}
+        ):
+            reason = f"{name} does not offer {model} on {machine.display_name}."
+        else:
+            return model or harness.default_model
+        ready = ", ".join(
+            item.display_name
+            for item in harnesses
+            if item.installed and item.auth.status == "ready"
+        )
+        raise ServiceError(
+            f"{reason} Ready on {machine.display_name}: {ready or 'none'}.",
+            422,
+            "harness_unavailable_on_machine",
+        )
+
     async def create_thread(
         self,
         data: WorkThreadCreate,
@@ -278,12 +549,19 @@ class WorkClient:
         origin_conversation_id: UUID | None = None,
         origin_run_id: UUID | None = None,
     ) -> tuple[WorkThread, WorkRun | None]:
-        adapter = self.registry.get(data.harness)
         project = await self.get_project(data.project_id)
-        resolved_model = data.model
-        if not resolved_model:
-            avail = await adapter.check_availability(self.services)
-            resolved_model = avail.default_model
+        if data.machine_id is not None and data.machine_id != project.machine_id:
+            raise ServiceError(
+                "That project is registered on another computer.",
+                422,
+                "project_machine_mismatch",
+            )
+        machine = (
+            await self.require_online(project.machine_id)
+            if project.machine_id
+            else None
+        )
+        resolved_model = await self._validate_harness(machine, data.harness, data.model)
 
         resolved_title = (data.title or "").strip() or auto_thread_title(
             data.prompt, has_images=bool(data.images)
@@ -310,6 +588,9 @@ class WorkClient:
                 str(origin_conversation_id) if origin_conversation_id else None
             ),
             "origin_run_id": str(origin_run_id) if origin_run_id else None,
+            "origin_participant_id": str(data.origin_participant_id)
+            if data.origin_participant_id
+            else None,
         }
         created = WorkThread.model_validate(
             await self.services.json_request(
@@ -342,9 +623,23 @@ class WorkClient:
     async def update_thread(
         self, thread_id: UUID, patch: WorkThreadPatch
     ) -> WorkThread:
-        if patch.harness is not None:
-            self.registry.get(patch.harness)
         payload = patch.model_dump(mode="json", exclude_unset=True)
+        if patch.harness is not None or "model" in patch.model_fields_set:
+            thread = await self.get_thread(thread_id)
+            harness = patch.harness or thread.harness
+            changing_harness = harness != thread.harness
+            model = (
+                patch.model
+                if changing_harness or "model" in patch.model_fields_set
+                else thread.model
+            )
+            if changing_harness or model != thread.model:
+                machine = (
+                    await self.require_online(thread.machine_id)
+                    if thread.machine_id
+                    else None
+                )
+                payload["model"] = await self._validate_harness(machine, harness, model)
         raw = await self.services.json_request(
             "Tsuchi", "PUT", f"/api/work/threads/{thread_id}", json=payload
         )
@@ -392,6 +687,9 @@ class WorkClient:
         return WorkThread.model_validate(raw)
 
     async def send_message(self, thread_id: UUID, req: WorkRunCreate) -> WorkRun:
+        thread = await self.get_thread(thread_id)
+        if thread.machine_id is not None:
+            await self.require_online(thread.machine_id)
         raw = await self.services.json_request(
             "Tsuchi",
             "POST",

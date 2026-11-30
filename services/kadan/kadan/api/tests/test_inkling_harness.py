@@ -32,6 +32,7 @@ from kadan.api.pydantic_models.work import (
     WorkThreadCreate,
 )
 from kadan.api.services import LocalServices
+from kadan.api.tests.work_fixtures import register_work_host
 from kadan.work.client import WorkClient
 from kadan.work.contract import HarnessError, SessionConfig
 from kadan.work.inkling_adapter import (
@@ -1419,6 +1420,7 @@ async def test_default_registry_and_work_runner_integration_with_inkling(tmp_pat
         harnesses = await services.work.list_harnesses()
         assert harnesses[0].models[0].default_options == {"reasoning_effort": "high"}
 
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -1534,6 +1536,7 @@ async def test_work_runner_queues_image_followup_instead_of_text_only_steer(tmp_
             registry=HarnessRegistry([InklingHarnessAdapter()]),
         )
 
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -1649,6 +1652,7 @@ async def test_inkling_works_out_of_the_box_with_abliterated_server_and_auto_tit
         services.work = WorkClient(
             services, registry=HarnessRegistry([InklingHarnessAdapter()])
         )
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(root_path=str(project_dir))
         )
@@ -1809,6 +1813,7 @@ async def test_work_runner_forwards_full_auto_permission_mode_without_approvals(
         services.work = WorkClient(
             services, registry=HarnessRegistry([InklingHarnessAdapter()])
         )
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(root_path=str(project_dir))
         )

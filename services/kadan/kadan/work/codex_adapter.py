@@ -688,6 +688,9 @@ class CodexHarnessAdapter(HarnessAdapter):
             installed=binary is not None,
             binary_path=binary,
             auth=auth,
+            auth_source=("kadan" if from_tsuchi else "local")
+            if auth.status == "ready"
+            else "none",
             models=models,
             default_model=default_model,
             supports_steer=True,

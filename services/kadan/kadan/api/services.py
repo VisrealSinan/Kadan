@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from pydantic_core import from_json
 
 from ..work.client import WorkClient
+from ..work.command_broker import WorkCommandBroker
 from .config import ServiceError, Settings
 from .conversation_client import DEFAULT_CONVERSATION_TITLE, ConversationClient
 from .group_chat_client import GroupChatClient
@@ -101,6 +102,7 @@ class LocalServices:
         self.conversations = ConversationClient(self)
         self.space = SpaceClient(self)
         self.updates = UpdateClient(self)
+        self.work_commands = WorkCommandBroker()
         self.work = WorkClient(self)
         self.routines = RoutinesClient(self)
         self._bootstrap_lock = asyncio.Lock()
@@ -112,6 +114,8 @@ class LocalServices:
             merged[LOCAL_AUTH_TOKEN_HEADER] = self.settings.local_auth_token
         if self.settings.session_cookie and "cookie" not in lower:
             merged["Cookie"] = f"{OWNER_SESSION_COOKIE}={self.settings.session_cookie}"
+        if self.settings.device_token and "authorization" not in lower:
+            merged["Authorization"] = f"Bearer {self.settings.device_token}"
         return merged
 
     async def json_request(
@@ -123,11 +127,13 @@ class LocalServices:
         timeout: float = 15,
         **kwargs,
     ):
-        base = (
-            self.settings.tsuchi_url
-            if service == "Tsuchi"
-            else self.settings.hikari_url
-        )
+        base = {
+            "Kadan": self.settings.kadan_server_url,
+            "Tsuchi": self.settings.tsuchi_url,
+            "Hikari": self.settings.hikari_url,
+        }[service]
+        if base is None:
+            raise ServiceError("Kadan Server is unavailable.")
         headers = self.auth_headers(kwargs.pop("headers", None))
         if headers:
             kwargs["headers"] = headers

@@ -6,6 +6,7 @@ Every mutating launch/send call passes a deterministic `client_request_id` deriv
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -15,7 +16,10 @@ from pydantic import Field, JsonValue
 from ...api.config import ServiceError
 from ...api.pydantic_models.work import (
     WorkBucket,
+    WorkHarnessId,
+    WorkMachineFields,
     WorkPendingRespondRequest,
+    WorkProjectCreate,
     WorkRunCreate,
     WorkThreadCreate,
     WorkThreadOrganizeRequest,
@@ -24,148 +28,160 @@ from ...work.client import work_thread_markdown_link, work_thread_url
 from .base import Arguments, NoArguments, conversation_tool
 
 
+class WorkProjectListArguments(Arguments):
+    machine_id: UUID | None = None
+
+
+class WorkProjectBrowseArguments(Arguments):
+    machine_id: UUID
+    path: str | None = None
+
+
+class WorkProjectCreateArguments(Arguments):
+    machine_id: UUID
+    root_path: str = Field(min_length=1, max_length=4000)
+    title: str | None = Field(default=None, max_length=500)
+
+
 class WorkThreadListArguments(Arguments):
-    bucket: WorkBucket | None = Field(
-        default=None,
-        description="Filter by bucket: default, working, snoozed, or settled.",
-    )
-    project_id: UUID | None = Field(
-        default=None,
-        description="Optional project ID to filter threads by.",
-    )
-    query: str = Field(
-        default="",
-        max_length=200,
-        description="Optional text filter matching thread title or harness.",
-    )
+    machine_id: UUID | None = None
+    bucket: WorkBucket | None = None
+    project_id: UUID | None = None
+    query: str = Field(default="", max_length=200)
     limit: int = Field(default=30, ge=1, le=100)
 
 
 class WorkThreadReadArguments(Arguments):
-    thread_id: UUID = Field(description="ID of the native Work thread to read.")
-    activity_limit: int = Field(
-        default=40,
-        ge=1,
-        le=200,
-        description="Maximum number of recent activity items to return.",
-    )
+    thread_id: UUID
+    activity_limit: int = Field(default=40, ge=1, le=200)
 
 
 class WorkThreadLaunchArguments(Arguments):
-    project_id: UUID = Field(
-        description="Registered Work project ID from work_project_list."
-    )
-    title: str = Field(
-        min_length=1,
-        max_length=200,
-        description="Short descriptive title for the coding task.",
-    )
-    prompt: str = Field(
-        min_length=1,
-        max_length=100000,
-        description="Clear, self-contained task prompt for the coding harness.",
-    )
-    harness: str = Field(
-        default="inkling",
-        pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$",
-        description="Coding harness to use (inkling, codex, claude, antigravity, grok).",
-    )
-    model: str | None = Field(
-        default=None,
-        max_length=256,
-        description="Optional model ID supported by the chosen harness.",
-    )
+    machine_id: UUID | None = None
+    project_id: UUID
+    title: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=100000)
+    harness: WorkHarnessId = "inkling"
+    model: str | None = Field(default=None, max_length=256)
 
 
 class WorkThreadSendArguments(Arguments):
-    thread_id: UUID = Field(description="ID of the native Work thread to message.")
-    prompt: str = Field(
-        min_length=1,
-        max_length=100000,
-        description="Follow-up instruction or steering update.",
-    )
-    mode: Literal["send", "steer", "queue"] = Field(
-        default="send",
-        description="'send' starts or queues, 'steer' updates an active turn inline when supported, 'queue' queues after the current turn.",
-    )
+    thread_id: UUID
+    prompt: str = Field(min_length=1, max_length=100000)
+    mode: Literal["send", "steer", "queue"] = "send"
 
 
-class WorkThreadInterruptArguments(Arguments):
-    thread_id: UUID = Field(description="ID of the native Work thread to stop.")
+class WorkThreadTarget(Arguments):
+    thread_id: UUID
 
 
-class WorkPendingRequestArguments(Arguments):
-    thread_id: UUID = Field(description="ID of the native Work thread.")
-    action: Literal["list", "read", "respond"] = Field(
-        description="List pending questions/approvals, read one, or submit a response."
-    )
-    request_id: str | None = Field(
-        default=None,
-        max_length=256,
-        description="Required for 'read' and 'respond'.",
-    )
+class WorkPendingRequestArguments(WorkThreadTarget):
+    action: Literal["list", "read", "respond"]
+    request_id: str | None = Field(default=None, max_length=256)
     response: dict[str, JsonValue] | None = Field(
-        default=None,
-        description="Answer payload for 'respond' (e.g. {'answer': '...'} or {'decision': 'approve'|'deny'}).",
+        default=None, description="Answer or approval, such as {'decision': 'approve'}."
     )
 
 
-class WorkThreadOrganizeArguments(Arguments):
-    thread_id: UUID = Field(description="ID of the native Work thread.")
-    action: Literal["default", "snooze", "settle", "unsettle"] = Field(
-        description="Move thread to default, snooze it, settle it, or unsettle it."
-    )
-    snooze_minutes: int | None = Field(
-        default=None,
-        ge=1,
-        le=43200,
-        description="Minutes to snooze when action is 'snooze'.",
-    )
-    snoozed_until: datetime | None = Field(
-        default=None,
-        description="ISO timestamp with timezone when action is 'snooze'.",
-    )
+class WorkThreadOrganizeArguments(WorkThreadTarget):
+    action: Literal["default", "snooze", "settle", "unsettle"]
+    snooze_minutes: int | None = Field(default=None, ge=1, le=43200)
+    snoozed_until: datetime | None = None
 
 
 def _work_client(conversation):
     return getattr(conversation.runs.services, "work", None)
 
 
-@conversation_tool
-async def work_project_list(args: NoArguments, conversation) -> dict:
-    """List registered native Work project folders and available coding harnesses."""
-    work = _work_client(conversation)
-    if work is None:
-        return {"error": "Native Work is not available in this environment."}
-    try:
-        projects = await work.list_projects()
-        harnesses = await work.list_harnesses()
-    except ServiceError as exc:
-        return {"error": str(exc)}
+def _machine_fields(item: WorkMachineFields) -> dict:
     return {
-        "projects": [
-            {
-                "id": str(p.id),
-                "title": p.title,
-            }
-            for p in projects
-        ],
-        "harnesses": [
-            {
-                "id": h.id,
-                "display_name": h.display_name,
-                "installed": h.installed,
-                "auth_status": h.auth.status,
-                "default_model": h.default_model,
-            }
-            for h in harnesses
-        ],
+        "machine_id": str(item.machine_id) if item.machine_id else None,
+        "machine_name": item.machine_name,
+        "machine_online": item.machine_online,
     }
 
 
 @conversation_tool
+async def work_machine_list(args: NoArguments, conversation) -> dict:
+    """List Work computers, projects, ready assistants, and models."""
+    work = _work_client(conversation)
+    if work is None:
+        return {"error": "Native Work is not available in this environment."}
+    try:
+        machines, projects = await asyncio.gather(
+            work.list_machines(), work.list_projects()
+        )
+        catalogs = await asyncio.gather(
+            *(work.machine_harnesses(machine) for machine in machines)
+        )
+    except ServiceError as exc:
+        return {"error": str(exc)}
+    return {
+        "machines": [
+            {
+                "id": str(machine.id),
+                "display_name": machine.display_name,
+                "role": machine.role,
+                "os": machine.os,
+                "online": machine.online,
+                "projects": [
+                    {
+                        "id": str(project.id),
+                        "title": project.title,
+                        "root_path": project.root_path,
+                    }
+                    for project in projects
+                    if project.machine_id == machine.id
+                ],
+                "harnesses": [h.model_dump(mode="json") for h in harnesses],
+            }
+            for machine, harnesses in zip(machines, catalogs, strict=True)
+        ]
+    }
+
+
+@conversation_tool
+async def work_project_list(args: WorkProjectListArguments, conversation) -> dict:
+    """List Work projects by computer."""
+    work = _work_client(conversation)
+    if work is None:
+        return {"error": "Native Work is not available in this environment."}
+    try:
+        projects = await work.list_projects(args.machine_id)
+    except ServiceError as exc:
+        return {"error": str(exc)}
+    return {"projects": [project.model_dump(mode="json") for project in projects]}
+
+
+@conversation_tool
+async def work_project_browse(args: WorkProjectBrowseArguments, conversation) -> dict:
+    """Browse folders on a Work computer. Leave path unset to open its home folder."""
+    work = _work_client(conversation)
+    if work is None:
+        return {"error": "Native Work is not available in this environment."}
+    try:
+        result = await work.browse_filesystem(args.path, args.machine_id)
+    except ServiceError as exc:
+        return {"error": str(exc)}
+    return result.model_dump(mode="json")
+
+
+@conversation_tool
+async def work_project_create(args: WorkProjectCreateArguments, conversation) -> dict:
+    """Register a project folder on a Work computer at the user's request."""
+    work = _work_client(conversation)
+    if work is None:
+        return {"error": "Native Work is not available in this environment."}
+    try:
+        result = await work.create_project(WorkProjectCreate(**args.model_dump()))
+    except ServiceError as exc:
+        return {"error": str(exc)}
+    return result.model_dump(mode="json")
+
+
+@conversation_tool
 async def work_thread_list(args: WorkThreadListArguments, conversation) -> dict:
-    """List native Work threads, optionally filtered by bucket, project, or search text."""
+    """Find Work threads by computer, project, bucket, or search."""
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
@@ -173,6 +189,7 @@ async def work_thread_list(args: WorkThreadListArguments, conversation) -> dict:
         threads = await work.list_threads(
             bucket=args.bucket,
             project_id=args.project_id,
+            machine_id=args.machine_id,
             q=args.query,
             limit=args.limit,
         )
@@ -183,6 +200,7 @@ async def work_thread_list(args: WorkThreadListArguments, conversation) -> dict:
             {
                 "id": str(t.id),
                 "title": t.title,
+                **_machine_fields(t),
                 "project_id": str(t.project_id),
                 "harness": t.harness,
                 "model": t.model,
@@ -201,7 +219,7 @@ async def work_thread_list(args: WorkThreadListArguments, conversation) -> dict:
 
 @conversation_tool
 async def work_thread_read(args: WorkThreadReadArguments, conversation) -> dict:
-    """Read a native Work thread's status, pending requests, recent runs, and activity."""
+    """Read Work status, pending requests, and recent activity."""
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
@@ -216,6 +234,7 @@ async def work_thread_read(args: WorkThreadReadArguments, conversation) -> dict:
         "thread": {
             "id": str(thread.id),
             "title": thread.title,
+            **_machine_fields(thread),
             "project": detail.project.title if detail.project else None,
             "harness": thread.harness,
             "model": thread.model,
@@ -255,11 +274,7 @@ async def work_thread_read(args: WorkThreadReadArguments, conversation) -> dict:
 
 @conversation_tool
 async def work_thread_launch(args: WorkThreadLaunchArguments, conversation) -> dict:
-    """Launch a new native Work coding thread in a project folder and start its first turn.
-
-    Replay-safe via deterministic action_id. Kadan automatically wakes this chat
-    conversation when the thread pauses for a question/approval or finishes.
-    """
+    """Start a Work thread with a self-contained prompt. Its result wakes this chat."""
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
@@ -272,9 +287,14 @@ async def work_thread_launch(args: WorkThreadLaunchArguments, conversation) -> d
     origin_run_id = getattr(conversation, "origin_run_id", conversation.run.id)
     model_options = {"permission_mode": "full_auto"} if is_routine else {}
     try:
+        origin_participant = getattr(conversation, "work_origin_participant_id", None)
         thread, run = await work.create_thread(
             WorkThreadCreate(
                 project_id=args.project_id,
+                machine_id=args.machine_id,
+                origin_participant_id=await origin_participant()
+                if origin_participant
+                else None,
                 title=args.title,
                 harness=args.harness,
                 model=args.model,
@@ -313,7 +333,7 @@ async def work_thread_launch(args: WorkThreadLaunchArguments, conversation) -> d
 
 @conversation_tool
 async def work_thread_send(args: WorkThreadSendArguments, conversation) -> dict:
-    """Send a follow-up message, steering update, or queued turn to a native Work thread."""
+    """Send, steer, or queue a Work follow-up."""
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
@@ -340,14 +360,16 @@ async def work_thread_send(args: WorkThreadSendArguments, conversation) -> dict:
 
 
 @conversation_tool
-async def work_thread_interrupt(
-    args: WorkThreadInterruptArguments, conversation
-) -> dict:
+async def work_thread_interrupt(args: WorkThreadTarget, conversation) -> dict:
     """Interrupt or cancel active work on a native Work thread."""
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
     try:
+        if getattr(conversation, "replayed", False):
+            return {
+                "error": "Kadan restarted before confirming the stop. Read the thread before trying again."
+            }
         thread = await work.interrupt_thread(args.thread_id)
     except ServiceError as exc:
         return {"error": str(exc)}
@@ -361,8 +383,22 @@ async def work_thread_interrupt(
 
 
 @conversation_tool
+async def work_thread_delete(args: WorkThreadTarget, conversation) -> dict:
+    """Delete a saved Work thread and its transcript at the user's request."""
+    work = _work_client(conversation)
+    if work is None:
+        return {"error": "Native Work is not available in this environment."}
+    try:
+        await work.delete_thread(args.thread_id)
+    except ServiceError as exc:
+        if exc.status != 404:
+            return {"error": str(exc)}
+    return {"thread_id": str(args.thread_id), "deleted": True}
+
+
+@conversation_tool
 async def work_pending_request(args: WorkPendingRequestArguments, conversation) -> dict:
-    """List, read, or answer a pending question or approval on a native Work thread."""
+    """Find or answer a Work question or approval."""
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
@@ -407,10 +443,14 @@ async def work_pending_request(args: WorkPendingRequestArguments, conversation) 
 
 @conversation_tool
 async def work_thread_organize(args: WorkThreadOrganizeArguments, conversation) -> dict:
-    """Move a native Work thread between Default, Snoozed, and Settled buckets."""
+    """Move or snooze a Work thread."""
     work = _work_client(conversation)
     if work is None:
         return {"error": "Native Work is not available in this environment."}
+    if getattr(conversation, "replayed", False):
+        return {
+            "error": "Kadan restarted before confirming the change. Read the thread before trying again."
+        }
     try:
         updated = await work.organize_thread(
             args.thread_id,
@@ -434,7 +474,10 @@ async def work_thread_organize(args: WorkThreadOrganizeArguments, conversation) 
 
 
 TOOLS = [
+    work_machine_list,
     work_project_list,
+    work_project_browse,
+    work_project_create,
     work_thread_list,
     work_thread_read,
     work_thread_launch,
@@ -442,4 +485,5 @@ TOOLS = [
     work_thread_interrupt,
     work_pending_request,
     work_thread_organize,
+    work_thread_delete,
 ]

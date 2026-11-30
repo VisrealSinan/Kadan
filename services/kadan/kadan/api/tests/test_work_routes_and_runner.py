@@ -29,6 +29,7 @@ from kadan.api.pydantic_models.work import (
 )
 from kadan.api.server import create_app as create_kadan_app
 from kadan.api.services import LocalServices
+from kadan.api.tests.work_fixtures import register_work_host
 from kadan.runner.tools import work as work_tools
 from kadan.work.client import WorkClient
 from kadan.work.contract import (
@@ -173,6 +174,7 @@ async def test_work_runner_pending_approval_and_event_driven_chat_wakeups(tmp_pa
         )
 
         # Register project folder via WorkClient.
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -314,6 +316,7 @@ async def test_kadan_work_http_routes_end_to_end_with_mock_tsuchi(tmp_path):
             services,
             registry=HarnessRegistry([ScriptedHarnessAdapter()]),
         )
+        await register_work_host(services)
         kadan_app.state.services = services
 
         async with httpx.AsyncClient(
@@ -467,6 +470,7 @@ async def test_work_runner_streams_reasoning_in_place_and_finalizes_on_answer(tm
     ):
         services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
         services.work = WorkClient(services, registry=registry)
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -616,6 +620,7 @@ async def test_work_runner_streams_long_markdown_assistant_text_in_place_and_fin
     ):
         services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
         services.work = WorkClient(services, registry=registry)
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -737,6 +742,7 @@ async def test_work_runner_splits_assistant_messages_across_tool_calls(tmp_path)
     ):
         services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
         services.work = WorkClient(services, registry=registry)
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -840,6 +846,7 @@ async def test_work_runner_reconciles_streamed_text_delta_with_final_assistant_m
     ):
         services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
         services.work = WorkClient(services, registry=registry)
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -931,6 +938,7 @@ async def test_work_runner_finalizes_assistant_message_before_interleaved_reason
     ):
         services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
         services.work = WorkClient(services, registry=registry)
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -1021,6 +1029,7 @@ async def test_work_runner_flushes_partial_assistant_text_before_error_row(tmp_p
     ):
         services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
         services.work = WorkClient(services, registry=registry)
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )
@@ -1074,6 +1083,7 @@ async def test_work_thread_detail_returns_latest_activity_tail_and_pages_earlier
         services.work = WorkClient(
             services, registry=HarnessRegistry([ScriptedHarnessAdapter()])
         )
+        await register_work_host(services)
         project = await services.work.create_project(
             WorkProjectCreate(title="Repo", root_path=str(project_dir))
         )

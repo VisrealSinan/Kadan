@@ -8,14 +8,17 @@ from kadan.runner.tools.workspace import create_workspace_document
 
 
 def test_every_tool_has_a_unique_name_and_a_description():
-    assert len(ALL_TOOLS) == 33
+    assert len(ALL_TOOLS) == 37
     assert len(TOOLS_BY_NAME) == len(ALL_TOOLS)
-    assert len(CONVERSATION_TOOLS) == 25
+    assert len(CONVERSATION_TOOLS) == 29
     assert "rename_self" in TOOLS_BY_NAME
     assert "check_app_update" in TOOLS_BY_NAME
     assert "install_app_update" in TOOLS_BY_NAME
     for name in (
+        "work_machine_list",
         "work_project_list",
+        "work_project_browse",
+        "work_project_create",
         "work_thread_list",
         "work_thread_read",
         "work_thread_launch",
@@ -23,6 +26,7 @@ def test_every_tool_has_a_unique_name_and_a_description():
         "work_thread_interrupt",
         "work_pending_request",
         "work_thread_organize",
+        "work_thread_delete",
         "list_routines",
         "create_routine",
         "update_routine",

@@ -133,6 +133,8 @@ class _InMemoryOwnerTsuchi:
                 "created_at": now,
                 "last_used_at": now,
                 "expires_at": body["expires_at"],
+                "kind": body.get("kind", "browser"),
+                "machine_id": body.get("machine_id"),
                 "revoked_at": None,
             }
             self.sessions[body["token_hash"]] = rec
@@ -501,5 +503,35 @@ def test_group_chat_oauth_consent_form_signin_redirect_flow():
         assert approved.status_code == 303
         qs = parse_qs(urlsplit(approved.headers["location"]).query)
         assert qs["code"][0].startswith("kdn_gcc_")
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_work_device_token_endpoint_stores_a_durable_hashed_session():
+    tsuchi = _InMemoryOwnerTsuchi()
+    tsuchi.password = "work-owner-password"
+    remote = {"Host": "kadan.tail.ts.net", "X-Forwarded-For": "198.51.100.7"}
+    machine_id = str(uuid4())
+    client = _make_client(tsuchi)
+    try:
+        denied = client.post(
+            "/api/auth/work-device-token",
+            headers=remote,
+            json={"machine_id": machine_id, "password": "wrong"},
+        )
+        assert denied.status_code == 401
+        response = client.post(
+            "/api/auth/work-device-token",
+            headers=remote,
+            json={"machine_id": machine_id, "password": tsuchi.password},
+        )
+        assert response.status_code == 201
+        body = response.json()
+        assert body["machine_id"] == machine_id
+        stored = tsuchi.sessions[hashlib.sha256(body["token"].encode()).hexdigest()]
+        assert stored["id"] == body["session_id"]
+        assert stored["expires_at"] is None
+        assert stored["kind"] == "work_device"
+        assert stored["machine_id"] == machine_id
     finally:
         client.__exit__(None, None, None)

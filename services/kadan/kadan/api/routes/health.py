@@ -16,7 +16,7 @@ class Health(BaseModel):
 async def health(request: Request) -> Health:
     services = getattr(request.app.state, "services", None)
     version = (
-        getattr(services.settings, "app_version", "0.1.0")
+        (getattr(services.settings, "app_version", None) or "0.1.0")
         if services is not None
         else "0.1.0"
     )
