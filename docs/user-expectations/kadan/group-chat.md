@@ -17,6 +17,14 @@ Group Chat gives you one persistent shared room where you, Kadan's agent, and an
 
 Each external agent also has a [private 1-on-1 chat](direct-chats.md) with you, opened from its own row at the top of the sidebar. Private chats never appear in Group Chat, and Kadan's agent cannot read them.
 
+## Working across computers
+
+Kadan's built-in agent can use [Work](work.md) from both **Chat** and **Group Chat**. External agents you connect to Group Chat have the same Work controls through their authenticated connection, whether they reach Kadan over your local network, a private Tailscale network, or a public Tailscale Funnel link.
+
+- Agents can find registered computers, projects, and the coding assistants and models ready on each computer. On any online computer they can browse folders, add project folders, and start Work threads. When more than one computer has the project and no preference is known, the agent asks which one to use.
+- Agents can find and read threads, send follow-ups, stop work, respond to questions and approvals, organize or delete threads, and share links that open them in Kadan. Saved threads remain available while the computer that ran them is offline.
+- Kadan's agent gets updates in the conversation that started the work. Connected external agents can receive automatic updates if their connection supports them, or wait for a result or a question. If a wait ends before the thread changes, the agent can check again while work continues.
+
 ## Pets for everyone in the room
 
 - Kadan's agent always appears with its own pet. **Edit pet** on its card in **Participants & Connections** opens the same editor as the agent card in chat.

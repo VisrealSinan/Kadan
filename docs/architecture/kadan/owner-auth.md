@@ -16,7 +16,7 @@ The Combined API (`services/api/combined/owner_auth.py`) wraps all mounted servi
      - `/kadan/mcp/group-chat` (`GET`, `POST`, `DELETE`, `OPTIONS`).
      - `/kadan/api/group-chat/oauth/register` (`POST`), `/kadan/api/group-chat/oauth/token` (`POST`), `/kadan/api/group-chat/oauth/authorize` (`GET`, `POST`).
      - `/kadan/api/auth/login-form` (`POST` only, where `routes/auth.py` additionally enforces CSRF and restricts `next` strictly to `/kadan/api/group-chat/oauth/authorize`).
-   - All other HTTP routes (including `/`, `/server`, `/assets/*`, health probes, `/kadan/api/auth/login`, `/kadan/api/agents*`, `/tsuchi/*`, `/hikari/*`) return HTTP `404` (`Cache-Control: no-store`), and all WebSocket upgrades (including `/hikari/v1/workers`) are closed with `4403`, even if an owner session cookie or local token is presented.
+   - All other HTTP routes (including `/`, `/server`, `/assets/*`, health probes, `/kadan/api/auth/login`, `/kadan/api/auth/work-device-token`, `/kadan/api/work/*`, `/kadan/api/agents*`, `/tsuchi/*`, `/hikari/*`) return HTTP `404` (`Cache-Control: no-store`), and all WebSocket upgrades (including `/hikari/v1/workers`) are closed with `4403`, even if an owner session cookie or local token is presented. External agents invoke Work tools through their authenticated Group Chat MCP connection.
    - Path normalization collapses repeated slashes (`//`) before prefix matching and rejects `..`, `\`, and NUL bytes with `400` (`4400` on WebSockets) to prevent traversal or double-slash bypasses.
 3. **Remote requests (Tailnet / LAN)** must present a valid opaque owner session token (`kdn_own_...`) via either the `kadan_session` cookie or `Authorization: Bearer kdn_own_...`.
    - When no owner password is configured yet, remote requests receive HTTP `401` (`code: "auth_not_configured"`) or WebSocket close `4401`.
@@ -37,7 +37,15 @@ The Combined API (`services/api/combined/owner_auth.py`) wraps all mounted servi
 Owner credentials and sessions live in Tsuchi SQLite (`services/tsuchi/tsuchi/repository.py`):
 
 - **`owner_auth` table (singleton `id = 1`):** stores `password_hash` formatted as `scrypt$16384$8$1$<salt_b64>$<dk_b64>` via stdlib `hashlib.scrypt` (`services/tsuchi/tsuchi/owner_passwords.py`), verified with `hmac.compare_digest`. Password hashes are never returned by any API endpoint.
-- **`owner_sessions` table:** stores `token_hash` (SHA-256 hex digest of the raw `kdn_own_...` token), client `label`, `client_ip`, `created_at`, `last_used_at`, `expires_at` (sliding 30-day TTL), and `revoked_at`. Raw tokens are never stored; token hashes are never returned by API endpoints.
+- **`owner_sessions` table:** stores the SHA-256 digest of the opaque `kdn_own_...` token, client metadata, `revoked_at`, `kind` (`browser` or `work_device`), and `machine_id` (a reference to `work_machines` for Work devices). `expires_at` is required for browser sessions (sliding 30-day TTL) and null for persistent Work device sessions. Tsuchi stores only the hash and omits it from public responses.
+
+## Work device sessions
+
+Connect-mode Kadan Desktop registers its computer and uses the owner session to call Kadan's `POST /api/auth/work-device-token` with its `machine_id`. The route issues a persistent bearer credential for that computer. The desktop stores the credential locally for the sidecar. The WebView uses its owner cookie for interactive requests.
+
+On registration, heartbeat, offline, and command poll and result routes, `require_work_access` checks that a Work device bearer token's `machine_id` matches the computer in the request. The command poll checks access again before returning a command after a wait. The same guard prevents a Work device token from calling the token minting or computer administration handlers.
+
+The owner-facing Kadan route `POST /api/work/machines/{machine_id}/revoke` calls Tsuchi's `DELETE /api/owner-auth/machines/{machine_id}/sessions` and disconnects pending folder commands. Tsuchi revokes the computer's active Work device sessions and marks it offline in the same transaction. Removing the owner password revokes every session. Changing it with `revoke_other_sessions` enabled (the default) revokes all Work device sessions as well as the other browser sessions. Both paths mark computers with revoked device sessions offline immediately. See [Desktop application](../desktop-apps.md#connected-work-computers) for client teardown and sign-in recovery.
 
 ## Cookies, CSRF, and rate limiting
 
@@ -51,4 +59,4 @@ Owner credentials and sessions live in Tsuchi SQLite (`services/tsuchi/tsuchi/re
 - In `Connect` mode, `proxy.rs` never attaches `X-Kadan-Local-Token`. Because the Tauri WebView talks to the loopback proxy over `http://127.0.0.1:<port>` while the remote server may be `https://`, `proxy.rs`:
   - Rewrites `Origin` and `Referer` headers matching the loopback proxy's own origin to the upstream origin so CSRF checks pass without weakening third-party protection.
   - Strips the `Secure` attribute from relayed `Set-Cookie` headers over the local loopback hop so WebKitGTK and WebView2 persist `kadan_session` across reloads.
-  - Forwards `Cookie` headers on WebSocket upgrades and downloads, and syncs the remote `kadan_session` cookie to `WorkSidecar` so local coding harnesses can talk to the remote Tsuchi/Hikari APIs.
+  - Forwards `Cookie` headers on WebSocket upgrades and downloads. The desktop observes the owner's `kadan_session` to register and mint a separate Work device credential for `WorkSidecar`.
