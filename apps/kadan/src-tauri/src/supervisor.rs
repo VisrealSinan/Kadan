@@ -161,6 +161,8 @@ pub fn discover_runtime_paths(resource_dir: Option<&Path>) -> RuntimePaths {
     if let Some(repo) = &dev_repo {
         #[cfg(windows)]
         {
+            python_candidates
+                .push(repo.join("apps/kadan/src-tauri/resources/runtime/venv/Scripts/python.exe"));
             python_candidates.push(repo.join(".venv/Scripts/python.exe"));
             worker_candidates
                 .push(repo.join("apps/kadan/src-tauri/resources/runtime/bin/kadan-worker.exe"));

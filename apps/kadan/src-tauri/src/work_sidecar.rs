@@ -66,10 +66,18 @@ pub fn discover_sidecar_paths(resource_dir: Option<&Path>) -> SidecarPaths {
     }
 
     if let Some(repo) = dev_repo {
+        let bundled_runtime = repo.join("apps/kadan/src-tauri/resources/runtime");
         #[cfg(windows)]
-        python_candidates.push(repo.join(".venv/Scripts/python.exe"));
+        {
+            python_candidates.push(bundled_runtime.join("venv/Scripts/python.exe"));
+            python_candidates.push(repo.join(".venv/Scripts/python.exe"));
+        }
         #[cfg(not(windows))]
-        python_candidates.push(repo.join(".venv/bin/python"));
+        {
+            python_candidates.push(bundled_runtime.join("venv/bin/python"));
+            python_candidates.push(repo.join(".venv/bin/python"));
+        }
+        services_candidates.push(bundled_runtime.join("services"));
         services_candidates.push(repo.join("services"));
     }
 
