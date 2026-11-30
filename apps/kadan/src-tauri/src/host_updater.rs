@@ -223,13 +223,13 @@ pub fn detect_install_kind() -> (InstallKind, Option<String>) {
                 return (InstallKind::Appimage, None);
             }
         }
-        return (
+        (
             InstallKind::Unsupported,
             Some(
                 "Automatic updates work with the Kadan AppImage. This installation needs to be updated manually."
                     .to_string(),
             ),
-        );
+        )
     }
 
     #[cfg(windows)]
@@ -244,10 +244,10 @@ pub fn detect_install_kind() -> (InstallKind, Option<String>) {
             }
             return (InstallKind::WindowsNsis, None);
         }
-        return (
+        (
             InstallKind::Unsupported,
             Some("Could not locate the installed Kadan application.".to_string()),
-        );
+        )
     }
 
     #[cfg(target_os = "macos")]
@@ -255,10 +255,10 @@ pub fn detect_install_kind() -> (InstallKind, Option<String>) {
         if find_macos_app_bundle().is_some() {
             return (InstallKind::MacosApp, None);
         }
-        return (
+        (
             InstallKind::Unsupported,
             Some("Automatic updates work when running from the Kadan app bundle.".to_string()),
-        );
+        )
     }
 
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]

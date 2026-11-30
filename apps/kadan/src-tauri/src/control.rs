@@ -54,7 +54,10 @@ fn default_true() -> bool {
     true
 }
 
-fn authorize(headers: &HeaderMap, expected_token: &str) -> Result<(), Response> {
+fn authorize(
+    headers: &HeaderMap,
+    expected_token: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     let provided = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -65,8 +68,7 @@ fn authorize(headers: &HeaderMap, expected_token: &str) -> Result<(), Response> 
         Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "detail": "Unauthorized control request." })),
-        )
-            .into_response())
+        ))
     }
 }
 
@@ -111,7 +113,7 @@ pub async fn start_control_server(
 
 async fn check_updates(State(state): State<ControlState>, headers: HeaderMap) -> Response {
     if let Err(resp) = authorize(&headers, &state.token) {
-        return resp;
+        return resp.into_response();
     }
     match state.updater.check_for_update().await {
         Ok(result) => Json(result).into_response(),
@@ -125,7 +127,7 @@ async fn check_updates(State(state): State<ControlState>, headers: HeaderMap) ->
 
 async fn update_status(State(state): State<ControlState>, headers: HeaderMap) -> Response {
     if let Err(resp) = authorize(&headers, &state.token) {
-        return resp;
+        return resp.into_response();
     }
     Json(state.updater.status()).into_response()
 }
@@ -136,7 +138,7 @@ async fn desktop_heartbeat(
     Json(payload): Json<DesktopHeartbeatPayload>,
 ) -> Response {
     if let Err(resp) = authorize(&headers, &state.token) {
-        return resp;
+        return resp.into_response();
     }
     state
         .updater
@@ -150,7 +152,7 @@ async fn desktop_ack(
     Json(payload): Json<DesktopAckPayload>,
 ) -> Response {
     if let Err(resp) = authorize(&headers, &state.token) {
-        return resp;
+        return resp.into_response();
     }
     let cleared = state.updater.ack_desktop_update(&payload.request_id);
     Json(serde_json::json!({ "ok": true, "acknowledged": cleared })).into_response()
@@ -162,7 +164,7 @@ async fn stage_update(
     payload: Option<Json<StagePayload>>,
 ) -> Response {
     if let Err(resp) = authorize(&headers, &state.token) {
-        return resp;
+        return resp.into_response();
     }
     let target = payload.and_then(|p| p.0.target_version);
     match state.updater.stage_update(target).await {
@@ -181,7 +183,7 @@ async fn apply_update(
     payload: Option<Json<ApplyPayload>>,
 ) -> Response {
     if let Err(resp) = authorize(&headers, &state.token) {
-        return resp;
+        return resp.into_response();
     }
     let body = payload.map(|p| p.0).unwrap_or_default();
     match state.updater.apply_update(
