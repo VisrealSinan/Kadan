@@ -1,4 +1,5 @@
 import { agentPath, api } from "./api";
+import type { PetExpressionState } from "./types";
 import type { PetState } from "./pet";
 
 export type RecurringCadence = "interval" | "daily" | "weekdays" | "weekly" | "monthly";
@@ -135,6 +136,7 @@ export interface RoutineRunAcknowledgeResponse {
 }
 
 export interface AgentHeartbeatView {
+  pet_expression?: PetExpressionState | null;
   agent_key: string;
   pulsing: boolean;
   pulse_until: string | null;

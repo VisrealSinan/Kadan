@@ -1,4 +1,4 @@
-import type { PetVersion } from "./pet.ts";
+import type { PetState, PetVersion } from "./pet.ts";
 
 export interface Agent {
   key: string;
@@ -130,7 +130,17 @@ export interface ImageJob {
   created_at: string;
   updated_at: string;
 }
+export interface PetExpressionState {
+  state: PetState;
+  intensity: number;
+  source: "sleep" | "activity" | "decision" | "heartbeat";
+  set_at: string;
+  expires_at: string;
+  conversation_id?: string | null;
+}
+
 export interface RunSnapshot {
+  pet_expression?: PetExpressionState | null;
   runs: AgentRun[];
   images: ImageJob[];
   conversation: Resource;
