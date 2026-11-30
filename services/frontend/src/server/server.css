@@ -656,6 +656,14 @@
   color: var(--faint);
   font-size: 12px;
 }
+:root .srv-app .srv-history header > .icon {
+  align-self: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  margin-inline-start: auto;
+}
 
 /* Activity */
 :root .srv-app .srv-activity {

@@ -4,12 +4,12 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
-function load(file, modules = {}) {
+function load(file, modules = {}, globals = {}) {
   const source = ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports = {};
-  runInNewContext(source, { exports, require: (name) => modules[name] ?? {} });
+  runInNewContext(source, { ...globals, exports, require: (name) => modules[name] ?? {} });
   return exports;
 }
 
@@ -22,6 +22,45 @@ const model = (status, extra = {}) => ({
   downloaded_bytes: 0, error: null, ...extra,
 });
 const row = (id, m) => ({ capability: { id, label: id }, model: m });
+
+test("deleting a chat message saves the remaining messages, including hidden ones", async () => {
+  const system = { id: "system", role: "system", content: "Instructions" };
+  const first = { id: "first", role: "user", content: "Hi" };
+  const second = { id: "second", role: "user", content: "Hi" };
+  const original = { id: "chat", kind: "conversation", title: "Chat", version: 3, messages: [system, first, second] };
+  let chat = original;
+  let request;
+  let deletion;
+  const jsx = (type, props) => ({ type, props });
+  const { default: AgentHistory } = load("./AgentHistory.tsx", {
+    react: {
+      useState: (initial) => initial === undefined ? [chat, (saved) => { chat = saved; }] : [initial],
+      useEffect() {},
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "./api": {
+      formatWhen: () => "",
+      storagePath: (key) => `/tsuchi/api/agents/${key}`,
+      useAction: () => ({ run: (work) => { deletion = work(); return deletion; } }),
+      async sendJson(path, method, body) {
+        request = { path, method, version: body.expected_version, messages: body.messages };
+        return { ...original, version: 4, messages: body.messages };
+      },
+    },
+  }, { window: { confirm: () => true } });
+  const agent = { key: "mi", name: "Mi" };
+  const history = () => AgentHistory({ agent }).props.children.find((node) => node?.type === "ol");
+  const [firstRow] = history().props.children;
+  const [header] = firstRow.props.children;
+  const deleteButton = header.props.children.find((node) => node.type === "button");
+  deleteButton.props.onClick();
+  await deletion;
+
+  assert.deepEqual(plain(request), {
+    path: "/tsuchi/api/agents/mi/resources/chat", method: "PUT", version: 3, messages: [system, second],
+  });
+  assert.equal(history().props.children.length, 1);
+});
 
 test("abilities use plain names and states for each model's download", () => {
   const ready = abilities.toAbility(row("inkling-2-mini", model("complete")));
