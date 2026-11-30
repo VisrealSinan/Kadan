@@ -58,6 +58,15 @@ For example: "Saved context settings and per-load overrides are separate so a te
 
 When a topic needs both kinds of documentation, keep the user-visible behavior in user expectations and put the technical detail in the service's architecture folder. Link to the relevant feature expectations rather than copying the technical explanation into both. Before adding a paragraph, ask whether it explains what the user should experience or how and why the service delivers it.
 
+### Project plans
+
+Do not commit project plans or feature specs as markdown files in this repository. Store project plans in the repository's GitHub Wiki (`https://github.com/ghalrym/Kadan/wiki`, backed by `https://github.com/ghalrym/Kadan.wiki.git`) paired with GitHub Milestones and Issues:
+
+- **Wiki page (`Plan-<Topic>.md`):** Canonical home for the product spec, scope and non-goals, design decisions, blockers, and an issue-breakdown table. Keep `Home.md` and `_Sidebar.md` updated when adding or finishing plans.
+- **GitHub Milestone (`Plan: <Topic>`):** One milestone per plan, linking to the Wiki page in its description to group all work slices and track progress automatically.
+- **GitHub Issues:** One issue per subsystem/PR slice (matching the PR scoping rule above), assigned to the plan's milestone and subsystem label, with a direct link to the Wiki plan page at the top and explicit `Depends on #...` references.
+- Once behavior ships on `master`, update `docs/user-expectations/` and `docs/architecture/` to reflect the verified product and design; the Wiki holds project plans rather than replacing canonical docs.
+
 ## Security
 
 - Kadan uses a single-owner login model for remote access: local desktop host usage on the same computer stays seamless (trusted loopback / desktop host token), while remote requests to Kadan's UI, `/kadan/api/*`, `/tsuchi/*`, `/hikari/*`, and `/kadan/api/group-chat/oauth/authorize` require an authenticated owner session.
