@@ -115,6 +115,7 @@ LEASE_SECONDS = 60
 MAX_COMMANDS = 24
 MAX_ARGUMENT_CORRECTIONS = 2
 MAX_ERROR_RETRIES = 3
+RECENT_ERROR_MAX_CLEAN_TURNS = 2
 FALLBACK_FAILURE_REPLY = (
     "I ran into trouble completing that request. "
     "Let me know if you'd like me to try again, or ask if you want more details about what happened."
@@ -919,6 +920,9 @@ class AgentRuns(RunClient):
         run: AgentRun,
         messages: list[Message],
         included_message_ids: set[UUID],
+        *,
+        compacted_at: datetime | None = None,
+        window_start: datetime | None = None,
     ) -> list[dict]:
         try:
             values = await self.services.json_request(
@@ -930,7 +934,7 @@ class AgentRuns(RunClient):
             return []
         if not isinstance(values, list):
             return []
-        prior_runs: list[AgentRun] = []
+        conversation_runs: list[AgentRun] = []
         for value in values:
             try:
                 item = AgentRun.model_validate(value)
@@ -940,14 +944,35 @@ class AgentRuns(RunClient):
                 item.id == run.id
                 or item.agent_key != run.agent_key
                 or item.conversation_id != run.conversation_id
-                or not item.error
                 or item.created_at > run.created_at
             ):
                 continue
-            if (
-                item.trigger_message_id is not None
-                and item.trigger_message_id not in included_message_ids
-            ):
+            conversation_runs.append(item)
+
+        clean_user_runs = [
+            item
+            for item in conversation_runs
+            if item.trigger_message_id is not None
+            and item.status == "completed"
+            and not item.error
+        ]
+
+        prior_runs: list[AgentRun] = []
+        for item in conversation_runs:
+            if not item.error:
+                continue
+            if item.trigger_message_id is not None:
+                if item.trigger_message_id not in included_message_ids:
+                    continue
+            else:
+                if compacted_at is not None and item.updated_at <= compacted_at:
+                    continue
+                if window_start is not None and item.updated_at < window_start:
+                    continue
+            clean_turns_after = sum(
+                1 for clean in clean_user_runs if clean.created_at > item.updated_at
+            )
+            if clean_turns_after >= RECENT_ERROR_MAX_CLEAN_TURNS:
                 continue
             prior_runs.append(item)
         prior_runs.sort(key=lambda item: (item.created_at, item.id))
@@ -1327,8 +1352,21 @@ class AgentRuns(RunClient):
                     },
                 )
 
+        included_times = [
+            item.created_at for item in uncompacted if item.id in included_message_ids
+        ]
+        trimmed_history = len(included_message_ids) < sum(
+            1 for item in messages if item.role in {"user", "assistant"}
+        )
+        window_start = (
+            min(included_times) if trimmed_history and included_times else None
+        )
         recent_errors = await self.recent_run_errors(
-            run, messages, included_message_ids
+            run,
+            messages,
+            included_message_ids,
+            compacted_at=conversation.compacted_at,
+            window_start=window_start,
         )
         error_context = (
             RunObservation(
@@ -1344,15 +1382,39 @@ class AgentRuns(RunClient):
             if recent_errors
             else None
         )
-        context: list[TranscriptEntry] = [system, *reversed(history)]
+        ordered_history = list(reversed(history))
+        include_errors = (
+            error_context is not None and entry_characters(error_context) <= budget
+        )
+        if include_errors:
+            assert error_context is not None
+            budget -= entry_characters(error_context)
+        if (
+            include_errors
+            and run.trigger_message_id is not None
+            and ordered_history
+            and ordered_history[-1].role == "user"
+        ):
+            # Place error context before the triggering user turn so generation
+            # immediately follows the user's message rather than a synthetic tool call.
+            assert error_context is not None
+            context: list[TranscriptEntry] = [
+                system,
+                *ordered_history[:-1],
+                error_context,
+                ordered_history[-1],
+            ]
+        else:
+            context = [system, *ordered_history]
+            if include_errors:
+                assert error_context is not None
+                context.append(error_context)
         if (
             recalled_observation is not None
             and entry_characters(recalled_observation) <= budget
         ):
             context.append(recalled_observation)
             budget -= entry_characters(recalled_observation)
-        if error_context is not None and entry_characters(error_context) <= budget:
-            context.append(error_context)
         if event is not None:
             context.append(event)
         return context
