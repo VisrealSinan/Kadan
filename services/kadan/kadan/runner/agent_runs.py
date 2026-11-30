@@ -115,6 +115,7 @@ LEASE_SECONDS = 60
 MAX_COMMANDS = 24
 MAX_ARGUMENT_CORRECTIONS = 2
 MAX_ERROR_RETRIES = 3
+RECENT_ERROR_MAX_CLEAN_TURNS = 2
 FALLBACK_FAILURE_REPLY = (
     "I ran into trouble completing that request. "
     "Let me know if you'd like me to try again, or ask if you want more details about what happened."
@@ -919,6 +920,9 @@ class AgentRuns(RunClient):
         run: AgentRun,
         messages: list[Message],
         included_message_ids: set[UUID],
+        *,
+        compacted_at: datetime | None = None,
+        window_start: datetime | None = None,
     ) -> list[dict]:
         try:
             values = await self.services.json_request(
@@ -930,7 +934,8 @@ class AgentRuns(RunClient):
             return []
         if not isinstance(values, list):
             return []
-        prior_runs: list[AgentRun] = []
+        run_is_group_chat = is_group_chat_run(run)
+        conversation_runs: list[AgentRun] = []
         for value in values:
             try:
                 item = AgentRun.model_validate(value)
@@ -940,14 +945,36 @@ class AgentRuns(RunClient):
                 item.id == run.id
                 or item.agent_key != run.agent_key
                 or item.conversation_id != run.conversation_id
-                or not item.error
                 or item.created_at > run.created_at
+                or is_group_chat_run(item) != run_is_group_chat
             ):
                 continue
-            if (
-                item.trigger_message_id is not None
-                and item.trigger_message_id not in included_message_ids
-            ):
+            conversation_runs.append(item)
+
+        clean_turns = [
+            item
+            for item in conversation_runs
+            if (run_is_group_chat or item.trigger_message_id is not None)
+            and item.status == "completed"
+            and not item.error
+        ]
+
+        prior_runs: list[AgentRun] = []
+        for item in conversation_runs:
+            if not item.error:
+                continue
+            if item.trigger_message_id is not None:
+                if item.trigger_message_id not in included_message_ids:
+                    continue
+            else:
+                if compacted_at is not None and item.updated_at <= compacted_at:
+                    continue
+                if window_start is not None and item.updated_at < window_start:
+                    continue
+            clean_turns_after = sum(
+                1 for clean in clean_turns if clean.created_at > item.updated_at
+            )
+            if clean_turns_after >= RECENT_ERROR_MAX_CLEAN_TURNS:
                 continue
             prior_runs.append(item)
         prior_runs.sort(key=lambda item: (item.created_at, item.id))
@@ -1320,8 +1347,50 @@ class AgentRuns(RunClient):
                     },
                 )
 
+        included_times = [
+            item.created_at for item in uncompacted if item.id in included_message_ids
+        ]
+        trimmed_history = len(included_message_ids) < sum(
+            1 for item in uncompacted if item.role in {"user", "assistant"}
+        )
+        window_start = (
+            min(included_times) if trimmed_history and included_times else None
+        )
+        compacted_cutoff: datetime | None = None
+        if compacted_summary and conversation.compacted_through_message_id is not None:
+            anchor = next(
+                (
+                    item
+                    for item in messages
+                    if item.id == conversation.compacted_through_message_id
+                ),
+                None,
+            )
+            prior_uncompacted_times = [
+                item.created_at
+                for item in uncompacted
+                if item.id != run.trigger_message_id
+            ]
+            if (
+                anchor is not None
+                and conversation.compacted_at is not None
+                and prior_uncompacted_times
+                and min(prior_uncompacted_times) <= conversation.compacted_at
+            ):
+                # In-run compaction retains a recent message tail created before
+                # compacted_at; anchor the cutoff to the last compacted message so
+                # event errors from the retained tail are preserved.
+                compacted_cutoff = anchor.created_at
+            elif conversation.compacted_at is not None:
+                compacted_cutoff = conversation.compacted_at
+            elif anchor is not None:
+                compacted_cutoff = anchor.created_at
         recent_errors = await self.recent_run_errors(
-            run, messages, included_message_ids
+            run,
+            messages,
+            included_message_ids,
+            compacted_at=compacted_cutoff,
+            window_start=window_start,
         )
         error_context = (
             RunObservation(
@@ -1337,15 +1406,39 @@ class AgentRuns(RunClient):
             if recent_errors
             else None
         )
-        context: list[TranscriptEntry] = [system, *reversed(history)]
+        ordered_history = list(reversed(history))
+        include_errors = (
+            error_context is not None and entry_characters(error_context) <= budget
+        )
+        if include_errors:
+            assert error_context is not None
+            budget -= entry_characters(error_context)
+        if (
+            include_errors
+            and run.trigger_message_id is not None
+            and ordered_history
+            and ordered_history[-1].role == "user"
+        ):
+            # Place error context before the triggering user turn so generation
+            # immediately follows the user's message rather than a synthetic tool call.
+            assert error_context is not None
+            context: list[TranscriptEntry] = [
+                system,
+                *ordered_history[:-1],
+                error_context,
+                ordered_history[-1],
+            ]
+        else:
+            context = [system, *ordered_history]
+            if include_errors:
+                assert error_context is not None
+                context.append(error_context)
         if (
             recalled_observation is not None
             and entry_characters(recalled_observation) <= budget
         ):
             context.append(recalled_observation)
             budget -= entry_characters(recalled_observation)
-        if error_context is not None and entry_characters(error_context) <= budget:
-            context.append(error_context)
         if event is not None:
             context.append(event)
         return context
