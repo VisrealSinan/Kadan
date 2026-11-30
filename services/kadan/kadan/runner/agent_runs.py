@@ -934,6 +934,7 @@ class AgentRuns(RunClient):
             return []
         if not isinstance(values, list):
             return []
+        run_is_group_chat = is_group_chat_run(run)
         conversation_runs: list[AgentRun] = []
         for value in values:
             try:
@@ -945,14 +946,15 @@ class AgentRuns(RunClient):
                 or item.agent_key != run.agent_key
                 or item.conversation_id != run.conversation_id
                 or item.created_at > run.created_at
+                or is_group_chat_run(item) != run_is_group_chat
             ):
                 continue
             conversation_runs.append(item)
 
-        clean_user_runs = [
+        clean_turns = [
             item
             for item in conversation_runs
-            if item.trigger_message_id is not None
+            if (run_is_group_chat or item.trigger_message_id is not None)
             and item.status == "completed"
             and not item.error
         ]
@@ -970,7 +972,7 @@ class AgentRuns(RunClient):
                 if window_start is not None and item.updated_at < window_start:
                     continue
             clean_turns_after = sum(
-                1 for clean in clean_user_runs if clean.created_at > item.updated_at
+                1 for clean in clean_turns if clean.created_at > item.updated_at
             )
             if clean_turns_after >= RECENT_ERROR_MAX_CLEAN_TURNS:
                 continue
@@ -1356,16 +1358,45 @@ class AgentRuns(RunClient):
             item.created_at for item in uncompacted if item.id in included_message_ids
         ]
         trimmed_history = len(included_message_ids) < sum(
-            1 for item in messages if item.role in {"user", "assistant"}
+            1 for item in uncompacted if item.role in {"user", "assistant"}
         )
         window_start = (
             min(included_times) if trimmed_history and included_times else None
         )
+        compacted_cutoff: datetime | None = None
+        if compacted_summary and conversation.compacted_through_message_id is not None:
+            anchor = next(
+                (
+                    item
+                    for item in messages
+                    if item.id == conversation.compacted_through_message_id
+                ),
+                None,
+            )
+            prior_uncompacted_times = [
+                item.created_at
+                for item in uncompacted
+                if item.id != run.trigger_message_id
+            ]
+            if (
+                anchor is not None
+                and conversation.compacted_at is not None
+                and prior_uncompacted_times
+                and min(prior_uncompacted_times) <= conversation.compacted_at
+            ):
+                # In-run compaction retains a recent message tail created before
+                # compacted_at; anchor the cutoff to the last compacted message so
+                # event errors from the retained tail are preserved.
+                compacted_cutoff = anchor.created_at
+            elif conversation.compacted_at is not None:
+                compacted_cutoff = conversation.compacted_at
+            elif anchor is not None:
+                compacted_cutoff = anchor.created_at
         recent_errors = await self.recent_run_errors(
             run,
             messages,
             included_message_ids,
-            compacted_at=conversation.compacted_at,
+            compacted_at=compacted_cutoff,
             window_start=window_start,
         )
         error_context = (
