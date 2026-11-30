@@ -249,6 +249,7 @@ def test_machine_inheritance_filtering_and_live_metadata(repository, clock):
     assert [
         t.id for t in repository.list_work_threads(machine_id=remote.id, query="codex")
     ] == [thread.id]
+    assert [t.id for t in repository.list_work_threads(query="laptop")] == [thread.id]
     assert (
         repository.list_work_threads(machine_id=remote.id, project_id=host_project.id)
         == []

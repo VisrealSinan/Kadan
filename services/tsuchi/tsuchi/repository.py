@@ -5022,7 +5022,8 @@ class Repository:
                     t
                     for t in threads
                     if all(
-                        tok in f"{t.title} {t.harness} {t.model or ''}".casefold()
+                        tok
+                        in f"{t.title} {t.harness} {t.model or ''} {t.machine_name or ''}".casefold()
                         for tok in tokens
                     )
                 )
