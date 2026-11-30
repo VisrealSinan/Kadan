@@ -8,13 +8,15 @@ import {
   lookAngle,
   lookCell,
   sheetRows,
+  resolvePetState,
+  petSleepIndicator,
   type PetSheet,
   type PetState,
 } from "./pet";
 
 const DEFAULT_PET: PetSheet = {
   url: "/kadan-default-spritesheet.png",
-  version: 2,
+  version: 3,
   pixelated: true,
 };
 
@@ -76,7 +78,8 @@ export default function Pet({
   const element = useRef<HTMLSpanElement>(null);
   const looking = useRef(false);
   const reduceMotion = useSyncExternalStore(subscribeMotion, motionSnapshot);
-  const { row, durations } = sheet.animations?.find((animation) => animation.name === state) ?? ROWS[state];
+  const resolvedState = resolvePetState(state, sheet.version);
+  const { row, durations } = sheet.animations?.find((animation) => animation.name === resolvedState) ?? ROWS[resolvedState];
 
   useEffect(() => {
     const node = element.current;
@@ -84,7 +87,7 @@ export default function Pet({
     const show = (column: number) => {
       if (!looking.current) node.style.backgroundPosition = cellPosition(row, column, sheet.version);
     };
-    if (lookDirection !== undefined && sheet.version === 2) {
+    if (lookDirection !== undefined && sheet.version >= 2) {
       const cell = lookCell(lookDirection);
       node.style.backgroundPosition = cellPosition(cell.row, cell.column, sheet.version);
       return;
@@ -108,7 +111,7 @@ export default function Pet({
 
   useEffect(() => {
     const node = element.current;
-    if (!node || !look || sheet.version !== 2 || state !== "idle" || reduceMotion || lookDirection !== undefined) return;
+    if (!node || !look || sheet.version < 2 || state !== "idle" || reduceMotion || lookDirection !== undefined) return;
     let pending = 0;
     let release = 0;
     const stop = () => {
@@ -146,7 +149,7 @@ export default function Pet({
     <span
       aria-hidden="true"
       className={`pet-frame ${grounded ? "grounded" : ""} ${className}`}
-      data-state={state}
+      data-state={resolvedState}
     >
       <span
         ref={element}
@@ -158,6 +161,7 @@ export default function Pet({
           backgroundSize: `${COLUMNS * 100}% ${sheetRows(sheet.version) * 100}%`,
         }}
       />
+      {petSleepIndicator(state, sheet.version) && <span className="pet-sleep-indicator">Zzz</span>}
     </span>
   );
 }

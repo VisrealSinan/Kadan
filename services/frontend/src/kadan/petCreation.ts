@@ -25,3 +25,8 @@ export function creationRequest(
   if (pending?.prompt === prompt.trim() && pending.reference_mode === referenceMode) return pending;
   return { id: newId(), prompt: prompt.trim(), reference_mode: referenceMode };
 }
+
+export function canUpgradePet(job: PetJob) {
+  return job.origin === "generated" && job.status === "ready"
+    && job.manifest?.sprite_version === 2 && Boolean(job.manifest.base_asset_id);
+}

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ROWS, agentHue, cellPosition, cycleLength, lookAngle, lookCell } from "./pet.ts";
+import { ROWS, resolvePetState, petSleepIndicator, sheetRows, agentHue, cellPosition, cycleLength, lookAngle, lookCell } from "./pet.ts";
 import { ATLAS_ROWS, GRID_HEIGHT, GRID_WIDTH, atlasCells, renderAtlas } from "./hatchling.ts";
 
 test("animation rows follow the Codex atlas contract", () => {
   assert.deepEqual(
-    Object.entries(ROWS).map(([state, { row, durations }]) => [state, row, durations.length]),
+    Object.entries(ROWS).filter(([, { row }]) => row < 9).map(([state, { row, durations }]) => [state, row, durations.length]),
     [
       ["idle", 0, 6],
       ["running-right", 1, 8],
@@ -48,7 +48,7 @@ test("agent hues are stable per key", () => {
 test("hatchlings fill every used cell and leave the rest transparent", () => {
   const cells = atlasCells();
   const used = new Set(cells.map(({ row, column }) => `${row}:${column}`));
-  for (const { row, durations } of Object.values(ROWS))
+  for (const { row, durations } of Object.values(ROWS).filter(({ row }) => row < 9))
     for (let column = 0; column < 8; column++)
       assert.equal(used.has(`${row}:${column}`), column < durations.length);
   for (let column = 0; column < 8; column++) {
@@ -69,4 +69,29 @@ test("hatchlings fill every used cell and leave the rest transparent", () => {
   };
   assert.equal(alpha(ROWS.waving.row, 4), 0);
   assert.ok(alpha(ROWS.waving.row, 3) > 0);
+});
+
+test("expressive rows and legacy fallbacks cover the full sheet", () => {
+  const fallbacks = {
+    drowsy: "waiting", sleeping: "idle", dreaming: "idle", stretching: "idle",
+    reading: "running", writing: "running", happy: "jumping", proud: "waving",
+    excited: "jumping", laughing: "jumping", flirty: "waving", shy: "waiting",
+    caring: "idle", confused: "review", startled: "waiting", smug: "waving",
+    sad: "failed", annoyed: "waiting",
+  };
+  assert.deepEqual([1, 2, 3].map(sheetRows), [9, 11, 29]);
+  assert.equal(Object.keys(ROWS).length, 27);
+  Object.entries(fallbacks).forEach(([state, fallback], index) => {
+    assert.equal(ROWS[state].row, 11 + index);
+    assert.equal(ROWS[state].durations.length, state === "startled" ? 5 : 6);
+    for (const version of [1, 2]) {
+      assert.equal(resolvePetState(state, version), fallback);
+      assert.equal(petSleepIndicator(state, version), ["sleeping", "dreaming"].includes(state));
+    }
+    assert.equal(resolvePetState(state, 3), state);
+    assert.equal(petSleepIndicator(state, 3), false);
+  });
+  const { row, column } = lookCell(180);
+  assert.equal(cellPosition(row, column, 3), `0% ${10 / 28 * 100}%`);
+  assert.equal(cellPosition(28, 7, 3), "100% 100%");
 });

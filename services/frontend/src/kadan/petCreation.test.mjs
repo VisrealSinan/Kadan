@@ -31,3 +31,14 @@ test("invalid saved modes are discarded", () => {
     assert.equal(parsePendingCreation(raw), null);
   }
 });
+
+
+test("only ready, generated pets with saved reference artwork can add expressions", async () => {
+  const { canUpgradePet } = await import("./petCreation.ts");
+  const job = { origin: "generated", status: "ready", manifest: { sprite_version: 2, base_asset_id: "base" } };
+  assert.equal(canUpgradePet(job), true);
+  assert.equal(canUpgradePet({ ...job, origin: "imported" }), false);
+  assert.equal(canUpgradePet({ ...job, status: "running" }), false);
+  assert.equal(canUpgradePet({ ...job, manifest: { ...job.manifest, sprite_version: 3 } }), false);
+  assert.equal(canUpgradePet({ ...job, manifest: { ...job.manifest, base_asset_id: null } }), false);
+});

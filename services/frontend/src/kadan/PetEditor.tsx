@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Egg, FileArchive, FolderOpen, Plus, Sparkles, Upload, Wrench, X } from "lucide-react";
-import { agentPath, api, ApiError } from "./api";
-import { agentPet } from "./Pet.tsx";
+import { agentPath, api, ApiError, upgradePet } from "./api";
+import Pet, { agentPet } from "./Pet.tsx";
 import { petSheet, usePetImage } from "./PetContext";
 import PetStage, { animationLabel } from "./PetStage";
-import { agentHue, cellPosition, COLUMNS, sheetRows, type PetSheet } from "./pet";
+import { agentHue, cellPosition, COLUMNS, ROWS, sheetRows, type PetSheet, type PetState, type PetVersion } from "./pet";
 import { atlasVersion, resolvePetPackage, type PetPackage, type PickedFile } from "./petImport";
 import type { PetJob } from "./types";
 import { randomUuid } from "./uuid";
-import { creationRequest, parsePendingCreation, type CreationRequest } from "./petCreation";
+import { canUpgradePet, creationRequest, parsePendingCreation, type CreationRequest } from "./petCreation";
 
 const statuses: Record<PetJob["status"], string> = {
   queued: "Queued", running: "Creating", cancelling: "Cancelling", cancelled: "Cancelled",
@@ -31,15 +31,15 @@ interface RevisionRequest {
   frame_names: string[];
   reason: string;
 }
-interface ImportPreview { url: string; version: 1 | 2 | null; size: string }
+interface ImportPreview { url: string; version: PetVersion | null; size: string }
 
 function readPendingRevision(key: string): RevisionRequest | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) ?? "null");
     return value && typeof value.parentId === "string" && typeof value.id === "string"
       && Number.isInteger(value.expected_version) && typeof value.reason === "string"
-      && Array.isArray(value.frame_names) && value.frame_names.length === 1
-      && typeof value.frame_names[0] === "string" ? value : null;
+      && Array.isArray(value.frame_names) && value.frame_names.length <= 1
+      && value.frame_names.every((name: unknown) => typeof name === "string") ? value : null;
   } catch { return null; }
 }
 
@@ -159,13 +159,18 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
   const candidate = jobs.find((job) => job.id === view) ?? null;
   const characterSheet = candidate?.steps.find((step) => step.name === "character-sheet");
   const isStripMode = candidate?.reference_mode === "template_strips";
-  const repairFrames = candidate?.steps.filter((step) =>
+  const savedFrames = candidate?.steps.filter((step) =>
     isStripMode
       ? step.name !== "base" && step.name !== "character-sheet"
       : step.name.includes("/") && step.method !== "canonical",
   ) ?? [];
+  const repairFrames = candidate?.preserved_atlas_id && candidate.status === "ready"
+    ? [...Object.entries(ROWS).filter(([, animation]) => animation.row < 9).map(([name]) => name),
+      "look-0", "look-1", ...Object.entries(ROWS).filter(([, animation]) => animation.row >= 11).map(([name]) => name)]
+      .map((name) => savedFrames.find((step) => step.name === name) ?? { name, output_asset_id: null })
+    : savedFrames;
   const frame = repairFrames.find((step) => step.name === repairFrame) ?? repairFrames[0];
-  const sheet = useMemo(() => petSheet(candidate), [candidate]);
+  const sheet = petSheet(candidate);
   const image = usePetImage(sheet);
   const defaultPet = useMemo(() => agentPet(agentKey), [agentKey]);
   const path = `${agentPath(agentKey)}/pets`;
@@ -366,14 +371,15 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     }
   }
 
-  async function regenerate() {
+  async function submitRevision(upgrade = false) {
     if (busy) return;
     let request = pendingRevision.current;
     if (!request) {
-      if (!candidate || active(candidate) || hasActive || !frame || !repairReason.trim()) return;
+      if (!candidate || active(candidate) || hasActive) return;
+      if (upgrade ? !canUpgradePet(candidate) : !frame || !repairReason.trim()) return;
       request = {
         parentId: candidate.id, id: randomUuid(), expected_version: candidate.version,
-        frame_names: [frame.name], reason: repairReason.trim(),
+        frame_names: upgrade || !frame ? [] : [frame.name], reason: upgrade ? "" : repairReason.trim(),
       };
       pendingRevision.current = request;
       sessionStorage.setItem(revisionKey, JSON.stringify(request));
@@ -383,7 +389,9 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     setError("");
     const { parentId, ...body } = request;
     try {
-      update(await api<PetJob>(`${path}/${encodeURIComponent(parentId)}/revisions`, body));
+      update(body.frame_names.length
+        ? await api<PetJob>(`${path}/${encodeURIComponent(parentId)}/revisions`, body)
+        : await upgradePet(agentKey, parentId, { id: body.id, expected_version: body.expected_version }));
       pendingRevision.current = null;
       sessionStorage.removeItem(revisionKey);
       if (alive.current) {
@@ -493,7 +501,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
           {importPackage.kind === "zip"
             ? <p className="field-hint">The zip is checked when you import it. You can preview the pet before using it.</p>
             : importPreview && !importSheet
-              ? <p className="error" role="alert">This spritesheet is {importPreview.size}. Codex pets are 1536x1872 (v1) or 1536x2288 (v2).</p>
+              ? <p className="error" role="alert">This spritesheet is {importPreview.size}. Choose a pet image sized 1536 × 1872, 1536 × 2288, or 1536 × 6032.</p>
               : importSheet && <PetStage key={importSheet.url} sheet={importSheet} />}
         </>}
         {error && <p className="error" role="alert">{error}</p>}
@@ -539,8 +547,8 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
         </p>}
         <p className="field-hint">
           {candidate.origin === "imported"
-            ? `Imported ${candidate.manifest?.sprite_version === 1 ? "v1 sheet · no look directions" : "v2 sheet"}`
-            : candidate.parent_pet_id ? "Frame revision · other saved artwork retained" : "Generated"}
+            ? "Imported"
+            : candidate.parent_pet_id ? "Revised candidate" : "Generated"}
         </p>
         {active(candidate) && <div className="pet-progress">
           <progress value={candidate.completed_steps} max={candidate.total_steps} aria-label="Pet creation progress" />
@@ -561,15 +569,20 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
             {candidate.status === "cancelling" ? "Cancelling…" : "Cancel creation"}
           </button>}
           {["failed", "interrupted", "cancelled"].includes(candidate.status) && <button disabled={busy || hasActive || revisionPending} onClick={() => void changeJob("resume")}>Resume creation</button>}
+          {canUpgradePet(candidate) && <button type="button" disabled={busy || hasActive || revisionPending}
+            onClick={() => void submitRevision(true)}>Add new expressions</button>}
           {sheet && <button className="primary" disabled={busy || !image.ready || inUse}
             onClick={() => void select(candidate.id)}>{inUse ? "In use" : "Use pet"}</button>}
         </div>
         {!active(candidate) && frame && <details className="pet-repair" open={revisionPending || undefined}>
           <summary><Wrench size={14} aria-hidden="true" /> {isStripMode ? "Repair an animation" : "Repair a frame"}</summary>
           <div className="pet-repair-body">
-            <img className="pet-repair-image" width={isStripMode ? 240 : 144} height={isStripMode ? 80 : 156}
+            {frame.output_asset_id ? <img className="pet-repair-image" width={isStripMode ? 240 : 144} height={isStripMode ? 80 : 156}
               src={`/kadan/api${agentPath(agentKey)}/assets/${encodeURIComponent(frame.output_asset_id)}/content`}
               alt={`${frameLabel(frame.name)} saved artwork`} />
+              : sheet && <Pet sheet={sheet} size={72}
+                state={frame.name.startsWith("look-") ? "idle" : frame.name as PetState}
+                lookDirection={frame.name === "look-0" ? 0 : frame.name === "look-1" ? 180 : undefined} />}
             <div className="pet-form">
               <label htmlFor="pet-repair-frame">{isStripMode ? "Animation" : "Frame"}</label>
               <select id="pet-repair-frame" value={frame.name} disabled={busy || revisionPending}
@@ -592,7 +605,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
           </p>
           <div className="form-actions">
             <button disabled={busy || hasActive || revisionPending || !repairReason.trim()}
-              onClick={() => void regenerate()}>{isStripMode ? "Regenerate animation" : "Regenerate frame"}</button>
+              onClick={() => void submitRevision()}>{isStripMode ? "Regenerate animation" : "Regenerate frame"}</button>
           </div>
         </details>}
       </section>
@@ -642,8 +655,8 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
         <div className="pet-main">
           {error && !importErrorInline && <p className="error" role="alert">{error}</p>}
           {revisionPending && <div className="banner" role="status">
-            Checking whether the frame repair was saved.
-            <button disabled={busy} onClick={() => void regenerate()}>Retry confirmation</button>
+            Checking whether the request was saved.
+            <button disabled={busy} onClick={() => void submitRevision()}>Retry confirmation</button>
           </div>}
           {selectionError && <div className="banner" role="alert">Could not confirm the selected pet: {selectionError}
             <button disabled={busy} onClick={() => void refreshSelection()}>Retry</button>

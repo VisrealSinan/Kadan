@@ -31,7 +31,7 @@ const imported = {
 
 // Call the component with in-memory hooks, files, image probes and API boundaries.
 // No mounted UI, browser, service or image decoding is involved.
-async function editor(t) {
+async function editor(t, jobs = []) {
   const slots = [], effects = [], probes = [], urls = [], revoked = [], requests = [], selections = [];
   let cursor = 0, tree, uuid = 0, importResponse = imported, mounted = true, lateWrites = 0;
   const react = {
@@ -69,13 +69,17 @@ async function editor(t) {
     react, "react/jsx-runtime": { jsx, jsxs: jsx }, "lucide-react": {},
     "./pet": pet, "./petImport": petImport, "./petCreation": petCreation,
     "./Pet.tsx": { agentPet: () => ({ url: "hatchling", version: 2 }) },
-    "./PetStage": { default: "PetStage" },
+    "./PetStage": { default: "PetStage", animationLabel: name => name },
     "./PetContext": {
-      petSheet: job => job?.manifest ? { url: "saved-sheet", version: 2 } : null,
+      petSheet: job => job?.manifest ? { url: "saved-sheet", version: job.manifest.sprite_version } : null,
       usePetImage: () => ({ ready: true, failed: false }),
     },
     "./uuid": { randomUuid: () => `import-${++uuid}` },
     "./api": {
+      async upgradePet(key, id, body) {
+        requests.push({ key, id, body });
+        return { ...jobs[0], id: body.id, status: "queued", stage: "queued", manifest: null };
+      },
       agentPath: key => `/agents/${key}`,
       ApiError: class extends Error {},
       async api(path, body) {
@@ -83,7 +87,7 @@ async function editor(t) {
         if (path.endsWith("/imports")) return importResponse;
         assert.equal(path, "/agents/guide/pets");
         assert.equal(body, undefined);
-        return [];
+        return jobs;
       },
     },
   };
@@ -131,10 +135,10 @@ async function editor(t) {
   render();
   await settle();
   render();
-  find(node => node.props?.role === "tab" && node.props.children.at(-1) === " Import").props.onClick();
+  if (!jobs.length) find(node => node.props?.role === "tab" && node.props.children.at(-1) === " Import").props.onClick();
   render();
   return {
-    probes, urls, revoked, requests, selections, unmount, render,
+    probes, urls, revoked, requests, selections, unmount, render, find, button,
     get lateWrites() { return lateWrites; },
     async flush() { await settle(); render(); },
     pick(files, folder = false) {
@@ -455,3 +459,60 @@ for (const outcome of ["success", "failure"]) {
     assert.deepEqual(view.alerts(), []);
   });
 }
+
+test("adding expressions starts a candidate without selecting it", async (t) => {
+  const source = { ...imported, origin: "generated", manifest: { sprite_version: 2, base_asset_id: "base" } };
+  const view = await editor(t, [source]);
+  const upgrade = view.button("Add new expressions");
+  assert.equal(upgrade.props.disabled, false);
+  upgrade.props.onClick();
+  await view.flush();
+  const { key, id, body } = view.requests.at(-1);
+  assert.equal(key, "guide");
+  assert.equal(id, source.id);
+  assert.equal(body.id, "import-1");
+  assert.equal(body.expected_version, source.version);
+  assert.deepEqual(view.selections, []);
+});
+
+test("repair includes all expressive and preserved strips on an upgraded pet", async (t) => {
+  const view = await editor(t, [{
+    ...imported, origin: "generated", preserved_atlas_id: "old",
+    manifest: { sprite_version: 3 }, reference_mode: "template_strips",
+  }]);
+  const picker = view.find(node => node.props?.id === "pet-repair-frame");
+  const names = Array.from(picker.props.children, option => option.props.value);
+  assert.equal(names.length, 29);
+  assert.ok(names.includes("look-1"));
+  assert.ok(names.includes("annoyed"));
+  assert.equal(view.button("Add new expressions"), undefined);
+});
+
+test("preview categories reflect the candidate's sheet version", () => {
+  const stage = ts.transpileModule(
+    readFileSync(new URL("./PetStage.tsx", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText;
+  const jsx = (type, props) => ({ type, props });
+  const modules = {
+    react: { useState: value => [value, () => {}] },
+    "react/jsx-runtime": { jsx, jsxs: jsx }, "./Pet.tsx": { default: "Pet" }, "./pet": pet,
+  };
+  const exports = {};
+  runInNewContext(stage, { exports, require: name => modules[name] });
+  function buttons(node) {
+    if (!node || typeof node !== "object") return [];
+    return [
+      ...(node.type === "button" ? [node.props.children] : []),
+      ...[node.props.children].flat(Infinity).flatMap(buttons),
+    ];
+  }
+  for (const version of [1, 2, 3]) {
+    const labels = buttons(exports.default({ sheet: { url: "pet", version } }));
+    assert.ok(labels.includes("Idle"));
+    assert.equal(labels.includes("Look directions"), version >= 2);
+    assert.equal(labels.includes("Sleep & Activity"), version === 3);
+    assert.equal(labels.includes("Emotions"), version === 3);
+    assert.ok(!labels.includes("Annoyed"));
+  }
+});
