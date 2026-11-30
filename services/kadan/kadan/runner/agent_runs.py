@@ -1065,6 +1065,7 @@ class AgentRuns(RunClient):
         limit: int | None = None,
         *,
         inference_status=None,
+        trigger_image: ImageJob | None = None,
     ) -> list[TranscriptEntry]:
         instruction_file = Path(self.services.settings.agent_instruction_file)
         try:
@@ -1102,20 +1103,12 @@ class AgentRuns(RunClient):
 
         event = None
         if run.trigger_job_id:
-            image = ImageJob.model_validate(
-                await self.services.json_request(
-                    "Tsuchi",
-                    "GET",
-                    f"/api/agents/{run.agent_key}/image-jobs/{run.trigger_job_id}",
-                )
+            image = (
+                trigger_image
+                if trigger_image is not None
+                else await self._trigger_image_job(run)
             )
-            if (image.agent_key, image.conversation_id) != (
-                run.agent_key,
-                run.conversation_id,
-            ):
-                raise ServiceError(
-                    "The image belongs to a different conversation.", 409
-                )
+            assert image is not None
             event = RunObservation(
                 name="image_job_event",
                 data={
@@ -1378,9 +1371,9 @@ class AgentRuns(RunClient):
     async def after_model(self, state: RunState) -> str:
         return "tool" if state.command is not None else "model"
 
-    async def _is_cancelled_image_event(self, run: AgentRun) -> bool:
+    async def _trigger_image_job(self, run: AgentRun) -> ImageJob | None:
         if run.trigger_job_id is None:
-            return False
+            return None
         image = ImageJob.model_validate(
             await self.services.json_request(
                 "Tsuchi",
@@ -1393,7 +1386,7 @@ class AgentRuns(RunClient):
             run.conversation_id,
         ):
             raise ServiceError("The image belongs to a different conversation.", 409)
-        return image.status == "cancelled"
+        return image
 
     async def prepare(self, state: RunState) -> dict:
         run = state.run
@@ -1405,7 +1398,11 @@ class AgentRuns(RunClient):
                     # User-initiated image cancellation is already reported by
                     # the chat UI ("Image cancelled"). Settling the event run
                     # silently avoids waking the LLM to nag or auto-retry it.
-                    if await self._is_cancelled_image_event(run):
+                    trigger_image = await self._trigger_image_job(run)
+                    if (
+                        trigger_image is not None
+                        and trigger_image.status == "cancelled"
+                    ):
                         run = await self.update(
                             run,
                             status="completed",
@@ -1418,7 +1415,10 @@ class AgentRuns(RunClient):
                     run = await self.update(
                         run,
                         transcript=await self.context(
-                            run, limit, inference_status=status
+                            run,
+                            limit,
+                            inference_status=status,
+                            trigger_image=trigger_image,
                         ),
                     )
                     await self._advance_group_chat_cursor(run)

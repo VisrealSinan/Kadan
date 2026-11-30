@@ -11,7 +11,7 @@ A routine combines plain-language instructions with a timing rule:
 - **Repeating fixed schedules:** Repeat on an interval (**Every…** minutes or hours), **Daily**, **Weekdays**, **Weekly** on chosen days of the week, or **Monthly** on a chosen day of the month (running on the last day of shorter months).
 - **Natural fuzzy repeating schedules (Around this time):** Any repeating routine can turn on **Around this time** so each occurrence lands at a slightly different minute within a window around the target time (for example, *"around 9pm"*). The default window is **±10 minutes**, and you can configure it anywhere from **1 to 180 minutes**.
 
-Routines also offer an optional **Only run when nothing else is busy** setting. When turned on, the routine will skip or wait if you are actively chatting or another routine or Work thread is already running.
+Routines also offer an optional **Only run when nothing else is busy** setting. When turned on, the routine will skip or wait if you are actively chatting, an image is generating, or another routine or Work thread is already running.
 
 There is **no Paused state** for routines. A routine is either active on its schedule or cancelled. Cancelling a routine removes its schedule so it will not run again while keeping all of its past runs in **Settled**; you can create it again anytime if you want it back.
 
@@ -60,7 +60,7 @@ Routine runs execute in their own background log, separate from your main chat:
 
 - **Subtle living-pet feedback:** While your agent is idle and Heartbeat is checking in, your agent's [pet](pets.md) briefly shows a subtle thinking animation. Active chat, typing, or drafting always takes priority over the Heartbeat pulse.
 - **Quiet when nothing is needed:** If Heartbeat decides nothing needs attention right now, it stays completely silent—no chat message is sent and no entry is added to **Settled**.
-- **Conservative and respectful:** Heartbeat only wakes your agent when there is a clear, timely, user-authorized reason (such as a pending follow-up, explicitly authorized proactive work, or an appropriate contextual check-in) that is not already covered by an upcoming routine or recent run. It waits for a **15-minute cooldown** after each wake-up finishes, respects late-night local quiet hours (**11:00 PM to 7:00 AM** unless you chatted recently), and stays paused whenever local inference is not ready, you are actively chatting, or a local coding thread is actively working without waiting for your input.
+- **Conservative and respectful:** Heartbeat only wakes your agent when there is a clear, timely, user-authorized reason (such as a pending follow-up, explicitly authorized proactive work, or an appropriate contextual check-in) that is not already covered by an upcoming routine or recent run. It waits for a **15-minute cooldown** after each wake-up finishes, respects late-night local quiet hours (**11:00 PM to 7:00 AM** unless you chatted recently), and stays paused whenever local inference is not ready, you are actively chatting, an image is generating, or a local coding thread is actively working without waiting for your input.
 - **Auditable wake-ups:** Whenever Heartbeat does wake your agent, it runs quietly in the background just like a routine and leaves a read-only audit log in **Settled**, only messaging you in primary chat if it has something timely and worthwhile to share.
 
 ## Validation status

@@ -34,6 +34,7 @@ from ..api.routine_schedules import (
     local_timezone_name,
 )
 from .agent_inference import AgentInference
+from .image_jobs import has_active_image_jobs
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -623,7 +624,7 @@ class AgentHeartbeat:
             and (agent_key is None or active_key == agent_key)
         ):
             logger.info(
-                "Preempting in-flight heartbeat evaluation for interactive run (agent=%s)",
+                "Preempting in-flight heartbeat evaluation (agent=%s)",
                 active_key,
             )
             task.cancel()
@@ -724,20 +725,7 @@ class AgentHeartbeat:
 
     async def _has_active_image_jobs(self) -> bool:
         """Return True if any image generation job is queued, running, or cancelling."""
-        images = getattr(self.services, "images", None)
-        routine_tasks = getattr(images, "routine_tasks", None)
-        if isinstance(routine_tasks, dict) and any(
-            not task.done() for task in routine_tasks.values()
-        ):
-            return True
-        try:
-            raw_jobs = await self.services.json_request(
-                "Tsuchi", "GET", "/api/image-jobs", params={"active": "true"}
-            )
-        except ServiceError as error:
-            logger.debug("Heartbeat could not check active image jobs: %s", error)
-            return False
-        return isinstance(raw_jobs, list) and bool(raw_jobs)
+        return await has_active_image_jobs(self.services)
 
     async def _has_active_local_work(self) -> bool:
         """Return True if a local Inkling Work thread is actively running without waiting on input."""
@@ -1075,6 +1063,10 @@ class AgentHeartbeat:
                                 error,
                             )
                     continue
+
+            if await self._has_active_image_jobs():
+                self._next_wait = soonest_wait
+                return evaluated_count
 
             work = asyncio.create_task(
                 self._evaluate_agent(

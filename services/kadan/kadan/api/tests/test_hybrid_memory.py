@@ -850,3 +850,20 @@ def test_memory_queue_defers_while_image_job_is_active(tmp_path):
     assert count == 0
     fake_inf.evaluate_decisions.assert_not_awaited()
     fake_inf.complete_text.assert_not_awaited()
+
+    async def check_routine_image():
+        boundary.active_image_jobs = []
+        pending_image = asyncio.create_task(asyncio.Event().wait())
+        boundary.images = SimpleNamespace(routine_tasks={uuid4(): pending_image})
+        try:
+            routine_count = await queue.poll_once(
+                now=base + MEMORY_QUEUE_IDLE_DELAY * 2
+            )
+            assert routine_count == 0
+        finally:
+            pending_image.cancel()
+            await asyncio.gather(pending_image, return_exceptions=True)
+
+    asyncio.run(check_routine_image())
+    fake_inf.evaluate_decisions.assert_not_awaited()
+    fake_inf.complete_text.assert_not_awaited()

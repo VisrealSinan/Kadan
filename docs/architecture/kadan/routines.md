@@ -93,9 +93,10 @@ Schedule models (`RoutineSchedule`, discriminated on `kind`) and calculations li
 
 - Polls `GET /api/runners/{runner_id}/due-routines` every `5` seconds (`SCHEDULER_POLL_SECONDS`), plus immediate wakeup via `scheduler.wakeup` when routines are created or updated.
 - Evaluates the catch-up grace window first, then checks `only_when_idle` when enabled. `_is_agent_busy` caches lookups per tick and treats an agent as busy if any of the following is active:
-  1. Active or queued primary chat run for `agent_key` (`GET /api/agent-runs`).
-  2. Active or queued routine run for `agent_key` (`bucket="running"`).
-  3. Active Work run (`GET /api/work/runs?active_only=true`, status in `queued`/`preparing`/`running`/`waiting`) whose `WorkThread.origin_agent_key` is `None` (user-launched) or equals `agent_key`.
+  1. Active chat or routine image generation (`GET /api/image-jobs?active=true` or in-flight `ImageJobs.routine_tasks`).
+  2. Active or queued primary chat run for `agent_key` (`GET /api/agent-runs`).
+  3. Active or queued routine run for `agent_key` (`bucket="running"`).
+  4. Active Work run (`GET /api/work/runs?active_only=true`, status in `queued`/`preparing`/`running`/`waiting`) whose `WorkThread.origin_agent_key` is `None` (user-launched) or equals `agent_key`.
 - When busy, recurring `only_when_idle` routines advance past the skipped occurrence; one-time `only_when_idle` routines stay pending for a future tick.
 - Triggers due routines with deterministic `idempotency_key=f"routine:{routine.id}:{scheduled_for.isoformat()}"`, `expected_version`, `advance_on_skip=True`, and `only_if_due=True`, then signals `routine_runs.wakeup` and marks the agent busy for the remainder of the tick.
 
@@ -124,10 +125,10 @@ Schedule models (`RoutineSchedule`, discriminated on `kind`) and calculations li
   - Post-wake cooldown: `900s` (15 minutes) default (`KADAN_HEARTBEAT_COOLDOWN_SECONDS`), persisted durably via `last_wake_at` and anchored to `max(last_wake_at, latest_settled_heartbeat.finished_at)` so long-running wake runs still enforce a full 15-minute cooldown after completion. During cooldown, ticks record `last_heartbeat_at` and `last_decision_reason="cooldown"` without calling Hikari Decisions or pulsing the pet.
   - Ephemeral pet pulse: `HEARTBEAT_PULSE_TTL_SECONDS = 6`.
   - Wake thresholds: `should_wake >= 0.75` (`HEARTBEAT_WAKE_THRESHOLD`); wake category selected from `has_pending_followup`, `has_authorized_proactive_work`, and `should_check_in` (defaulting to `check_in` if the highest category score is `< 0.50`).
-- **Global interactive and local-Work suppression and safe preemption:**
-  - Before evaluating any agent, `tick()` requires Hikari `inference_status().state == "ready"`, zero active or queued interactive chat runs globally across `GET /api/agent-runs`, and zero actively running local `inkling` Work threads without pending user requests (`GET /api/work/threads`) so Heartbeat does not compete with local coding runs for GPU throughput or KV cache capacity.
-  - `_evaluate_agent()` re-checks `_active_chat_agent_keys()` and `_has_active_local_work()` immediately after `evaluate_decisions()` returns so interactive chat or local Work starting mid-evaluation cancels any wake-up and clears the pulse.
-  - Both `AgentRunner` and `AgentRuns` invoke `heartbeat.preempt()` when interactive chat starts, cancelling any in-flight evaluation task and scheduling best-effort pulse clearing for live idle pulses without duplicating cleanup on a task that is already cancelling.
+- **Global interactive, image-generation, and local-Work suppression and safe preemption:**
+  - Before evaluating any agent, `tick()` requires Hikari `inference_status().state == "ready"`, zero active or queued interactive chat runs globally across `GET /api/agent-runs`, zero active chat or routine image jobs (`GET /api/image-jobs?active=true` and `ImageJobs.routine_tasks`), and zero actively running local `inkling` Work threads without pending user requests (`GET /api/work/threads`) so Heartbeat does not compete with interactive chat, image generation, or local coding runs for GPU memory or throughput.
+  - `_evaluate_agent()` re-checks `_active_chat_agent_keys()`, `_has_active_image_jobs()`, and `_has_active_local_work()` immediately after `evaluate_decisions()` returns so interactive chat, image generation, or local Work starting mid-evaluation cancels any wake-up and clears the pulse.
+  - `AgentRunner`, `AgentRuns`, and `ImageJobs` invoke `heartbeat.preempt()` when interactive chat or image generation starts, cancelling any in-flight evaluation task and scheduling best-effort pulse clearing for live idle pulses without duplicating cleanup on a task that is already cancelling.
 - **Bounded newest-first state snapshot (`build_heartbeat_state_snapshot`):**
   - Strictly bounded to `<= 7000` characters (`MAX_HEARTBEAT_STATE_CHARS`; `AgentInference.evaluate_decisions` enforces `<= 7500` state chars and `<= 15800` serialized JSON chars to stay inside Hikari's 8000 / 16000 limits).
   - Contains six budgeted sections:

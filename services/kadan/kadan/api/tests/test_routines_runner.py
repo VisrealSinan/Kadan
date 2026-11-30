@@ -163,6 +163,7 @@ class _MockTsuchi:
         self.personas: dict[str, dict[str, Any]] = {}
         self.resources: dict[UUID, dict[str, Any]] = {}
         self.agent_runs: dict[UUID, AgentRun] = {}
+        self.active_image_jobs: list[dict[str, Any]] = []
         self.routines: dict[UUID, AgentRoutine] = {}
         self.routine_runs: dict[UUID, RoutineRun] = {}
         self.work_settings = WorkSettings(default_permission_mode="full_auto")
@@ -337,6 +338,9 @@ class _MockTsuchi:
                 200,
                 json=[r.model_dump(mode="json") for r in self.agent_runs.values()],
             )
+
+        if path == "/api/image-jobs" and method == "GET":
+            return httpx.Response(200, json=list(self.active_image_jobs))
 
         if path.startswith(f"/api/agents/{self.agent_key}/runs/"):
             rest = path.removeprefix(f"/api/agents/{self.agent_key}/runs/")
@@ -1397,6 +1401,16 @@ def test_scheduler_only_when_idle_guard_and_anti_overlap(tmp_path):
                 == 0
             )
             del env.tsuchi.agent_runs[chat_run.id]
+
+            # Active image job also blocks only_when_idle.
+            env.tsuchi.active_image_jobs = [{"id": str(uuid4()), "status": "running"}]
+            assert (
+                await env.services.routine_scheduler.tick(
+                    now=due + timedelta(seconds=7)
+                )
+                == 0
+            )
+            env.tsuchi.active_image_jobs = []
 
             # Now idle -> one-time fires!
             triggered_after = await env.services.routine_scheduler.tick(

@@ -18,6 +18,7 @@ from ..api.pydantic_models.agent_runs import AgentRun
 from ..api.pydantic_models.resources import Message, Resource, ResourceKind
 from ..api.services import parse_resource
 from .agent_inference import AgentInference
+from .image_jobs import has_active_image_jobs
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -350,14 +351,25 @@ class IdleCompactor:
         self.idle_delay = idle_delay
         self.poll_seconds = poll_seconds
         self.runner: asyncio.Task | None = None
+        self._active_work: asyncio.Task[bool] | None = None
 
     def set_agent_keys_provider(self, provider: Callable[[], Sequence[str]]) -> None:
         self._agent_keys = provider
+
+    def preempt(self) -> bool:
+        """Cancel in-flight idle compaction so higher-priority work gets the GPU."""
+        task = self._active_work
+        if task is not None and not task.done():
+            logger.info("Preempting in-flight idle compaction work")
+            task.cancel()
+            return True
+        return False
 
     def start(self) -> None:
         self.runner = asyncio.create_task(self.run(), name="idle-compaction")
 
     async def close(self) -> None:
+        self.preempt()
         if self.runner:
             self.runner.cancel()
             await asyncio.gather(self.runner, return_exceptions=True)
@@ -387,14 +399,57 @@ class IdleCompactor:
         ]
 
     async def _has_active_image_jobs(self) -> bool:
-        try:
-            raw_jobs = await self.services.json_request(
-                "Tsuchi", "GET", "/api/image-jobs", params={"active": "true"}
+        return await has_active_image_jobs(self.services)
+
+    async def _compact_conversation(
+        self,
+        *,
+        agent_key: str,
+        conversation: Resource,
+        existing_summary: str | None,
+        uncompacted: Sequence[Message],
+        model_id: str | None,
+        context_limit: int | None,
+    ) -> bool:
+        new_summary = await generate_rolling_summary(
+            self.inference,
+            agent_key=agent_key,
+            conversation_id=conversation.id,
+            existing_summary=existing_summary,
+            messages=uncompacted,
+            model_id=model_id,
+            context_limit=context_limit,
+            priority="background",
+        )
+        now = datetime.now(UTC)
+        snapshot_kwargs: dict[str, object] = {}
+        if hasattr(self.services, "list_resource_kinds"):
+            fresh_snapshot, _ = await build_core_memories_snapshot(
+                self.services, agent_key
             )
-        except ServiceError as error:
-            logger.debug("Idle compaction could not check active image jobs: %s", error)
-            return False
-        return isinstance(raw_jobs, list) and bool(raw_jobs)
+            snapshot_kwargs = {
+                "core_memories_snapshot": fresh_snapshot,
+                "core_memories_refreshed_at": now,
+            }
+        await persist_compaction(
+            self.services,
+            agent_key=agent_key,
+            conversation_id=conversation.id,
+            expected_version=conversation.version,
+            compacted_summary=new_summary,
+            compacted_through_message_id=uncompacted[-1].id,
+            compacted_at=now,
+            require_idle=True,
+            **snapshot_kwargs,
+        )
+        logger.info(
+            "Idle auto-compacted conversation agent=%s conversation=%s through=%s messages=%d",
+            agent_key,
+            conversation.id,
+            uncompacted[-1].id,
+            len(uncompacted),
+        )
+        return True
 
     async def poll_once(self, now: datetime | None = None) -> int:
         current_time = now or datetime.now(UTC)
@@ -450,46 +505,36 @@ class IdleCompactor:
             )
             if current_time - latest_message_at < self.idle_delay:
                 continue
-            try:
-                new_summary = await generate_rolling_summary(
-                    self.inference,
+            if await self._has_active_image_jobs():
+                return compacted_count
+            work = asyncio.create_task(
+                self._compact_conversation(
                     agent_key=agent_key,
-                    conversation_id=conversation.id,
+                    conversation=conversation,
                     existing_summary=existing_summary,
-                    messages=uncompacted,
+                    uncompacted=uncompacted,
                     model_id=status.model_id,
                     context_limit=getattr(status, "context_limit", None),
-                    priority="background",
-                )
-                now = datetime.now(UTC)
-                snapshot_kwargs: dict[str, object] = {}
-                if hasattr(self.services, "list_resource_kinds"):
-                    fresh_snapshot, _ = await build_core_memories_snapshot(
-                        self.services, agent_key
-                    )
-                    snapshot_kwargs = {
-                        "core_memories_snapshot": fresh_snapshot,
-                        "core_memories_refreshed_at": now,
-                    }
-                await persist_compaction(
-                    self.services,
-                    agent_key=agent_key,
-                    conversation_id=conversation.id,
-                    expected_version=conversation.version,
-                    compacted_summary=new_summary,
-                    compacted_through_message_id=uncompacted[-1].id,
-                    compacted_at=now,
-                    require_idle=True,
-                    **snapshot_kwargs,
-                )
-                compacted_count += 1
+                ),
+                name=f"idle-compaction-work-{agent_key}",
+            )
+            self._active_work = work
+            try:
+                if await work:
+                    compacted_count += 1
+            except asyncio.CancelledError:
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling():
+                    if not work.done():
+                        work.cancel()
+                        await asyncio.gather(work, return_exceptions=True)
+                    raise
                 logger.info(
-                    "Idle auto-compacted conversation agent=%s conversation=%s through=%s messages=%d",
+                    "Idle compaction preempted for agent=%s conversation=%s; will retry when idle",
                     agent_key,
                     conversation.id,
-                    uncompacted[-1].id,
-                    len(uncompacted),
                 )
+                return compacted_count
             except ServiceError as error:
                 if error.status == 409:
                     logger.info(
@@ -511,4 +556,7 @@ class IdleCompactor:
                     conversation.id,
                     error,
                 )
+            finally:
+                if self._active_work is work:
+                    self._active_work = None
         return compacted_count
