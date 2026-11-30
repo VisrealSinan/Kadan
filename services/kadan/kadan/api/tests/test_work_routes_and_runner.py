@@ -19,19 +19,19 @@ TSUCHI_DIR = Path(__file__).resolve().parents[4] / "tsuchi"
 if str(TSUCHI_DIR) not in sys.path:
     sys.path.insert(0, str(TSUCHI_DIR))
 
-from tsuchi.config import Settings as TsuchiSettings  # noqa: E402
-from tsuchi.main import create_app as create_tsuchi_app  # noqa: E402
+from tsuchi.config import Settings as TsuchiSettings
+from tsuchi.main import create_app as create_tsuchi_app
 
-from kadan.api.config import Settings as KadanSettings  # noqa: E402
-from kadan.api.pydantic_models.work import (  # noqa: E402
+from kadan.api.config import Settings as KadanSettings
+from kadan.api.pydantic_models.work import (
     WorkProjectCreate,
     WorkThreadCreate,
 )
-from kadan.api.server import create_app as create_kadan_app  # noqa: E402
-from kadan.api.services import LocalServices  # noqa: E402
-from kadan.runner.tools import work as work_tools  # noqa: E402
-from kadan.work.client import WorkClient  # noqa: E402
-from kadan.work.contract import (  # noqa: E402
+from kadan.api.server import create_app as create_kadan_app
+from kadan.api.services import LocalServices
+from kadan.runner.tools import work as work_tools
+from kadan.work.client import WorkClient
+from kadan.work.contract import (
     HarnessAdapter,
     HarnessAuthStatus,
     HarnessAvailability,
@@ -40,8 +40,8 @@ from kadan.work.contract import (  # noqa: E402
     NormalizedEvent,
     SessionConfig,
 )
-from kadan.work.registry import HarnessRegistry  # noqa: E402
-from kadan.work.runner import WorkRunner  # noqa: E402
+from kadan.work.registry import HarnessRegistry
+from kadan.work.runner import WorkRunner
 
 
 class ScriptedHarnessSession(HarnessSession):
@@ -512,8 +512,6 @@ async def test_work_runner_streams_reasoning_in_place_and_finalizes_on_answer(tm
         await runner.close()
 
 
-
-
 class LongMarkdownHarnessSession(HarnessSession):
     def __init__(self, release_finish: asyncio.Event, text: str, chunk_size: int):
         self._release_finish = release_finish
@@ -526,11 +524,17 @@ class LongMarkdownHarnessSession(HarnessSession):
 
     async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
         yield NormalizedEvent(kind="session_started", session_id="markdown-sess-1")
-        for i in range(0, len(self._text), self._chunk_size):
+        half = max(self._chunk_size, len(self._text) // 2)
+        for i in range(0, half, self._chunk_size):
+            yield NormalizedEvent(
+                kind="text_delta",
+                text=self._text[i : min(i + self._chunk_size, half)],
+            )
+        await self._release_finish.wait()
+        for i in range(half, len(self._text), self._chunk_size):
             yield NormalizedEvent(
                 kind="text_delta", text=self._text[i : i + self._chunk_size]
             )
-        await self._release_finish.wait()
         yield NormalizedEvent(
             kind="turn_completed", text=self._text, terminal_status="completed"
         )
@@ -564,7 +568,9 @@ class LongMarkdownHarnessAdapter(ScriptedHarnessAdapter):
 
 
 @pytest.mark.anyio
-async def test_work_runner_streams_long_markdown_assistant_text_in_place_and_finalizes(tmp_path):
+async def test_work_runner_streams_long_markdown_assistant_text_in_place_and_finalizes(
+    tmp_path,
+):
     tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
     transport = httpx.ASGITransport(app=tsuchi_app)
 
@@ -576,18 +582,30 @@ async def test_work_runner_streams_long_markdown_assistant_text_in_place_and_fin
         "# Release notes\n\n"
         "## Summary\n"
         "This is a long Markdown document streamed in small chunks. It contains a fenced\n"
-        "code block, a table, and a checklist so it spans several 240+ character flush windows.\n\n"
+        "code block, a multi-row table and a checklist so it spans several 240+ character\n"
+        "flush windows. It stays intact no matter how the chunks split.\n\n"
         "```python\n"
         "print('hello')\n"
         "```\n\n"
-        "| Column | Value |\n"
-        "| --- | --- |\n"
-        "| a | b |\n"
-        "| c | d |\n\n"
+        "| Column | Value | Status | Notes |\n"
+        "| --- | --- | --- | --- |\n"
+        "| a | b | done | row one |\n"
+        "| c | d | pending | row two |\n"
+        "| e | f | done | row three |\n"
+        "| g | h | pending | row four |\n"
+        "| i | j | done | row five |\n"
+        "| k | l | pending | row six |\n"
+        "| m | n | done | row seven |\n"
+        "| o | p | pending | row eight |\n"
+        "| q | r | done | row nine |\n"
+        "| s | t | pending | row ten |\n"
+        "| u | v | done | row eleven |\n"
+        "| w | x | pending | row twelve |\n\n"
         "- [x] ship it\n"
         "- [ ] verify in production\n"
         "- [ ] write the follow-up notes\n"
     )
+    assert len(full_text) >= 600
     adapter = LongMarkdownHarnessAdapter(release_finish, full_text, chunk_size=40)
     registry = HarnessRegistry([adapter])
 
@@ -613,18 +631,24 @@ async def test_work_runner_streams_long_markdown_assistant_text_in_place_and_fin
         await runner.reconcile_once()
 
         live_assistant = []
-        for _ in range(100):
+        for _ in range(120):
             detail = await services.work.get_thread_detail(thread.id)
             live_assistant = [
                 item for item in detail.activity if item.kind == "assistant_message"
             ]
-            if live_assistant and len(live_assistant[0].text) >= 200:
+            if (
+                live_assistant
+                and live_assistant[0].data.get("streaming") is True
+                and len(live_assistant[0].text) >= 240
+            ):
                 break
             await asyncio.sleep(0.05)
 
         assert len(live_assistant) == 1
         assert live_assistant[0].data.get("streaming") is True
-        assert "Release notes" in live_assistant[0].text
+        live_text = live_assistant[0].text
+        assert 0 < len(live_text) < len(full_text)
+        assert full_text.startswith(live_text)
 
         release_finish.set()
         for _ in range(60):
@@ -654,7 +678,7 @@ class SplitStreamHarnessSession(HarnessSession):
 
     async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
         yield NormalizedEvent(kind="session_started", session_id=self._sid)
-        yield NormalizedEvent(kind="text_delta", text="First part. ")
+        yield NormalizedEvent(kind="text_delta", text="Checking files...")
         yield NormalizedEvent(
             kind="tool_call",
             call_id="call-1",
@@ -662,10 +686,17 @@ class SplitStreamHarnessSession(HarnessSession):
             text="Running tests",
             arguments={"command": "pytest"},
         )
-        yield NormalizedEvent(kind="text_delta", text="Second part.")
+        yield NormalizedEvent(
+            kind="tool_result",
+            call_id="call-1",
+            tool_name="bash",
+            text="tests passed",
+            is_error=False,
+        )
+        yield NormalizedEvent(kind="text_delta", text="All done.")
         yield NormalizedEvent(
             kind="turn_completed",
-            text="First part. Second part.",
+            text="Checking files...All done.",
             terminal_status="completed",
         )
 
@@ -727,16 +758,25 @@ async def test_work_runner_splits_assistant_messages_across_tool_calls(tmp_path)
 
         assert detail.thread.run_status == "completed"
 
-        assistant = [item for item in detail.activity if item.kind == "assistant_message"]
+        assistant = [
+            item for item in detail.activity if item.kind == "assistant_message"
+        ]
         assert len(assistant) == 2
-        assert assistant[0].text == "First part. "
-        assert assistant[1].text == "Second part."
+        assert assistant[0].text == "Checking files..."
+        assert assistant[1].text == "All done."
         assert assistant[0].data == {}
         assert assistant[1].data == {}
 
-        tool_calls = [item for item in detail.activity if item.kind == "tool_call"]
-        assert len(tool_calls) == 1
-        assert tool_calls[0].text == "Running tests"
+        tool_events = [
+            item
+            for item in detail.activity
+            if item.kind in {"tool_call", "tool_result"}
+        ]
+        assert [item.kind for item in tool_events] == ["tool_call", "tool_result"]
+        assert assistant[0].position < tool_events[0].position
+        assert tool_events[1].position < assistant[1].position
+        assert tool_events[0].data.get("call_id") == "call-1"
+        assert tool_events[1].data.get("call_id") == "call-1"
 
         await runner.close()
 
@@ -750,14 +790,14 @@ class ReconcileHarnessSession(HarnessSession):
         return self._sid
 
     async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
+        full_text = "Answer: " + "This is the reconciled final answer. " * 14
         yield NormalizedEvent(kind="session_started", session_id=self._sid)
-        yield NormalizedEvent(kind="text_delta", text="partial streamed answer…")
-        yield NormalizedEvent(
-            kind="assistant_message", text="Final reconciled answer."
-        )
+        for i in range(0, len(full_text), 64):
+            yield NormalizedEvent(kind="text_delta", text=full_text[i : i + 64])
+        yield NormalizedEvent(kind="assistant_message", text=full_text)
         yield NormalizedEvent(
             kind="turn_completed",
-            text="Final reconciled answer.",
+            text=full_text,
             terminal_status="completed",
         )
 
@@ -782,7 +822,9 @@ class ReconcileHarnessAdapter(ScriptedHarnessAdapter):
 
 
 @pytest.mark.anyio
-async def test_work_runner_reconciles_streamed_text_delta_with_final_assistant_message(tmp_path):
+async def test_work_runner_reconciles_streamed_text_delta_with_final_assistant_message(
+    tmp_path,
+):
     tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
     transport = httpx.ASGITransport(app=tsuchi_app)
 
@@ -819,9 +861,13 @@ async def test_work_runner_reconciles_streamed_text_delta_with_final_assistant_m
 
         assert detail.thread.run_status == "completed"
 
-        assistant = [item for item in detail.activity if item.kind == "assistant_message"]
+        assistant = [
+            item for item in detail.activity if item.kind == "assistant_message"
+        ]
         assert len(assistant) == 1
-        assert assistant[0].text == "Final reconciled answer."
+        assert assistant[0].text == (
+            "Answer: " + "This is the reconciled final answer. " * 14
+        )
         assert assistant[0].data == {}
 
         await runner.close()
@@ -829,7 +875,6 @@ async def test_work_runner_reconciles_streamed_text_delta_with_final_assistant_m
 
 @pytest.mark.anyio
 async def test_work_thread_detail_returns_latest_activity_tail_and_pages_earlier(
-
     tmp_path,
 ):
     tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
