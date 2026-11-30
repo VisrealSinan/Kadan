@@ -1307,7 +1307,7 @@ template <bool IsF32>
 __global__ void inkling_ctrl_down_decode_kernel(CtrlDecodeArgs args) {
     __shared__ float s_red[8];
     __shared__ Q8Block s_x[IsF32 ? 1 : 144];
-    __shared__ float s_f[IsF32 ? 4608 : 1];
+    __shared__ __align__(16) float s_f[IsF32 ? 4608 : 1];
     const unsigned k = blockIdx.y;
     const unsigned t = threadIdx.x;
     const unsigned warp = t >> 5;
@@ -1392,7 +1392,7 @@ __global__ void inkling_ctrl_up_blend_decode_kernel(CtrlDecodeArgs args) {
     static_assert(G::loop_gate_rank == 64);
     constexpr unsigned kGateBlocks = unsigned(G::loop_gate_rank >> 5);  // 2
     __shared__ Q8Block s_gq[kGateBlocks];
-    __shared__ float s_gf[G::loop_gate_rank];
+    __shared__ __align__(16) float s_gf[G::loop_gate_rank];
     const unsigned k = blockIdx.y;
     const unsigned t = threadIdx.x;
     const unsigned warp = t >> 5;
@@ -1929,7 +1929,7 @@ __global__ void inkling_decode_attention_q8_kernel(
     __shared__ float s_rel_q[GQA][G::n_rel];
     __shared__ float s_wm[GQA][warps];
     __shared__ float s_wl[GQA][warps];
-    __shared__ float s_wacc[GQA][warps][dim];
+    __shared__ __align__(16) float s_wacc[GQA][warps][dim];
 
     if (threadIdx.x < GQA * G::n_rel) {
         const unsigned g = threadIdx.x / G::n_rel;
