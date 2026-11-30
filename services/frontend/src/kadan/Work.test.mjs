@@ -981,3 +981,90 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
     JSON.stringify({ reasoning_effort: "xhigh", permission_mode: "full_auto" }),
   );
 });
+
+test("mergeWorkActivity orders by position and WorkThreadView offers Show earlier activity when tail-windowed", async () => {
+  const merged = work.mergeWorkActivity(
+    [
+      { id: "a1", position: 100, kind: "user_message", text: "Earlier", data: {} },
+      { id: "a2", position: 250, kind: "reasoning", text: "Old streaming", data: { streaming: true } },
+    ],
+    [
+      { id: "a2", position: 250, kind: "reasoning", text: "Final reasoning", data: {} },
+      { id: "a3", position: 350, kind: "assistant_message", text: "Latest reply", data: {} },
+    ],
+  );
+  assert.equal(
+    JSON.stringify(Array.from(merged, i => [i.id, i.position, i.text])),
+    JSON.stringify([
+      ["a1", 100, "Earlier"],
+      ["a2", 250, "Final reasoning"],
+      ["a3", 350, "Latest reply"],
+    ]),
+  );
+
+  const jsx = (type, props) => ({ type, props });
+  const loadedPages = [];
+  const detail = {
+    thread: {
+      id: "thr-long",
+      project_id: "proj-1",
+      title: "Long Claude thread",
+      harness: "claude",
+      model: "claude-opus-5-5",
+      run_status: "completed",
+      bucket: "default",
+      snoozed_until: null,
+      pending_requests: [],
+      version: 10,
+    },
+    project: { id: "proj-1", title: "Videos", root_path: "/repo", version: 1 },
+    runs: [],
+    activity: [
+      { id: "a249", position: 249, kind: "assistant_message", text: "Middle", data: {} },
+      { id: "a548", position: 548, kind: "assistant_message", text: "Newest", data: {} },
+    ],
+  };
+  const states = [detail, [], [], "", "", false, false, "", "", false, "", false, [], false];
+  let idx = 0;
+
+  const WorkThreadView = loadTs("./WorkThreadView.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useRef: current => ({ current }),
+      useState: initial => {
+        const i = idx++;
+        const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
+        return [val, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+    "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+    "./work": {
+      ...work,
+      listWorkActivity: async (id, params) => {
+        loadedPages.push({ id, params });
+        return [{ id: "a49", position: 49, kind: "user_message", text: "Older", data: {} }];
+      },
+    },
+  }).default;
+
+  const tree = WorkThreadView({ threadId: "thr-long", onChanged() {}, onDeleted() {} });
+  const loadBtn = elements(tree).find(
+    n => n.type === "button" && n.props?.className === "work-load-earlier",
+  );
+  assert.ok(loadBtn);
+  assert.equal(textOf(loadBtn), "Show earlier activity");
+  loadBtn.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(loadedPages.length, 1);
+  assert.equal(loadedPages[0].id, "thr-long");
+  assert.equal(loadedPages[0].params.before_position, 249);
+  assert.equal(loadedPages[0].params.limit, 200);
+});

@@ -458,3 +458,51 @@ def test_work_settings_defaults_to_full_auto_and_persists(client):
         "/api/work/settings", json={"default_permission_mode": "unknown"}
     )
     assert invalid.status_code == 422
+
+
+def test_work_activity_supports_tail_and_before_position_pagination(client):
+    project = client.post(
+        "/api/work/projects",
+        json={"title": "Long", "root_path": "/tmp/long"},
+    ).json()
+    thread = client.post(
+        "/api/work/threads",
+        json={
+            "project_id": project["id"],
+            "title": "Long thread",
+            "harness": "claude",
+        },
+    ).json()
+    thread_id = thread["id"]
+
+    items = [
+        {"id": f"item-{i}", "kind": "status", "text": f"Step {i}"} for i in range(350)
+    ]
+    res = client.post(f"/api/work/threads/{thread_id}/activity", json=items)
+    assert res.status_code == 201
+
+    # Default query remains forward-ordered from the start.
+    first_page = client.get(
+        f"/api/work/threads/{thread_id}/activity", params={"limit": 50}
+    ).json()
+    assert [row["position"] for row in first_page] == list(range(50))
+
+    # tail=true returns the latest N items in ascending position order.
+    tail_page = client.get(
+        f"/api/work/threads/{thread_id}/activity",
+        params={"tail": "true", "limit": 100},
+    ).json()
+    assert [row["position"] for row in tail_page] == list(range(250, 350))
+
+    # before_position pages backward cleanly in ascending position order.
+    earlier = client.get(
+        f"/api/work/threads/{thread_id}/activity",
+        params={"before_position": 250, "limit": 100},
+    ).json()
+    assert [row["position"] for row in earlier] == list(range(150, 250))
+
+    oldest = client.get(
+        f"/api/work/threads/{thread_id}/activity",
+        params={"before_position": 20, "limit": 100},
+    ).json()
+    assert [row["position"] for row in oldest] == list(range(20))

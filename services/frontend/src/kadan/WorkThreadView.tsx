@@ -39,8 +39,10 @@ import {
   getWorkThreadDetail,
   interruptWorkThread,
   isThreadActive,
+  listWorkActivity,
   listWorkHarnesses,
   listWorkProjects,
+  mergeWorkActivity,
   organizeWorkThread,
   pendingRequestsFor,
   permissionModeOf,
@@ -360,6 +362,8 @@ export default function WorkThreadView({
   const [selectedOptions, setSelectedOptions] = useState<Record<string, unknown>>(() => readOptions());
   const [defaultPermissionMode, setDefaultPermissionMode] =
     useState<WorkPermissionMode>("full_auto");
+  const [earlierActivity, setEarlierActivity] = useState<WorkActivityItem[]>([]);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(
@@ -380,6 +384,7 @@ export default function WorkThreadView({
   );
 
   useEffect(() => {
+    setEarlierActivity([]);
     if (isNew) {
       setDetail(null);
       setSelectedOptions((prev) => {
@@ -437,12 +442,15 @@ export default function WorkThreadView({
     return () => clearInterval(timer);
   }, [isNew, active, load]);
 
-  const activityCount = detail?.activity.length ?? 0;
-  const lastActivityTextLength = detail?.activity[activityCount - 1]?.text.length ?? 0;
+  const lastActivity = detail?.activity[detail.activity.length - 1] ?? null;
+  const lastActivityScrollKey = lastActivity
+    ? `${lastActivity.id}:${lastActivity.position ?? ""}:${lastActivity.text.length}`
+    : "";
 
   useEffect(() => {
+    if (!lastActivityScrollKey) return;
     feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [activityCount, lastActivityTextLength]);
+  }, [lastActivityScrollKey]);
 
   function handleSelectImages(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -714,9 +722,32 @@ export default function WorkThreadView({
 
   const thread = detail?.thread ?? null;
   const project = detail?.project ?? projects.find((p) => p.id === selectedProjectId) ?? null;
-  const rawActivity = detail?.activity ?? [];
+  const rawActivity = mergeWorkActivity(earlierActivity, detail?.activity ?? []);
+  const earliestPosition =
+    rawActivity.length > 0 && typeof rawActivity[0]?.position === "number"
+      ? rawActivity[0].position
+      : 0;
   const contextUsage = extractContextUsage(rawActivity);
   const activity = coalesceWorkActivity(rawActivity);
+
+  async function handleLoadEarlier() {
+    if (!threadId || loadingEarlier || earliestPosition <= 0) return;
+    setLoadingEarlier(true);
+    setError("");
+    try {
+      const older = await listWorkActivity(threadId, {
+        before_position: earliestPosition,
+        limit: 200,
+      });
+      if (older.length > 0) {
+        setEarlierActivity((prev) => mergeWorkActivity(older, prev));
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }
   const pending = thread ? pendingRequestsFor(thread) : [];
   const isRunning = active && thread?.run_status !== "waiting";
 
@@ -1127,6 +1158,16 @@ export default function WorkThreadView({
 
       <div className="work-activity-feed">
         <div className="work-activity-inner">
+          {earliestPosition > 0 && (
+            <button
+              type="button"
+              className="work-load-earlier"
+              disabled={loadingEarlier}
+              onClick={() => void handleLoadEarlier()}
+            >
+              {loadingEarlier ? "Loading earlier activity…" : "Show earlier activity"}
+            </button>
+          )}
           {activity.length === 0 ? (
             <p className="work-empty-feed">Send a message below to get started.</p>
           ) : (

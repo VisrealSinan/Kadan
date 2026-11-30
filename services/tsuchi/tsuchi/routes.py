@@ -1125,10 +1125,16 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     def list_work_activity(
         thread_id: UUID,
         after_position: int = -1,
+        before_position: int | None = None,
+        tail: bool = False,
         limit: Annotated[int, Query(ge=1, le=500)] = 200,
     ):
         return repository.list_work_activity(
-            thread_id, after_position=after_position, limit=limit
+            thread_id,
+            after_position=after_position,
+            before_position=before_position,
+            tail=tail,
+            limit=limit,
         )
 
     @router.post(

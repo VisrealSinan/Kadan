@@ -4240,6 +4240,24 @@ dialog.persona-modal {
   color: var(--faint);
   text-align: center;
 }
+.work-load-earlier {
+  align-self: center;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.work-load-earlier:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.work-load-earlier:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 .work-item {
   min-width: 0;
   animation: rise 260ms var(--out);

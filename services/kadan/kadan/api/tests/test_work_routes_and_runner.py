@@ -510,3 +510,88 @@ async def test_work_runner_streams_reasoning_in_place_and_finalizes_on_answer(tm
         assert final_reasoning[0].data == {}
 
         await runner.close()
+
+
+@pytest.mark.anyio
+async def test_work_thread_detail_returns_latest_activity_tail_and_pages_earlier(
+    tmp_path,
+):
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    transport = httpx.ASGITransport(app=tsuchi_app)
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=transport, base_url="http://tsuchi") as client,
+    ):
+        services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
+        services.work = WorkClient(
+            services, registry=HarnessRegistry([ScriptedHarnessAdapter()])
+        )
+        project = await services.work.create_project(
+            WorkProjectCreate(title="Repo", root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                title="Long Claude thread",
+                harness="codex",
+            )
+        )
+        await services.json_request(
+            "Tsuchi",
+            "POST",
+            f"/api/work/threads/{thread.id}/activity",
+            json=[
+                {"id": f"ev-{i}", "kind": "status", "text": f"Event {i}"}
+                for i in range(360)
+            ],
+        )
+
+        # Thread detail returns the latest 300 rows (60..359), never frozen at 0..299.
+        detail = await services.work.get_thread_detail(thread.id)
+        assert len(detail.activity) == 300
+        assert detail.activity[0].position == 60
+        assert detail.activity[-1].position == 359
+
+        # Earlier pages load items strictly before position 60.
+        earlier = await services.work.list_activity(
+            thread.id, before_position=60, limit=100
+        )
+        assert [item.position for item in earlier] == list(range(60))
+
+        # Backwards-compat fallback: simulate an older Tsuchi that ignores `tail` and
+        # `before_position` and always returns forward pages from position 0.
+        all_rows = [
+            {
+                "id": f"legacy-{i}",
+                "thread_id": str(thread.id),
+                "position": i,
+                "run_id": None,
+                "kind": "status",
+                "text": f"Legacy {i}",
+                "data": {},
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+            for i in range(360)
+        ]
+
+        class LegacyTsuchiServices:
+            async def json_request(self, service, method, path, *, params=None, **kw):
+                assert service == "Tsuchi"
+                after = int((params or {}).get("after_position", -1))
+                limit = int((params or {}).get("limit", 200))
+                return [r for r in all_rows if r["position"] > after][:limit]
+
+        legacy_work = WorkClient(
+            LegacyTsuchiServices(),  # type: ignore[arg-type]
+            registry=HarnessRegistry([ScriptedHarnessAdapter()]),
+        )
+        legacy_tail = await legacy_work.list_activity(thread.id, tail=True, limit=100)
+        assert [item.position for item in legacy_tail] == list(range(260, 360))
+
+        legacy_before = await legacy_work.list_activity(
+            thread.id, before_position=260, limit=100
+        )
+        assert [item.position for item in legacy_before] == list(range(160, 260))

@@ -5352,15 +5352,36 @@ class Repository:
         thread_id: UUID,
         *,
         after_position: int = -1,
+        before_position: int | None = None,
+        tail: bool = False,
         limit: int = 200,
     ) -> list[WorkActivityItem]:
         with self.connect() as db:
             self._work_thread(db, thread_id)
-            rows = db.execute(
-                "SELECT data FROM work_activity WHERE thread_id = ? AND position > ? "
-                "ORDER BY position ASC LIMIT ?",
-                (str(thread_id), after_position, limit),
-            )
+            if before_position is not None:
+                rows = db.execute(
+                    "SELECT data FROM ("
+                    "  SELECT position, data FROM work_activity "
+                    "  WHERE thread_id = ? AND position < ? "
+                    "  ORDER BY position DESC LIMIT ?"
+                    ") ORDER BY position ASC",
+                    (str(thread_id), before_position, limit),
+                )
+            elif tail and after_position < 0:
+                rows = db.execute(
+                    "SELECT data FROM ("
+                    "  SELECT position, data FROM work_activity "
+                    "  WHERE thread_id = ? "
+                    "  ORDER BY position DESC LIMIT ?"
+                    ") ORDER BY position ASC",
+                    (str(thread_id), limit),
+                )
+            else:
+                rows = db.execute(
+                    "SELECT data FROM work_activity WHERE thread_id = ? AND position > ? "
+                    "ORDER BY position ASC LIMIT ?",
+                    (str(thread_id), after_position, limit),
+                )
             return [WorkActivityItem.model_validate_json(row[0]) for row in rows]
 
     def list_work_harnesses(self) -> list[WorkHarnessConfig]:

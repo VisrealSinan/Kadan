@@ -262,17 +262,12 @@ class WorkClient:
         runs_raw = await self.services.json_request(
             "Tsuchi", "GET", f"/api/work/threads/{thread_id}/runs"
         )
-        activity_raw = await self.services.json_request(
-            "Tsuchi",
-            "GET",
-            f"/api/work/threads/{thread_id}/activity",
-            params={"limit": activity_limit},
-        )
+        activity = await self.list_activity(thread_id, tail=True, limit=activity_limit)
         return WorkThreadDetail(
             thread=thread,
             project=project,
             runs=[WorkRun.model_validate(r) for r in runs_raw],
-            activity=[WorkActivityItem.model_validate(a) for a in activity_raw],
+            activity=activity,
         )
 
     async def create_thread(
@@ -437,15 +432,86 @@ class WorkClient:
         thread_id: UUID,
         *,
         after_position: int = -1,
+        before_position: int | None = None,
+        tail: bool = False,
         limit: int = 200,
     ) -> list[WorkActivityItem]:
+        params: dict[str, Any] = {"after_position": after_position, "limit": limit}
+        if before_position is not None:
+            params["before_position"] = before_position
+        if tail:
+            params["tail"] = "true"
         rows = await self.services.json_request(
             "Tsuchi",
             "GET",
             f"/api/work/threads/{thread_id}/activity",
-            params={"after_position": after_position, "limit": limit},
+            params=params,
         )
-        return [WorkActivityItem.model_validate(row) for row in rows]
+        items = [WorkActivityItem.model_validate(row) for row in rows]
+
+        # Backwards-compatibility fallback when talking to an older Tsuchi
+        # server that ignores `tail` or `before_position` and always returns
+        # items from the start (`position > -1 ORDER BY position ASC`).
+        if before_position is not None:
+            old_tsuchi = bool(items) and (
+                any(item.position >= before_position for item in items)
+                or (
+                    len(items) == limit
+                    and items[0].position == 0
+                    and items[-1].position < before_position - 1
+                )
+            )
+            if old_tsuchi:
+                collected = [item for item in items if item.position < before_position]
+                cursor = items[-1].position
+                while cursor < before_position - 1:
+                    next_rows = await self.services.json_request(
+                        "Tsuchi",
+                        "GET",
+                        f"/api/work/threads/{thread_id}/activity",
+                        params={"after_position": cursor, "limit": 500},
+                    )
+                    batch = [WorkActivityItem.model_validate(row) for row in next_rows]
+                    if not batch:
+                        break
+                    collected.extend(
+                        item for item in batch if item.position < before_position
+                    )
+                    if len(collected) > limit:
+                        collected = collected[-limit:]
+                    cursor = batch[-1].position
+                    if len(batch) < 500 or cursor >= before_position - 1:
+                        break
+                return collected[-limit:]
+            return items
+
+        if (
+            tail
+            and after_position < 0
+            and len(items) == limit
+            and items[0].position == 0
+        ):
+            collected = list(items)
+            cursor = items[-1].position
+            while True:
+                next_rows = await self.services.json_request(
+                    "Tsuchi",
+                    "GET",
+                    f"/api/work/threads/{thread_id}/activity",
+                    params={"after_position": cursor, "limit": 500},
+                )
+                batch = [WorkActivityItem.model_validate(row) for row in next_rows]
+                if not batch:
+                    break
+                collected.extend(batch)
+                if len(collected) > limit:
+                    collected = collected[-limit:]
+                cursor = batch[-1].position
+                if len(batch) < 500:
+                    break
+            return collected[-limit:]
+
+        return items
 
     async def wake_snoozed(self) -> list[WorkThread]:
         rows = await self.services.json_request(

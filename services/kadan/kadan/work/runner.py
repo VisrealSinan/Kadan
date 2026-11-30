@@ -745,7 +745,7 @@ class WorkRunner:
                     )
                 elif event.kind == "turn_completed":
                     await flush_buffers()
-                    if event.text and not final_text:
+                    if event.text:
                         final_text = event.text
                     final_status = event.terminal_status or "completed"
                     error_msg = event.error

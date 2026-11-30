@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -124,6 +125,42 @@ def _claude_permission_mode(mode: str) -> str:
     return "default"
 
 
+_BG_BASH_RE = re.compile(r"^Command running in background with ID:\s*([^\s.]+)")
+_BG_MONITOR_RE = re.compile(r"^Monitor started \(task\s+([^\s,)]+)")
+_TASK_NOTIF_ID_RE = re.compile(r"<task-id>([^<]+)</task-id>")
+_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "killed", "stopped"})
+
+
+def _is_orphan_notification(event: dict[str, Any]) -> bool:
+    if str(event.get("reason") or "").strip() == "worker_restart":
+        return True
+    task_id = str(event.get("task_id") or "").strip()
+    return task_id.startswith("__orphan_summary__")
+
+
+def _is_blocking_bg_task(entry: dict[str, Any]) -> bool:
+    task_id = str(entry.get("task_id") or "").strip()
+    if not task_id or task_id.startswith("__orphan_summary__"):
+        return False
+    if entry.get("ambient") or entry.get("awaited") or entry.get("off_host"):
+        return False
+    return entry.get("is_backgrounded") is not False
+
+
+def _extract_bg_task_from_tool_result(
+    tool_name: str | None, text: str
+) -> tuple[str, str] | None:
+    if tool_name == "Bash":
+        match = _BG_BASH_RE.match(text)
+        if match:
+            return match.group(1), "Background command"
+    elif tool_name == "Monitor":
+        match = _BG_MONITOR_RE.match(text)
+        if match:
+            return match.group(1), "Monitor"
+    return None
+
+
 class ClaudeHarnessSession(HarnessSession):
     """Live Claude Code `stream-json` coding session."""
 
@@ -210,6 +247,16 @@ class ClaudeHarnessSession(HarnessSession):
         final_text = ""
         announced_session = False
         streamed_thinking = False
+        saw_turn_output = False
+        saw_startup_orphan = False
+        ignored_empty_results = 0
+        deferred_empty_result: dict[str, Any] | None = None
+        waiting_for_background = False
+        last_wait_status = ""
+        active_bg_tasks: dict[str, str] = {}
+        active_bg_runs: dict[str, str | None] = {}
+        finished_bg_runs: set[tuple[str, str | None]] = set()
+        tool_calls_by_id: dict[str, tuple[str, str]] = {}
 
         while True:
             event = await transport.read_json()
@@ -219,6 +266,13 @@ class ClaudeHarnessSession(HarnessSession):
                         kind="turn_completed",
                         text=final_text,
                         terminal_status="interrupted",
+                    )
+                elif deferred_empty_result is not None and not saw_turn_output:
+                    yield NormalizedEvent(
+                        kind="turn_completed",
+                        text=final_text,
+                        terminal_status="completed",
+                        raw=deferred_empty_result,
                     )
                 else:
                     detail = await transport.error_summary()
@@ -242,6 +296,97 @@ class ClaudeHarnessSession(HarnessSession):
                 )
 
             ev_type = str(event.get("type") or "")
+
+            # Track Claude Code background tasks so the session stays alive until
+            # background commands, monitors, or subagents finish and report back.
+            if ev_type == "system":
+                subtype = str(event.get("subtype") or "")
+                if subtype == "background_tasks_changed":
+                    raw_tasks = event.get("tasks")
+                    if isinstance(raw_tasks, list):
+                        next_tasks: dict[str, str] = {}
+                        next_runs: dict[str, str | None] = {}
+                        for entry in raw_tasks:
+                            if not isinstance(entry, dict) or not _is_blocking_bg_task(
+                                entry
+                            ):
+                                continue
+                            tid = str(entry.get("task_id") or "").strip()
+                            rid = str(entry.get("run_id") or "").strip() or None
+                            if (tid, rid) in finished_bg_runs or (
+                                tid,
+                                None,
+                            ) in finished_bg_runs:
+                                continue
+                            next_tasks[tid] = str(
+                                entry.get("description") or tid
+                            ).strip()
+                            next_runs[tid] = rid
+                        active_bg_tasks = next_tasks
+                        active_bg_runs = next_runs
+                elif subtype == "task_started":
+                    tid = str(event.get("task_id") or "").strip()
+                    rid = str(event.get("run_id") or "").strip() or None
+                    if tid and _is_blocking_bg_task(event):
+                        finished_bg_runs.discard((tid, rid))
+                        finished_bg_runs.discard((tid, None))
+                        active_bg_tasks[tid] = str(
+                            event.get("description") or tid
+                        ).strip()
+                        active_bg_runs[tid] = rid
+                elif subtype == "task_updated":
+                    tid = str(event.get("task_id") or "").strip()
+                    rid = str(event.get("run_id") or "").strip() or None
+                    patch = (
+                        event.get("patch")
+                        if isinstance(event.get("patch"), dict)
+                        else {}
+                    )
+                    if tid and patch:
+                        patch_status = str(patch.get("status") or "").lower()
+                        if patch_status in _TERMINAL_TASK_STATUSES:
+                            finished_bg_runs.add((tid, rid))
+                            if rid is None:
+                                finished_bg_runs.add((tid, active_bg_runs.get(tid)))
+                            active_bg_tasks.pop(tid, None)
+                            active_bg_runs.pop(tid, None)
+                        elif patch.get("is_backgrounded") is True and not event.get(
+                            "ambient"
+                        ):
+                            finished_bg_runs.discard((tid, rid))
+                            finished_bg_runs.discard((tid, None))
+                            desc = str(
+                                patch.get("description")
+                                or active_bg_tasks.get(tid)
+                                or tid
+                            ).strip()
+                            active_bg_tasks[tid] = desc
+                            active_bg_runs[tid] = rid
+                        elif tid in active_bg_tasks and isinstance(
+                            patch.get("description"), str
+                        ):
+                            desc = patch["description"].strip()
+                            if desc:
+                                active_bg_tasks[tid] = desc
+                elif subtype == "task_notification":
+                    if _is_orphan_notification(event):
+                        saw_startup_orphan = True
+                    else:
+                        tid = str(event.get("task_id") or "").strip()
+                        rid = str(event.get("run_id") or "").strip() or None
+                        was_tracked = False
+                        if tid:
+                            finished_bg_runs.add((tid, rid))
+                            if rid is None:
+                                finished_bg_runs.add((tid, active_bg_runs.get(tid)))
+                            was_tracked = active_bg_tasks.pop(tid, None) is not None
+                            active_bg_runs.pop(tid, None)
+                        summary = str(event.get("summary") or "").strip()
+                        if summary and (waiting_for_background or was_tracked):
+                            yield NormalizedEvent(
+                                kind="status", text=summary, raw=event
+                            )
+                continue
 
             # Interactive permission approval / user question control requests.
             if ev_type == "control_request":
@@ -340,11 +485,13 @@ class ClaudeHarnessSession(HarnessSession):
                     if delta_type == "text_delta":
                         chunk = str(delta.get("text") or "")
                         if chunk:
+                            saw_turn_output = True
                             final_text += chunk
                             yield NormalizedEvent(kind="text_delta", text=chunk)
                     elif delta_type == "thinking_delta":
                         chunk = str(delta.get("thinking") or "")
                         if chunk:
+                            saw_turn_output = True
                             streamed_thinking = True
                             yield NormalizedEvent(kind="reasoning_delta", text=chunk)
                 continue
@@ -364,24 +511,33 @@ class ClaudeHarnessSession(HarnessSession):
                         if ptype == "thinking" and not streamed_thinking:
                             thinking_text = part.get("thinking")
                             if isinstance(thinking_text, str) and thinking_text:
+                                saw_turn_output = True
                                 yield NormalizedEvent(
                                     kind="reasoning_delta", text=thinking_text
                                 )
                         elif ptype == "text" and isinstance(part.get("text"), str):
+                            saw_turn_output = True
                             final_text = part["text"]
                             yield NormalizedEvent(
                                 kind="assistant_message", text=part["text"]
                             )
                         elif ptype == "tool_use":
+                            saw_turn_output = True
                             name = str(part.get("name") or "tool")
+                            call_id = str(part.get("id") or "")
                             inp = (
                                 part.get("input")
                                 if isinstance(part.get("input"), dict)
                                 else {}
                             )
+                            if call_id:
+                                desc = str(
+                                    inp.get("description") or inp.get("command") or name
+                                ).strip()
+                                tool_calls_by_id[call_id] = (name, desc)
                             yield NormalizedEvent(
                                 kind="tool_call",
-                                call_id=str(part.get("id") or ""),
+                                call_id=call_id,
                                 tool_name=name,
                                 arguments=inp,
                                 raw=part,
@@ -406,17 +562,49 @@ class ClaudeHarnessSession(HarnessSession):
                     else {}
                 )
                 content = msg.get("content")
-                if isinstance(content, list):
+                if isinstance(content, str) and "<task-notification>" in content:
+                    if "__orphan_summary__" in content:
+                        saw_startup_orphan = True
+                    else:
+                        for tid in _TASK_NOTIF_ID_RE.findall(content):
+                            tid = tid.strip()
+                            if tid:
+                                finished_bg_runs.add((tid, None))
+                                finished_bg_runs.add((tid, active_bg_runs.get(tid)))
+                                active_bg_tasks.pop(tid, None)
+                                active_bg_runs.pop(tid, None)
+                elif isinstance(content, list):
                     for part in content:
                         if isinstance(part, dict) and part.get("type") == "tool_result":
+                            call_id = str(part.get("tool_use_id") or "")
                             raw_out = part.get("content", "")
                             if not isinstance(raw_out, str):
                                 raw_out = json.dumps(raw_out, ensure_ascii=False)
+                            is_err_part = bool(part.get("is_error"))
+                            if not is_err_part:
+                                tool_meta = tool_calls_by_id.get(call_id)
+                                tool_name = tool_meta[0] if tool_meta else None
+                                fallback_bg = _extract_bg_task_from_tool_result(
+                                    tool_name, raw_out
+                                )
+                                if fallback_bg is not None:
+                                    bg_tid, default_label = fallback_bg
+                                    if (bg_tid, None) not in finished_bg_runs and (
+                                        bg_tid,
+                                        active_bg_runs.get(bg_tid),
+                                    ) not in finished_bg_runs:
+                                        desc = (
+                                            tool_meta[1]
+                                            if tool_meta and tool_meta[1]
+                                            else default_label
+                                        )
+                                        active_bg_tasks.setdefault(bg_tid, desc)
+                                        active_bg_runs.setdefault(bg_tid, None)
                             yield NormalizedEvent(
                                 kind="tool_result",
-                                call_id=str(part.get("tool_use_id") or ""),
+                                call_id=call_id,
                                 text=raw_out[:8000],
-                                is_error=bool(part.get("is_error")),
+                                is_error=is_err_part,
                                 raw=part,
                             )
                 continue
@@ -428,24 +616,84 @@ class ClaudeHarnessSession(HarnessSession):
                 if res_text and not final_text:
                     final_text = res_text
                 if self._interrupted or subtype in {"interrupted", "cancelled"}:
-                    terminal = "interrupted"
-                    err_text = None
-                elif is_err:
-                    terminal = "failed"
+                    yield NormalizedEvent(
+                        kind="turn_completed",
+                        text=final_text,
+                        terminal_status="interrupted",
+                        error=None,
+                        raw=event,
+                    )
+                    return
+                if is_err:
                     err_text = res_text or str(
                         event.get("errors") or "Claude Code turn failed."
                     )
-                else:
-                    terminal = "completed"
-                    err_text = None
+                    yield NormalizedEvent(
+                        kind="turn_completed",
+                        text=final_text,
+                        terminal_status="failed",
+                        error=err_text,
+                        raw=event,
+                    )
+                    return
+
+                # Ignore empty zero-turn results emitted for startup orphan-task
+                # notifications (`queueTranscriptOnly`) before Claude processes
+                # the actual user prompt queued on stdin.
+                num_turns = event.get("num_turns")
+                if (
+                    not saw_turn_output
+                    and not res_text
+                    and not active_bg_tasks
+                    and (num_turns == 0 or saw_startup_orphan)
+                    and ignored_empty_results < 3
+                ):
+                    ignored_empty_results += 1
+                    deferred_empty_result = event
+                    continue
+
+                # Keep the Claude process alive while in-process background tasks
+                # (Bash `run_in_background`, Monitor, or background agents) are
+                # still running so teardown does not kill them and their callbacks
+                # wake Claude inside this session.
+                if active_bg_tasks:
+                    waiting_for_background = True
+                    final_text = ""
+                    descriptions = list(active_bg_tasks.values())
+                    if len(descriptions) == 1:
+                        wait_msg = f"Waiting for background task: {descriptions[0]}"
+                    else:
+                        wait_msg = (
+                            f"Waiting for {len(descriptions)} background tasks: "
+                            + ", ".join(descriptions[:3])
+                        )
+                    if wait_msg != last_wait_status:
+                        last_wait_status = wait_msg
+                        yield NormalizedEvent(kind="status", text=wait_msg, raw=event)
+                    continue
+
                 yield NormalizedEvent(
                     kind="turn_completed",
                     text=final_text,
-                    terminal_status=terminal,
-                    error=err_text,
+                    terminal_status="completed",
+                    error=None,
                     raw=event,
                 )
                 return
+
+    async def steer(self, prompt: str) -> bool:
+        if self._transport is None or self._interrupted:
+            return False
+        try:
+            await self._transport.write_json(
+                {
+                    "type": "user",
+                    "message": {"role": "user", "content": prompt},
+                }
+            )
+        except (HarnessError, OSError):
+            return False
+        return True
 
     async def interrupt(self) -> None:
         self._interrupted = True
@@ -658,7 +906,7 @@ class ClaudeHarnessAdapter(HarnessAdapter):
             auth=auth,
             models=models,
             default_model=default_model,
-            supports_steer=False,
+            supports_steer=True,
             supports_resume=True,
             supports_approvals=True,
             supports_questions=True,

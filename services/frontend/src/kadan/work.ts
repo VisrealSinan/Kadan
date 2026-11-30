@@ -215,6 +215,34 @@ export function formatCompactTokens(tokens: number): string {
   return String(Math.round(tokens));
 }
 
+/** Merge existing and incoming activity slices by id, ordered by position ascending. */
+export function mergeWorkActivity(
+  existing: WorkActivityItem[],
+  incoming: WorkActivityItem[],
+): WorkActivityItem[] {
+  if (existing.length === 0) return incoming;
+  if (incoming.length === 0) return existing;
+  const byId = new Map<string, { item: WorkActivityItem; order: number }>();
+  let order = 0;
+  for (const item of existing) {
+    byId.set(item.id, { item, order: order++ });
+  }
+  for (const item of incoming) {
+    const prev = byId.get(item.id);
+    byId.set(item.id, { item, order: prev ? prev.order : order++ });
+  }
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => {
+    const posA = typeof a.item.position === "number" ? a.item.position : Number.NaN;
+    const posB = typeof b.item.position === "number" ? b.item.position : Number.NaN;
+    if (Number.isFinite(posA) && Number.isFinite(posB) && posA !== posB) {
+      return posA - posB;
+    }
+    return a.order - b.order;
+  });
+  return merged.map((entry) => entry.item);
+}
+
 /** Hide internal telemetry status rows and merge adjacent reasoning items from the same run. */
 export function coalesceWorkActivity(items: WorkActivityItem[]): WorkActivityItem[] {
   const result: WorkActivityItem[] = [];
@@ -420,6 +448,18 @@ export const createWorkThread = (body: {
 }) => api<WorkThread>("/work/threads", body, "POST");
 export const getWorkThreadDetail = (id: string) =>
   api<WorkThreadDetail>(`/work/threads/${encodeURIComponent(id)}`);
+export const listWorkActivity = (
+  id: string,
+  params?: { after_position?: number; before_position?: number; tail?: boolean; limit?: number },
+) => {
+  const query = new URLSearchParams();
+  if (params?.after_position !== undefined) query.set("after_position", String(params.after_position));
+  if (params?.before_position !== undefined) query.set("before_position", String(params.before_position));
+  if (params?.tail) query.set("tail", "true");
+  if (params?.limit !== undefined) query.set("limit", String(params.limit));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return api<WorkActivityItem[]>(`/work/threads/${encodeURIComponent(id)}/activity${suffix}`);
+};
 export const updateWorkThread = (
   id: string,
   body: {

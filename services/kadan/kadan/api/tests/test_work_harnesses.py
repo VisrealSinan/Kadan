@@ -1106,3 +1106,364 @@ async def test_harnesses_default_to_full_access_without_approval_prompts(tmp_pat
     assert acp_outcomes == [
         {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
     ]
+
+
+@pytest.mark.anyio
+async def test_claude_keeps_session_alive_for_background_task_callback_and_live_steer(
+    tmp_path,
+):
+    sent_prompts: list[str] = []
+
+    def handle_write(frame: dict[str, Any], transport: FakeStdioTransport) -> None:
+        if frame.get("type") != "user":
+            return
+        content = str((frame.get("message") or {}).get("content") or "")
+        sent_prompts.append(content)
+        if content == "Render the short":
+            transport.push(
+                {"type": "system", "subtype": "init", "session_id": "claude-bg-1"}
+            )
+            transport.push(
+                {
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [
+                        {
+                            "task_id": "blwooulw6",
+                            "run_id": "run-1",
+                            "task_type": "local_bash",
+                            "description": "Render the full Short",
+                        }
+                    ],
+                }
+            )
+            transport.push(
+                {
+                    "type": "system",
+                    "subtype": "task_started",
+                    "task_id": "blwooulw6",
+                    "run_id": "run-1",
+                    "description": "Render the full Short",
+                    "is_backgrounded": True,
+                }
+            )
+            transport.push(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "The render is running; I'll report when it's finished.",
+                            }
+                        ]
+                    },
+                }
+            )
+            # Intermediate result while blwooulw6 is still running in the background.
+            transport.push(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "The render is running; I'll report when it's finished.",
+                    "session_id": "claude-bg-1",
+                }
+            )
+        elif content == "How long?":
+            # User steers while background render is still running; session stays open.
+            transport.push(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [{"type": "text", "text": "About 5 minutes left."}]
+                    },
+                }
+            )
+            transport.push(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "About 5 minutes left.",
+                    "session_id": "claude-bg-1",
+                }
+            )
+            # Background task finishes and triggers Claude's follow-up callback turn.
+            transport.push(
+                {
+                    "type": "system",
+                    "subtype": "task_updated",
+                    "task_id": "blwooulw6",
+                    "run_id": "run-1",
+                    "patch": {"status": "completed"},
+                }
+            )
+            transport.push(
+                {
+                    "type": "system",
+                    "subtype": "task_notification",
+                    "task_id": "blwooulw6",
+                    "run_id": "run-1",
+                    "status": "completed",
+                    "summary": "Background render completed.",
+                }
+            )
+            transport.push(
+                {
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [],
+                }
+            )
+            transport.push(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "text", "text": "Render finished and verified."}
+                        ]
+                    },
+                }
+            )
+            transport.push(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "Render finished and verified.",
+                    "session_id": "claude-bg-1",
+                }
+            )
+
+    transport = FakeStdioTransport(handle_write)
+
+    async def factory(cmd, cwd, env):
+        return transport
+
+    session = ClaudeHarnessSession(
+        SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+        binary="claude",
+        process_factory=factory,
+    )
+
+    events = []
+    steered = False
+    async for ev in session.start_turn("Render the short"):
+        events.append(ev)
+        if (
+            ev.kind == "status"
+            and "Waiting for background task" in ev.text
+            and not steered
+        ):
+            steered = await session.steer("How long?")
+
+    await session.close()
+    assert steered is True
+    assert sent_prompts == ["Render the short", "How long?"]
+    assert any(
+        ev.kind == "status" and "Render the full Short" in ev.text for ev in events
+    )
+    assert any(
+        ev.kind == "assistant_message" and ev.text == "About 5 minutes left."
+        for ev in events
+    )
+    assert any(
+        ev.kind == "status" and ev.text == "Background render completed."
+        for ev in events
+    )
+    assert events[-1].kind == "turn_completed"
+    assert events[-1].terminal_status == "completed"
+    assert events[-1].text == "Render finished and verified."
+
+
+@pytest.mark.anyio
+async def test_claude_ignores_startup_orphan_empty_result_and_ambient_tasks(tmp_path):
+    def handle_write(frame: dict[str, Any], transport: FakeStdioTransport) -> None:
+        if frame.get("type") != "user":
+            return
+        # Simulate resumed session flushing an orphaned task summary before our user prompt.
+        transport.push(
+            {
+                "type": "system",
+                "subtype": "task_notification",
+                "task_id": "__orphan_summary__:shell",
+                "status": "stopped",
+                "reason": "worker_restart",
+                "summary": "1 background task stopped when previous session ended.",
+            }
+        )
+        transport.push(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "num_turns": 0,
+                "result": "",
+                "session_id": "claude-orphan-1",
+            }
+        )
+        # Ambient/awaited/foreground tasks must not block turn completion.
+        transport.push(
+            {
+                "type": "system",
+                "subtype": "background_tasks_changed",
+                "tasks": [
+                    {
+                        "task_id": "amb-1",
+                        "task_type": "watcher",
+                        "description": "Ambient watcher",
+                        "ambient": True,
+                    },
+                    {
+                        "task_id": "off-1",
+                        "task_type": "remote",
+                        "description": "Remote job",
+                        "off_host": True,
+                    },
+                ],
+            }
+        )
+        transport.push(
+            {
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": "fg-1",
+                "description": "Foreground command",
+                "is_backgrounded": False,
+            }
+        )
+        transport.push(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "About 3 minutes."}]},
+            }
+        )
+        transport.push(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "num_turns": 1,
+                "result": "About 3 minutes.",
+                "session_id": "claude-orphan-1",
+            }
+        )
+
+    transport = FakeStdioTransport(handle_write)
+
+    async def factory(cmd, cwd, env):
+        return transport
+
+    session = ClaudeHarnessSession(
+        SessionConfig(
+            thread_id=uuid4(),
+            working_dir=str(tmp_path),
+            harness_session_id="claude-orphan-1",
+        ),
+        binary="claude",
+        process_factory=factory,
+    )
+    events = [ev async for ev in session.start_turn("How long do you think?")]
+    await session.close()
+    assert events[-1].kind == "turn_completed"
+    assert events[-1].terminal_status == "completed"
+    assert events[-1].text == "About 3 minutes."
+
+
+@pytest.mark.anyio
+async def test_claude_fallback_tool_result_background_tracking_without_system_events(
+    tmp_path,
+):
+    def handle_write(frame: dict[str, Any], transport: FakeStdioTransport) -> None:
+        if frame.get("type") != "user":
+            return
+        transport.push(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "tu-bg",
+                            "name": "Bash",
+                            "input": {
+                                "command": "./render.sh",
+                                "description": "Render video",
+                                "run_in_background": True,
+                            },
+                        }
+                    ]
+                },
+            }
+        )
+        transport.push(
+            {
+                "type": "user",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "tu-bg",
+                            "content": "Command running in background with ID: bg123. Output written to /tmp/bg123",
+                        }
+                    ]
+                },
+            }
+        )
+        transport.push(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "Render started."}]},
+            }
+        )
+        transport.push(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": "Render started.",
+                "session_id": "claude-fb-1",
+            }
+        )
+        transport.push(
+            {
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": "<task-notification><task-id>bg123</task-id><status>completed</status></task-notification>",
+                },
+            }
+        )
+        transport.push(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "Render complete."}]},
+            }
+        )
+        transport.push(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": "Render complete.",
+                "session_id": "claude-fb-1",
+            }
+        )
+
+    transport = FakeStdioTransport(handle_write)
+
+    async def factory(cmd, cwd, env):
+        return transport
+
+    session = ClaudeHarnessSession(
+        SessionConfig(thread_id=uuid4(), working_dir=str(tmp_path)),
+        binary="claude",
+        process_factory=factory,
+    )
+    events = [ev async for ev in session.start_turn("Start render")]
+    await session.close()
+    assert any(ev.kind == "status" and "Render video" in ev.text for ev in events)
+    assert events[-1].kind == "turn_completed"
+    assert events[-1].terminal_status == "completed"
+    assert events[-1].text == "Render complete."
