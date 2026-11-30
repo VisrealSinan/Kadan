@@ -86,8 +86,10 @@ mod tests {
 
     #[test]
     fn rejects_zero_port() {
-        let mut cfg = ServerConfig::default();
-        cfg.server_port = 0;
+        let cfg = ServerConfig {
+            server_port: 0,
+            ..ServerConfig::default()
+        };
         assert!(validate_config(&cfg).is_err());
     }
 

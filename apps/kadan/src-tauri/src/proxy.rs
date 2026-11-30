@@ -1,14 +1,18 @@
+use crate::computer_config::ComputerConfig;
 use crate::config::{normalize_host, save_config, DesktopConfig, RunMode};
 use crate::hardware::collect_hardware;
 use crate::host_config::{save_config as save_host_config, ServerConfig};
 use crate::host_updater::AppUpdater;
 use crate::supervisor::{ServerSupervisor, ServiceId};
 use crate::updater;
-use crate::work_sidecar::WorkSidecar;
+use crate::work_computer::{
+    WorkComputer, WorkComputerStatus, WorkTarget, LOGOUT_PATH, WORK_DEVICE_TOKEN_PATH,
+};
+use crate::work_sidecar::{WorkSidecar, LOCAL_AUTH_TOKEN_HEADER, OWNER_SESSION_COOKIE};
 use axum::body::Body;
 use axum::extract::ws::{Message as AxumMsg, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
@@ -19,20 +23,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as TungMsg;
 
-const LOCAL_AUTH_TOKEN_HEADER: &str = "x-kadan-local-token";
-const OWNER_SESSION_COOKIE: &str = "kadan_session";
+const LOGIN_PATH: &str = "/kadan/api/auth/login";
+
+struct ProxyConfig {
+    desktop: DesktopConfig,
+    session_generation: u64,
+}
 
 #[derive(Clone)]
 pub struct ProxyState {
-    pub config: Arc<RwLock<DesktopConfig>>,
+    config: Arc<RwLock<ProxyConfig>>,
     pub web_root: PathBuf,
     pub proxy_origin: String,
     pub client: reqwest::Client,
     pub app_handle: Option<tauri::AppHandle>,
-    pub work_sidecar: WorkSidecar,
+    computer: Arc<ComputerConfig>,
+    work: Arc<Mutex<WorkComputer>>,
+    work_sidecar: WorkSidecar,
     /// Runs Kadan's services when this app hosts them.
     pub supervisor: Arc<ServerSupervisor>,
     pub host_updater: Arc<AppUpdater>,
@@ -40,21 +51,65 @@ pub struct ProxyState {
 
 impl ProxyState {
     fn mode(&self) -> RunMode {
-        self.config.read().unwrap().run_mode()
+        self.config.read().unwrap().desktop.run_mode()
     }
 
-    /// Where requests go: this computer's services, or the chosen server.
-    fn upstream(&self) -> String {
+    fn request_target(&self) -> (WorkTarget, u64) {
         let port = self.supervisor.config().server_port;
-        self.config.read().unwrap().upstream(port)
+        let config = self.config.read().unwrap();
+        (
+            WorkTarget {
+                active_host: config.desktop.upstream(port),
+                mode: config.desktop.run_mode(),
+            },
+            config.session_generation,
+        )
     }
 
-    fn local_auth_token(&self) -> Option<&str> {
-        if self.mode() == RunMode::Host {
-            Some(self.supervisor.local_auth_token())
-        } else {
-            None
+    fn local_auth_token(&self, mode: RunMode) -> Option<&str> {
+        (mode == RunMode::Host).then(|| self.supervisor.local_auth_token())
+    }
+
+    pub fn hide_window_on_close(&self) -> bool {
+        let config = self.config.read().unwrap();
+        crate::tray::should_hide_to_tray_on_close(
+            config.desktop.run_mode(),
+            !config.desktop.active_host.trim().is_empty(),
+            self.computer.keep_available_in_background(),
+        )
+    }
+
+    pub fn update_tray(&self) {
+        if let (Some(app), Ok(work)) = (&self.app_handle, self.work.try_lock()) {
+            let (target, _) = self.request_target();
+            crate::tray::update_status(
+                app,
+                target.mode,
+                !target.active_host.is_empty(),
+                self.computer.keep_available_in_background(),
+                work.is_signed_in(),
+            );
         }
+    }
+
+    pub async fn maintain_work(&self) {
+        let result = async {
+            let mut work = self.work.lock().await;
+            work.retarget(&self.client, &self.request_target().0)
+                .await?;
+            work.maintain(&self.client).await
+        }
+        .await;
+        if let Err(error) = result {
+            eprintln!("{error}");
+        }
+        self.update_tray();
+    }
+
+    pub async fn shutdown(&self) {
+        self.work_sidecar.cancel_startup_for_exit();
+        self.work.lock().await.shutdown(&self.client).await;
+        self.supervisor.stop_all().await;
     }
 
     fn unreachable_detail(&self, upstream: &str) -> String {
@@ -84,10 +139,10 @@ pub async fn start_loopback_proxy(
     web_root: PathBuf,
     app_handle: Option<tauri::AppHandle>,
     work_sidecar: WorkSidecar,
+    computer: Arc<ComputerConfig>,
     supervisor: Arc<ServerSupervisor>,
     host_updater: Arc<AppUpdater>,
-) -> Result<(SocketAddr, Arc<RwLock<DesktopConfig>>), String> {
-    let shared_config = Arc::new(RwLock::new(config));
+) -> Result<(SocketAddr, ProxyState), String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -101,31 +156,67 @@ pub async fn start_loopback_proxy(
         .map_err(|e| format!("Could not read proxy address: {e}"))?;
 
     let state = ProxyState {
-        config: shared_config.clone(),
+        config: Arc::new(RwLock::new(ProxyConfig {
+            desktop: config,
+            session_generation: 0,
+        })),
         web_root,
         proxy_origin: format!("http://{addr}"),
         client,
         app_handle,
+        work: Arc::new(Mutex::new(WorkComputer::new(
+            computer.clone(),
+            work_sidecar.clone(),
+            supervisor.local_auth_token().to_string(),
+        ))),
         work_sidecar,
+        computer,
         supervisor,
         host_updater,
     };
 
-    let app = Router::new()
+    let app = proxy_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    Ok((addr, state))
+}
+
+fn proxy_router(state: ProxyState) -> Router {
+    Router::new()
         .route("/__kadan_desktop__/config", get(get_config).put(put_config))
+        .route(
+            "/__kadan_desktop__/work-computer",
+            get(get_work_computer).put(put_work_computer),
+        )
         .route("/__kadan_desktop__/test", post(test_connection))
         .route("/__kadan_desktop__/pick-folder", post(pick_folder))
         .route("/__kadan_desktop__/save-download", post(save_download))
         .route("/__kadan_desktop__/updates", get(check_desktop_updates))
-        .route("/__kadan_desktop__/updates/install", post(install_desktop_update))
+        .route(
+            "/__kadan_desktop__/updates/install",
+            post(install_desktop_update),
+        )
         .route("/__kadan_desktop__/host", get(host_status))
-        .route("/__kadan_desktop__/host/settings", axum::routing::put(put_host_settings))
+        .route(
+            "/__kadan_desktop__/host/settings",
+            axum::routing::put(put_host_settings),
+        )
         .route("/__kadan_desktop__/host/start", post(host_start))
         .route("/__kadan_desktop__/host/stop", post(host_stop))
         .route("/__kadan_desktop__/host/restart", post(host_restart))
         .route("/__kadan_desktop__/host/logs", get(host_logs))
-        .route("/kadan/api/work/{*path}", any(proxy_local_work))
-        .route("/kadan/api/work", any(proxy_local_work))
+        .route(
+            "/kadan/api/work/harnesses/{harness}/sign-in",
+            get(proxy_local_work)
+                .post(proxy_local_work)
+                .delete(proxy_local_work),
+        )
+        .route(
+            "/kadan/api/work/harnesses/{harness}/sign-in/submit",
+            post(proxy_local_work),
+        )
         .route("/kadan/api/{*path}", any(proxy_api))
         .route("/kadan/api", any(proxy_api))
         .route("/tsuchi/api/{*path}", any(proxy_api))
@@ -138,56 +229,106 @@ pub async fn start_loopback_proxy(
         .route("/api/{*path}", any(proxy_api))
         .route("/api", any(proxy_api))
         .fallback(get(serve_frontend))
-        .with_state(state);
-
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    Ok((addr, shared_config))
+        .with_state(state)
 }
 
 async fn get_config(State(state): State<ProxyState>) -> Json<DesktopConfig> {
-    let cfg = state.config.read().unwrap().clone();
-    Json(cfg)
+    Json(state.config.read().unwrap().desktop.clone())
 }
 
 async fn put_config(
     State(state): State<ProxyState>,
     Json(incoming): Json<DesktopConfig>,
 ) -> Response {
-    let before = state.mode();
-    match save_config(incoming) {
-        Ok(saved) => {
-            *state.config.write().unwrap() = saved.clone();
-            // Switching where Kadan runs starts or stops this computer's services.
-            match (before, saved.run_mode()) {
-                (RunMode::Connect, RunMode::Host) => {
-                    let supervisor = state.supervisor.clone();
-                    tokio::spawn(async move {
-                        let _ = supervisor.start_all().await;
-                    });
-                }
-                (RunMode::Host, RunMode::Connect) => state.supervisor.stop_all().await,
-                _ => {}
-            }
-            state
-                .work_sidecar
-                .update_upstream(
-                    &state.client,
-                    &state.upstream(),
-                    state.local_auth_token(),
-                    None,
-                )
-                .await;
-            Json(saved).into_response()
+    let mut work = state.work.lock().await;
+    let before = state.request_target().0;
+    let saved = match save_config(&state.computer.desktop_config_path(), incoming) {
+        Ok(saved) => saved,
+        Err(detail) => return host_error(StatusCode::UNPROCESSABLE_ENTITY, detail),
+    };
+    let after = WorkTarget {
+        active_host: saved.upstream(state.supervisor.config().server_port),
+        mode: saved.run_mode(),
+    };
+    let changed_server = before != after;
+    {
+        let mut config = state.config.write().unwrap();
+        config.desktop = saved.clone();
+        if changed_server {
+            config.session_generation += 1;
         }
-        Err(detail) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({ "detail": detail })),
-        )
-            .into_response(),
     }
+
+    if changed_server {
+        // Stop sending presence to the old server before stopping any host services.
+        if let Err(error) = work.retarget(&state.client, &after).await {
+            eprintln!("{error}");
+        }
+        match (before.mode, after.mode) {
+            (RunMode::Connect, RunMode::Host) => {
+                let supervisor = state.supervisor.clone();
+                tokio::spawn(async move {
+                    let _ = supervisor.start_all().await;
+                });
+            }
+            (RunMode::Host, RunMode::Connect) => state.supervisor.stop_all().await,
+            _ => {}
+        }
+        let work_state = state.clone();
+        tokio::spawn(async move { work_state.maintain_work().await });
+    }
+    drop(work);
+    state.update_tray();
+
+    let mut response = Json(saved).into_response();
+    if changed_server {
+        // Cookies on the loopback webview origin are shared across upstreams.
+        response.headers_mut().append(
+            axum::http::header::SET_COOKIE,
+            HeaderValue::from_static("kadan_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax"),
+        );
+    }
+    response
+}
+
+#[derive(Deserialize)]
+struct WorkComputerPreference {
+    keep_available_in_background: bool,
+}
+
+async fn work_computer_status(state: &ProxyState) -> Json<WorkComputerStatus> {
+    let mut work = state.work.lock().await;
+    let (target, _) = state.request_target();
+    if let Err(error) = work.retarget(&state.client, &target).await {
+        eprintln!("{error}");
+    } else if let Err(error) = work.refresh_auth(&state.client).await {
+        eprintln!("{error}");
+    }
+    let status = work.status(target.mode);
+    drop(work);
+    state.update_tray();
+    Json(status)
+}
+
+async fn get_work_computer(State(state): State<ProxyState>) -> Json<WorkComputerStatus> {
+    work_computer_status(&state).await
+}
+
+async fn put_work_computer(
+    State(state): State<ProxyState>,
+    Json(preference): Json<WorkComputerPreference>,
+) -> Response {
+    if let Err(error) = state
+        .computer
+        .set_keep_available_in_background(preference.keep_available_in_background)
+    {
+        eprintln!("Could not save Work computer settings: {error}");
+        return host_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not save this computer’s Work setting. Try again.",
+        );
+    }
+    work_computer_status(&state).await.into_response()
 }
 
 async fn test_connection(
@@ -307,17 +448,30 @@ fn run_native_folder_dialog() -> Option<Result<Option<String>, String>> {
         for (bin, args) in [
             (
                 "zenity",
-                &["--file-selection", "--directory", "--title=Choose project folder"][..],
+                &[
+                    "--file-selection",
+                    "--directory",
+                    "--title=Choose project folder",
+                ][..],
             ),
             (
                 "kdialog",
-                &["--getexistingdirectory", ".", "--title", "Choose project folder"][..],
+                &[
+                    "--getexistingdirectory",
+                    ".",
+                    "--title",
+                    "Choose project folder",
+                ][..],
             ),
         ] {
             match std::process::Command::new(bin).args(args).output() {
                 Ok(out) if out.status.success() => {
                     let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    return Some(Ok(if chosen.is_empty() { None } else { Some(chosen) }));
+                    return Some(Ok(if chosen.is_empty() {
+                        None
+                    } else {
+                        Some(chosen)
+                    }));
                 }
                 Ok(_) => return Some(Ok(None)),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -340,7 +494,11 @@ fn run_native_folder_dialog() -> Option<Result<Option<String>, String>> {
                     .trim()
                     .trim_end_matches('/')
                     .to_string();
-                Some(Ok(if chosen.is_empty() { None } else { Some(chosen) }))
+                Some(Ok(if chosen.is_empty() {
+                    None
+                } else {
+                    Some(chosen)
+                }))
             }
             Ok(_) => Some(Ok(None)),
             Err(err) => Some(Err(err.to_string())),
@@ -358,7 +516,11 @@ fn run_native_folder_dialog() -> Option<Result<Option<String>, String>> {
         {
             Ok(out) if out.status.success() => {
                 let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                Some(Ok(if chosen.is_empty() { None } else { Some(chosen) }))
+                Some(Ok(if chosen.is_empty() {
+                    None
+                } else {
+                    Some(chosen)
+                }))
             }
             Ok(_) => Some(Ok(None)),
             Err(err) => Some(Err(err.to_string())),
@@ -627,13 +789,14 @@ async fn save_download(
             .into_response();
     }
 
-    let active_host = state.upstream();
+    let (target, _) = state.request_target();
+    let active_host = target.active_host;
     let upstream = build_upstream_url(&active_host, &payload.url, false);
     let mut download_req = state.client.get(&upstream);
     if let Some(cookie) = headers.get(axum::http::header::COOKIE) {
         download_req = download_req.header(reqwest::header::COOKIE, cookie);
     }
-    if let Some(token) = state.local_auth_token() {
+    if let Some(token) = state.local_auth_token(target.mode) {
         download_req = download_req.header(LOCAL_AUTH_TOKEN_HEADER, token);
     }
     let resp = match download_req.send().await {
@@ -813,9 +976,7 @@ fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-fn extract_set_cookie_session(
-    headers: &reqwest::header::HeaderMap,
-) -> Option<Option<String>> {
+fn extract_set_cookie_session(headers: &reqwest::header::HeaderMap) -> Option<String> {
     for value in headers.get_all(reqwest::header::SET_COOKIE) {
         let Ok(text) = value.to_str() else {
             continue;
@@ -824,10 +985,7 @@ fn extract_set_cookie_session(
         if let Some((name, raw_val)) = first.split_once('=') {
             if name.trim() == OWNER_SESSION_COOKIE {
                 let cleaned = raw_val.trim().trim_matches('"');
-                if cleaned.is_empty() {
-                    return Some(None);
-                }
-                return Some(Some(cleaned.to_string()));
+                return (!cleaned.is_empty()).then(|| cleaned.to_string());
             }
         }
     }
@@ -843,25 +1001,11 @@ fn strip_secure_cookie_attribute(value: &str) -> String {
         .join("; ")
 }
 
-fn upstream_origin(upstream: &str) -> Option<String> {
-    let parsed = url::Url::parse(upstream).ok()?;
-    let scheme = parsed.scheme();
-    let host = parsed.host_str()?;
-    let host_part = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    match parsed.port() {
-        Some(port) => Some(format!("{scheme}://{host_part}:{port}")),
-        None => Some(format!("{scheme}://{host_part}")),
-    }
-}
-
 fn rewrite_proxy_origin_header(value: &str, proxy_origin: &str, upstream: &str) -> String {
-    let Some(target_origin) = upstream_origin(upstream) else {
+    let Ok(url) = url::Url::parse(upstream) else {
         return value.to_string();
     };
+    let target_origin = url.origin().ascii_serialization();
     if value == proxy_origin {
         return target_origin;
     }
@@ -874,22 +1018,22 @@ fn rewrite_proxy_origin_header(value: &str, proxy_origin: &str, upstream: &str) 
 }
 
 async fn proxy_local_work(State(state): State<ProxyState>, req: Request) -> Response {
-    let active_host = state.upstream();
-    let session_cookie = if state.mode() == RunMode::Connect {
-        extract_session_cookie(req.headers())
-    } else {
-        None
-    };
-    let work_base = match state
-        .work_sidecar
-        .ensure_running(
-            &state.client,
-            &active_host,
-            state.local_auth_token(),
-            session_cookie.as_deref(),
-        )
-        .await
-    {
+    let session_cookie = extract_session_cookie(req.headers());
+    let local_work = async {
+        let mut work = state.work.lock().await;
+        let (target, _) = state.request_target();
+        work.retarget(&state.client, &target).await?;
+        if target.mode == RunMode::Connect {
+            if let Some(cookie) = session_cookie {
+                if let Err(error) = work.observe_session(&state.client, cookie, false).await {
+                    eprintln!("{error}");
+                }
+            }
+        }
+        work.ensure_running(&state.client).await
+    }
+    .await;
+    let work_base = match local_work {
         Ok(base) => base,
         Err(detail) => {
             return (
@@ -917,7 +1061,12 @@ async fn proxy_local_work(State(state): State<ProxyState>, req: Request) -> Resp
     let headers = req.headers().clone();
     let mut builder = state.client.request(method, &upstream);
     for (name, value) in &headers {
-        if is_hop_by_hop(name) || name == axum::http::header::HOST {
+        if is_hop_by_hop(name)
+            || name == axum::http::header::HOST
+            || name == axum::http::header::COOKIE
+            || name == axum::http::header::AUTHORIZATION
+            || name == LOCAL_AUTH_TOKEN_HEADER
+        {
             continue;
         }
         builder = builder.header(name, value);
@@ -957,7 +1106,8 @@ async fn proxy_local_work(State(state): State<ProxyState>, req: Request) -> Resp
 }
 
 async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
-    let active_host = state.upstream();
+    let (target, generation) = state.request_target();
+    let active_host = &target.active_host;
     let path_and_query = req
         .uri()
         .path_and_query()
@@ -976,11 +1126,11 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
             .headers
             .get(axum::http::header::ORIGIN)
             .and_then(|v| v.to_str().ok())
-            .map(|v| rewrite_proxy_origin_header(v, &state.proxy_origin, &active_host));
-        let ws_local_token = state.local_auth_token().map(str::to_string);
+            .map(|v| rewrite_proxy_origin_header(v, &state.proxy_origin, active_host));
+        let ws_local_token = state.local_auth_token(target.mode).map(str::to_string);
         match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
             Ok(upgrade) => {
-                let upstream = build_upstream_url(&active_host, &path_and_query, true);
+                let upstream = build_upstream_url(active_host, &path_and_query, true);
                 return upgrade.on_upgrade(move |socket| {
                     relay_websocket(socket, upstream, ws_cookie, ws_origin, ws_local_token)
                 });
@@ -989,11 +1139,25 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
         }
     }
 
-    let upstream = build_upstream_url(&active_host, &path_and_query, false);
+    let upstream = build_upstream_url(active_host, &path_and_query, false);
+    // The desktop handles device-token issuance itself. Never return a token through
+    // the webview proxy, including paths normalized by the HTTP client or server.
+    let route = format!("{}{}", state.proxy_origin, req.uri().path());
+    let route_path = url::Url::parse(&route).ok().map(|url| {
+        percent_encoding::percent_decode_str(url.path())
+            .decode_utf8_lossy()
+            .into_owned()
+    });
+    if route_path
+        .as_deref()
+        .is_some_and(|path| path.trim_end_matches('/') == WORK_DEVICE_TOKEN_PATH)
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let method = req.method().clone();
     let headers = req.headers().clone();
 
-    let mut builder = state.client.request(method, &upstream);
+    let mut builder = state.client.request(method.clone(), &upstream);
     for (name, value) in &headers {
         if is_hop_by_hop(name)
             || name == axum::http::header::HOST
@@ -1003,24 +1167,27 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
         }
         if name == axum::http::header::ORIGIN || name == axum::http::header::REFERER {
             if let Ok(raw) = value.to_str() {
-                let rewritten =
-                    rewrite_proxy_origin_header(raw, &state.proxy_origin, &active_host);
+                let rewritten = rewrite_proxy_origin_header(raw, &state.proxy_origin, active_host);
                 builder = builder.header(name, rewritten);
                 continue;
             }
         }
         builder = builder.header(name, value);
     }
-    if let Some(token) = state.local_auth_token() {
+    if let Some(token) = state.local_auth_token(target.mode) {
         builder = builder.header(LOCAL_AUTH_TOKEN_HEADER, token);
     }
     // Only a client of another computer is a separate app for that server to update.
-    if state.mode() == RunMode::Connect {
+    if target.mode == RunMode::Connect {
         builder = builder
             .header("X-Kadan-Desktop-Version", updater::current_version())
             .header(
                 "X-Kadan-Desktop-Can-Update",
-                if updater::can_self_update_locally() { "true" } else { "false" },
+                if updater::can_self_update_locally() {
+                    "true"
+                } else {
+                    "false"
+                },
             );
     }
 
@@ -1031,16 +1198,31 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
         Ok(resp) => {
             let status = resp.status();
             let resp_headers = resp.headers().clone();
-            if state.mode() == RunMode::Connect {
-                if let Some(updated_cookie) = extract_set_cookie_session(&resp_headers) {
-                    let sidecar = state.work_sidecar.clone();
-                    let client = state.client.clone();
-                    let host_copy = active_host.clone();
-                    tokio::spawn(async move {
-                        sidecar
-                            .update_upstream(&client, &host_copy, None, updated_cookie.as_deref())
-                            .await;
-                    });
+            let mut forward_session_cookie = true;
+            if target.mode == RunMode::Connect {
+                forward_session_cookie = state.request_target() == (target.clone(), generation);
+                if forward_session_cookie && status.is_success() {
+                    if method == Method::POST && route_path.as_deref() == Some(LOGOUT_PATH) {
+                        sign_out_work(&state, &target, generation).await;
+                    } else {
+                        let login_cookie = (method == Method::POST
+                            && route_path.as_deref() == Some(LOGIN_PATH))
+                        .then(|| extract_set_cookie_session(&resp_headers))
+                        .flatten();
+                        let new_login = login_cookie.is_some();
+                        if let Some(cookie) =
+                            login_cookie.or_else(|| extract_session_cookie(&headers))
+                        {
+                            let desktop = state.clone();
+                            let target = target.clone();
+                            tokio::spawn(async move {
+                                observe_work_session(
+                                    &desktop, &target, generation, cookie, new_login,
+                                )
+                                .await;
+                            });
+                        }
+                    }
                 }
             }
             let stream = resp.bytes_stream();
@@ -1050,6 +1232,9 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
                     continue;
                 }
                 if name == reqwest::header::SET_COOKIE {
+                    if !forward_session_cookie {
+                        continue;
+                    }
                     if let Ok(raw) = value.to_str() {
                         let cleaned = strip_secure_cookie_attribute(raw);
                         if let Ok(v) = HeaderValue::from_str(&cleaned) {
@@ -1071,12 +1256,53 @@ async fn proxy_api(State(state): State<ProxyState>, req: Request) -> Response {
         Err(_) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({
-                "detail": state.unreachable_detail(&active_host),
+                "detail": state.unreachable_detail(active_host),
                 "code": "server_unreachable"
             })),
         )
             .into_response(),
     }
+}
+
+async fn observe_work_session(
+    state: &ProxyState,
+    target: &WorkTarget,
+    generation: u64,
+    cookie: String,
+    new_login: bool,
+) {
+    let mut work = state.work.lock().await;
+    if state.request_target() != (target.clone(), generation) {
+        return;
+    }
+    let result = async {
+        work.retarget(&state.client, target).await?;
+        work.observe_session(&state.client, cookie, new_login).await
+    }
+    .await;
+    if let Err(error) = result {
+        eprintln!("{error}");
+    }
+    drop(work);
+    state.update_tray();
+}
+
+async fn sign_out_work(state: &ProxyState, target: &WorkTarget, generation: u64) {
+    let mut work = state.work.lock().await;
+    if state.request_target() != (target.clone(), generation) {
+        return;
+    }
+    state.config.write().unwrap().session_generation += 1;
+    let result = async {
+        work.retarget(&state.client, target).await?;
+        work.sign_out(&state.client).await
+    }
+    .await;
+    if let Err(error) = result {
+        eprintln!("{error}");
+    }
+    drop(work);
+    state.update_tray();
 }
 
 #[derive(Serialize)]
@@ -1098,7 +1324,9 @@ async fn host_status(State(state): State<ProxyState>) -> Json<HostStatusResponse
         mode: state.mode(),
         status: state.supervisor.snapshot(),
         settings: state.supervisor.config(),
-        hardware: tokio::task::spawn_blocking(collect_hardware).await.unwrap_or_default(),
+        hardware: tokio::task::spawn_blocking(collect_hardware)
+            .await
+            .unwrap_or_default(),
         updates: state.host_updater.status(),
     })
 }
@@ -1330,6 +1558,17 @@ async fn serve_frontend(State(state): State<ProxyState>, req: Request) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::computer_config::{tests::TestDirectory, DeviceCredential};
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::sync::mpsc;
+
+    async fn mock_service(app: Router) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        address
+    }
 
     #[test]
     fn maps_http_and_https_to_ws_and_wss() {
@@ -1375,10 +1614,8 @@ mod tests {
 
     #[test]
     fn unique_destination_path_avoids_overwriting_existing_files() {
-        let tmp = std::env::temp_dir().join(format!(
-            "kadan-desktop-unique-test-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("kadan-desktop-unique-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
@@ -1394,60 +1631,148 @@ mod tests {
 
     #[tokio::test]
     async fn proxy_serves_config_and_relays_upstream() {
-        let upstream_app = Router::new().route(
-            "/api/health",
-            get(|| async { Json(serde_json::json!({"status": "ok", "version": "0.1.0", "app": "kadan-server"})) }),
-        );
-        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let upstream_addr = upstream_listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(upstream_listener, upstream_app).await;
-        });
-
-        let tmp = std::env::temp_dir().join(format!("kadan-desktop-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&tmp);
+        let upstream_app = Router::new()
+            .route(
+                "/api/health",
+                get(|| async {
+                    Json(json!({"status": "ok", "version": "0.1.0", "app": "kadan-server"}))
+                }),
+            )
+            .route(
+                "/kadan/api/work/{collection}",
+                get(
+                    |axum::extract::Path(collection): axum::extract::Path<String>| async move {
+                        Json(json!({"server": collection}))
+                    },
+                ),
+            );
+        let upstream_addr = mock_service(upstream_app).await;
+        let directory = TestDirectory::new();
+        let tmp = directory.0.clone();
         std::fs::write(
             tmp.join("index.html"),
             "<html><head><title>Test</title></head><body>ok</body></html>",
         )
         .unwrap();
 
-        let work_app = Router::new().route(
-            "/api/work/harnesses",
-            get(|| async { Json(serde_json::json!([{"id": "local-codex"}])) }),
-        );
-        let work_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let work_addr = work_listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(work_listener, work_app).await;
-        });
+        let work_app = Router::new()
+            .route(
+                "/api/work/upstream",
+                axum::routing::put(|| async { StatusCode::OK }),
+            )
+            .route(
+                "/api/work/harnesses/codex/sign-in",
+                any(|| async { Json(json!({"status": "local sign-in"})) }),
+            )
+            .route(
+                "/api/work/harnesses/codex/sign-in/submit",
+                post(|| async { Json(json!({"status": "local submit"})) }),
+            );
+        let work_addr = mock_service(work_app).await;
 
         let cfg = DesktopConfig {
             mode: Some(RunMode::Connect),
             active_host: format!("http://{upstream_addr}"),
             saved_servers: vec![],
         };
-        let (proxy_addr, _) = start_loopback_proxy(
+        let host_config = ServerConfig {
+            server_port: upstream_addr.port(),
+            ..ServerConfig::default()
+        };
+        let computer = Arc::new(ComputerConfig::load(&tmp).unwrap());
+        let (proxy_addr, desktop) = start_loopback_proxy(
             cfg,
             tmp.clone(),
             None,
             WorkSidecar::fixed_url(format!("http://{work_addr}")),
-            Arc::new(ServerSupervisor::new(ServerConfig::default(), None, None)),
+            computer.clone(),
+            Arc::new(ServerSupervisor::new(host_config, None, None)),
             Arc::new(AppUpdater::new(tmp.clone())),
         )
         .await
         .unwrap();
+        // Both desktop modes use the same Work URLs and the same native sign-in routes.
         let client = reqwest::Client::new();
+        let base = format!("http://{proxy_addr}");
+        for mode in [RunMode::Connect, RunMode::Host] {
+            desktop.config.write().unwrap().desktop.mode = Some(mode);
+            for collection in ["machines", "projects", "threads", "harnesses"] {
+                let response: Value = client
+                    .get(format!("{base}/kadan/api/work/{collection}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert_eq!(response["server"], collection);
+            }
+            let sign_in = format!("{base}/kadan/api/work/harnesses/codex/sign-in");
+            for method in [Method::GET, Method::POST, Method::DELETE] {
+                let local: Value = client
+                    .request(method, &sign_in)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert_eq!(local["status"], "local sign-in");
+            }
+            let submitted: Value = client
+                .post(format!("{sign_in}/submit"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(submitted["status"], "local submit");
+        }
+        desktop.config.write().unwrap().desktop.mode = Some(RunMode::Connect);
 
-        let harnesses: serde_json::Value = client
-            .get(format!("http://{proxy_addr}/kadan/api/work/harnesses"))
+        let preference = format!("{base}/__kadan_desktop__/work-computer");
+        let original: Value = client
+            .get(&preference)
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        assert_eq!(harnesses[0]["id"], "local-codex");
+        assert_eq!(
+            original,
+            json!({
+                "machine_id": computer.machine_id,
+                "role": "remote",
+                "keep_available_in_background": true,
+                "auth_revoked": false,
+            }),
+        );
+        assert!(desktop.hide_window_on_close());
+        let updated: Value = client
+            .put(&preference)
+            .json(&json!({"keep_available_in_background": false}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(updated["keep_available_in_background"], false);
+        assert_eq!(updated["machine_id"], original["machine_id"]);
+        assert!(!desktop.hide_window_on_close());
+        assert!(!ComputerConfig::load(&tmp)
+            .unwrap()
+            .keep_available_in_background());
 
         let html = client
             .get(format!("http://{proxy_addr}/"))
@@ -1491,8 +1816,6 @@ mod tests {
             .unwrap();
         assert_eq!(host["mode"], "connect");
         assert_eq!(host["status"]["running"], false);
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]
@@ -1514,8 +1837,10 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("kadan-host-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
 
-        let mut host = ServerConfig::default();
-        host.server_port = upstream_addr.port();
+        let host = ServerConfig {
+            server_port: upstream_addr.port(),
+            ..ServerConfig::default()
+        };
         let cfg = DesktopConfig {
             mode: Some(RunMode::Host),
             active_host: "http://192.0.2.1:9".to_string(),
@@ -1526,6 +1851,7 @@ mod tests {
             tmp.clone(),
             None,
             WorkSidecar::fixed_url("http://127.0.0.1:9".to_string()),
+            Arc::new(ComputerConfig::load(&tmp).unwrap()),
             Arc::new(ServerSupervisor::new(host, None, None)),
             Arc::new(AppUpdater::new(tmp.clone())),
         )
@@ -1601,11 +1927,14 @@ mod tests {
             let _ = axum::serve(upstream_listener, upstream_app).await;
         });
 
-        let tmp = std::env::temp_dir().join(format!("kadan-auth-proxy-test-{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("kadan-auth-proxy-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
 
-        let mut host_cfg = ServerConfig::default();
-        host_cfg.server_port = upstream_addr.port();
+        let host_cfg = ServerConfig {
+            server_port: upstream_addr.port(),
+            ..ServerConfig::default()
+        };
         let supervisor = Arc::new(ServerSupervisor::new(host_cfg, None, None));
         let expected_token = supervisor.local_auth_token().to_string();
 
@@ -1619,6 +1948,7 @@ mod tests {
             tmp.clone(),
             None,
             WorkSidecar::fixed_url("http://127.0.0.1:9".to_string()),
+            Arc::new(ComputerConfig::load(&tmp).unwrap()),
             supervisor.clone(),
             Arc::new(AppUpdater::new(tmp.clone())),
         )
@@ -1648,6 +1978,7 @@ mod tests {
             tmp.clone(),
             None,
             WorkSidecar::fixed_url("http://127.0.0.1:9".to_string()),
+            Arc::new(ComputerConfig::load(&tmp).unwrap()),
             supervisor,
             Arc::new(AppUpdater::new(tmp.clone())),
         )
@@ -1668,5 +1999,392 @@ mod tests {
         assert_eq!(connect_resp["origin"], format!("http://{upstream_addr}"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+    #[derive(Clone)]
+    struct WorkServerMock {
+        login_count: Arc<AtomicUsize>,
+        mint_count: Arc<AtomicUsize>,
+        registrations: mpsc::UnboundedSender<(HeaderMap, Value)>,
+        minted: mpsc::UnboundedSender<(HeaderMap, Value)>,
+        offline: mpsc::UnboundedSender<(String, HeaderMap)>,
+    }
+
+    async fn next_event<T>(events: &mut mpsc::UnboundedReceiver<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("mock service did not receive an update")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn connect_sign_in_hands_off_device_tokens_and_stays_offline_after_revocation() {
+        let directory = TestDirectory::new();
+        let computer = Arc::new(ComputerConfig::load(&directory.0).unwrap());
+        let (registered_tx, mut registered_rx) = mpsc::unbounded_channel();
+        let (minted_tx, mut minted_rx) = mpsc::unbounded_channel();
+        let (offline_tx, mut offline_rx) = mpsc::unbounded_channel();
+        let server_state = WorkServerMock {
+            login_count: Arc::new(AtomicUsize::new(0)),
+            mint_count: Arc::new(AtomicUsize::new(0)),
+            registrations: registered_tx,
+            minted: minted_tx,
+            offline: offline_tx,
+        };
+        let server = mock_service(
+            Router::new()
+                .route(
+                    LOGIN_PATH,
+                    post(|State(server): State<WorkServerMock>| async move {
+                        let login = server.login_count.fetch_add(1, Ordering::Relaxed) + 1;
+                        (
+                            [(
+                                axum::http::header::SET_COOKIE,
+                                format!("kadan_session=owner-{login}; Path=/; HttpOnly; Secure"),
+                            )],
+                            Json(json!({"authenticated": true})),
+                        )
+                    }),
+                )
+                .route(
+                    LOGOUT_PATH,
+                    post(|| async {
+                        (
+                            [(
+                                axum::http::header::SET_COOKIE,
+                                "kadan_session=; Max-Age=0; Path=/; HttpOnly",
+                            )],
+                            Json(json!({"ok": true})),
+                        )
+                    }),
+                )
+                .route(
+                    "/kadan/api/work/projects",
+                    get(|| async { Json(json!([])) }),
+                )
+                .route(
+                    "/kadan/api/work/machines",
+                    post(
+                        |State(server): State<WorkServerMock>,
+                         headers: HeaderMap,
+                         Json(body): Json<Value>| async move {
+                            server.registrations.send((headers, body)).unwrap();
+                            StatusCode::CREATED
+                        },
+                    ),
+                )
+                .route(
+                    WORK_DEVICE_TOKEN_PATH,
+                    post(
+                        |State(server): State<WorkServerMock>,
+                         headers: HeaderMap,
+                         Json(body): Json<Value>| async move {
+                            let token = server.mint_count.fetch_add(1, Ordering::Relaxed) + 1;
+                            server.minted.send((headers, body)).unwrap();
+                            (
+                                StatusCode::CREATED,
+                                Json(json!({"token": format!("device-token-{token}")})),
+                            )
+                        },
+                    ),
+                )
+                .route(
+                    "/kadan/api/work/machines/{machine}/offline",
+                    post(
+                        |State(server): State<WorkServerMock>,
+                         axum::extract::Path(machine): axum::extract::Path<String>,
+                         headers: HeaderMap| async move {
+                            server.offline.send((machine, headers)).unwrap();
+                            StatusCode::OK
+                        },
+                    ),
+                )
+                .with_state(server_state.clone()),
+        )
+        .await;
+
+        let revoked = Arc::new(AtomicBool::new(false));
+        let (handoff_tx, mut handoff_rx) = mpsc::unbounded_channel();
+        let sidecar = mock_service(
+            Router::new()
+                .route(
+                    "/api/work/health",
+                    get(|State(revoked): State<Arc<AtomicBool>>| async move {
+                        Json(json!({"auth_revoked": revoked.load(Ordering::Relaxed)}))
+                    }),
+                )
+                .route(
+                    "/api/work/upstream",
+                    axum::routing::put({
+                        let revoked = revoked.clone();
+                        move |Json(upstream): Json<Value>| async move {
+                            revoked.store(false, Ordering::Relaxed);
+                            handoff_tx.send(upstream).unwrap();
+                            StatusCode::OK
+                        }
+                    }),
+                )
+                .with_state(revoked.clone()),
+        )
+        .await;
+
+        let active_host = format!("http://{server}");
+        let (proxy, desktop) = start_loopback_proxy(
+            DesktopConfig {
+                mode: Some(RunMode::Connect),
+                active_host: active_host.clone(),
+                saved_servers: vec![],
+            },
+            directory.0.clone(),
+            None,
+            WorkSidecar::fixed_url(format!("http://{sidecar}")),
+            computer.clone(),
+            Arc::new(ServerSupervisor::new(ServerConfig::default(), None, None)),
+            Arc::new(AppUpdater::new(directory.0.clone())),
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::new();
+        let proxy = format!("http://{proxy}");
+        let control = format!("{proxy}/__kadan_desktop__/work-computer");
+
+        let login = client
+            .post(format!("{proxy}{LOGIN_PATH}"))
+            .send()
+            .await
+            .unwrap();
+        assert!(login.status().is_success());
+        assert_eq!(
+            extract_set_cookie_session(login.headers()).as_deref(),
+            Some("owner-1")
+        );
+        assert!(!login.text().await.unwrap().contains("device-token"));
+
+        let (headers, registered) = next_event(&mut registered_rx).await;
+        assert_eq!(headers[axum::http::header::COOKIE], "kadan_session=owner-1");
+        assert_eq!(headers[axum::http::header::ORIGIN], active_host);
+        assert_eq!(registered["id"], computer.machine_id);
+        assert_eq!(registered["role"], "remote");
+        assert_eq!(registered["os"], std::env::consts::OS);
+        assert_eq!(registered["app_version"], env!("CARGO_PKG_VERSION"));
+        let (headers, minted) = next_event(&mut minted_rx).await;
+        assert_eq!(headers[axum::http::header::COOKIE], "kadan_session=owner-1");
+        assert_eq!(headers[axum::http::header::ORIGIN], active_host);
+        assert_eq!(minted["machine_id"], computer.machine_id);
+        assert_eq!(minted["label"], registered["hostname"]);
+        let upstream = next_event(&mut handoff_rx).await;
+        assert_eq!(upstream["active_host"], active_host);
+        assert_eq!(upstream["machine_id"], computer.machine_id);
+        assert_eq!(upstream["machine_role"], "remote");
+        assert_eq!(upstream["app_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(upstream["device_token"], "device-token-1");
+        assert!(upstream["session_cookie"].is_null());
+        assert!(upstream["local_auth_token"].is_null());
+        assert!(matches!(
+            ComputerConfig::load(&directory.0).unwrap().device_credential(&active_host).unwrap(),
+            Some(DeviceCredential::Active { token, .. }) if token == "device-token-1"
+        ));
+
+        for path in ["work-computer", "config"] {
+            let public = client
+                .get(format!("{proxy}/__kadan_desktop__/{path}"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(!public.contains("device-token-1"));
+            assert!(!public.contains("device_token"));
+        }
+        for path in [
+            WORK_DEVICE_TOKEN_PATH,
+            "/kadan/api/auth/%77ork-device-token",
+        ] {
+            let protected = client
+                .post(format!("{proxy}{path}"))
+                .header(axum::http::header::COOKIE, "kadan_session=owner-1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(protected.status(), StatusCode::NOT_FOUND);
+        }
+
+        revoked.store(true, Ordering::Relaxed);
+        let status: Value = client
+            .get(&control)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["auth_revoked"], true);
+        assert!(matches!(
+            ComputerConfig::load(&directory.0)
+                .unwrap()
+                .device_credential(&active_host)
+                .unwrap(),
+            Some(DeviceCredential::Revoked { .. })
+        ));
+        let (target, generation) = desktop.request_target();
+        observe_work_session(&desktop, &target, generation, "owner-1".into(), false).await;
+        assert_eq!(server_state.mint_count.load(Ordering::Relaxed), 1);
+
+        // A valid cookie on an ordinary Work request can establish a new connection too.
+        client
+            .get(format!("{proxy}/kadan/api/work/projects"))
+            .header(axum::http::header::COOKIE, "kadan_session=owner-2")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let upstream = next_event(&mut handoff_rx).await;
+        assert_eq!(upstream["device_token"], "device-token-2");
+        let status: Value = client
+            .get(&control)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["auth_revoked"], false);
+
+        client
+            .post(format!("{proxy}{LOGOUT_PATH}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let detached = next_event(&mut handoff_rx).await;
+        assert!(detached["machine_id"].is_null());
+        let (machine, headers) = next_event(&mut offline_rx).await;
+        assert_eq!(machine, computer.machine_id);
+        assert_eq!(
+            headers[axum::http::header::AUTHORIZATION],
+            "Bearer device-token-2"
+        );
+        assert!(computer.device_credential(&active_host).unwrap().is_none());
+        observe_work_session(&desktop, &target, generation, "owner-2".into(), false).await;
+        assert_eq!(server_state.mint_count.load(Ordering::Relaxed), 2);
+
+        // Quit sends offline before exit while retaining the credential for next launch.
+        client
+            .post(format!("{proxy}{LOGIN_PATH}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let upstream = next_event(&mut handoff_rx).await;
+        assert_eq!(upstream["device_token"], "device-token-3");
+        desktop.shutdown().await;
+        assert!(next_event(&mut handoff_rx).await["machine_id"].is_null());
+        let (machine, headers) = next_event(&mut offline_rx).await;
+        assert_eq!(machine, computer.machine_id);
+        assert_eq!(
+            headers[axum::http::header::AUTHORIZATION],
+            "Bearer device-token-3"
+        );
+        assert!(matches!(
+            computer.device_credential(&active_host).unwrap(),
+            Some(DeviceCredential::Active { token, .. }) if token == "device-token-3"
+        ));
+    }
+    #[tokio::test]
+    async fn switching_servers_detaches_from_the_old_server_and_uses_the_destination_token() {
+        let directory = TestDirectory::new();
+        let computer = Arc::new(ComputerConfig::load(&directory.0).unwrap());
+        let (offline, mut offline_events) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/kadan/api/work/machines/{machine}/offline",
+            post(move |headers: HeaderMap| async move {
+                offline
+                    .send(headers[axum::http::header::AUTHORIZATION].clone())
+                    .unwrap();
+                StatusCode::OK
+            }),
+        );
+        let first = format!("http://{}", mock_service(server.clone()).await);
+        let second = format!("http://{}", mock_service(server).await);
+        for (host, token) in [(&first, "token-a"), (&second, "token-b")] {
+            computer
+                .set_device_credential(
+                    host,
+                    Some(DeviceCredential::Active {
+                        token: token.into(),
+                        session_hash: "test".into(),
+                    }),
+                )
+                .unwrap();
+        }
+
+        let (handoff, mut updates) = mpsc::unbounded_channel();
+        let sidecar = mock_service(
+            Router::new()
+                .route(
+                    "/api/work/upstream",
+                    axum::routing::put(move |Json(update): Json<Value>| async move {
+                        handoff.send(update).unwrap();
+                        StatusCode::OK
+                    }),
+                )
+                .route(
+                    "/api/work/health",
+                    get(|| async { Json(json!({"auth_revoked": false})) }),
+                ),
+        )
+        .await;
+        let mut config = DesktopConfig {
+            mode: Some(RunMode::Connect),
+            active_host: first.clone(),
+            saved_servers: vec![],
+        };
+        let (proxy, desktop) = start_loopback_proxy(
+            config.clone(),
+            directory.0.clone(),
+            None,
+            WorkSidecar::fixed_url(format!("http://{sidecar}")),
+            computer.clone(),
+            Arc::new(ServerSupervisor::new(ServerConfig::default(), None, None)),
+            Arc::new(AppUpdater::new(directory.0.clone())),
+        )
+        .await
+        .unwrap();
+
+        desktop.maintain_work().await;
+        let old = next_event(&mut updates).await;
+        assert_eq!(old["active_host"], first);
+        assert_eq!(old["device_token"], "token-a");
+
+        config.active_host = second.clone();
+        let response = reqwest::Client::new()
+            .put(format!("http://{proxy}/__kadan_desktop__/config"))
+            .json(&config)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(response.headers()[axum::http::header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0"));
+
+        assert!(next_event(&mut updates).await["machine_id"].is_null());
+        assert_eq!(next_event(&mut offline_events).await, "Bearer token-a");
+        let new = next_event(&mut updates).await;
+        assert_eq!(new["active_host"], second);
+        assert_eq!(new["device_token"], "token-b");
+        assert_eq!(new["machine_id"], old["machine_id"]);
+        assert!(new["session_cookie"].is_null());
+        assert!(matches!(
+            computer.device_credential(&first).unwrap(),
+            Some(DeviceCredential::Active { token, .. }) if token == "token-a"
+        ));
     }
 }
