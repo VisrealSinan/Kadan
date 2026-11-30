@@ -12,7 +12,7 @@ Shows the agent's persona for editing, with **Undo changes** and **Save persona*
 
 ## Chat history
 
-Shows the user's chat with the agent, read-only, newest messages last, with **Show earlier messages** for long histories. Chatting continues in the Kadan app.
+Shows the user's chat with the agent, newest messages last, with **Show earlier messages** for long histories. Use the delete button on a message and confirm to remove it from the chat. If the chat changed since it was opened, use **Reload** and try again. Chatting continues in the Kadan app.
 
 ## Trash
 

@@ -30,6 +30,10 @@ export interface Resource {
   sources: { label: string; url: string }[];
   messages: Message[];
   attachment_ids: string[];
+  compacted_summary?: string | null;
+  compacted_through_message_id?: string | null;
+  compacted_at?: string | null;
+  memory_extracted_through_message_id?: string | null;
   version: number;
   created_at: string;
   updated_at: string;
