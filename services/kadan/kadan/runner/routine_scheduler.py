@@ -22,6 +22,7 @@ from ..api.routine_schedules import (
     format_lateness_trigger_reason,
     recurring_grace_window,
 )
+from .image_jobs import has_active_image_jobs
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -92,8 +93,14 @@ class RoutineScheduler:
         chat_runs_cache: list[AgentRun] | None,
         work_runs_cache: list[WorkRun] | None,
         work_threads_cache: dict[UUID, WorkThread | None],
-    ) -> tuple[bool, list[AgentRun], list[WorkRun] | None]:
-        """Return whether the agent has active/queued chat, routine, or Work activity."""
+        active_image_jobs_cache: bool | None = None,
+    ) -> tuple[bool, list[AgentRun] | None, list[WorkRun] | None, bool | None]:
+        """Return whether the agent has active/queued chat, image, routine, or Work activity."""
+        if active_image_jobs_cache is None:
+            active_image_jobs_cache = await has_active_image_jobs(self.services)
+        if active_image_jobs_cache:
+            return True, chat_runs_cache, work_runs_cache, active_image_jobs_cache
+
         if chat_runs_cache is None:
             raw_chat = await self.services.json_request(
                 "Tsuchi", "GET", "/api/agent-runs"
@@ -104,13 +111,13 @@ class RoutineScheduler:
             run.agent_key == agent_key and run.status in {"queued", "running"}
             for run in chat_runs_cache
         ):
-            return True, chat_runs_cache, work_runs_cache
+            return True, chat_runs_cache, work_runs_cache, active_image_jobs_cache
 
         running_page = await self.services.routines.list_routine_runs(
             agent_key, bucket="running", limit=1
         )
         if running_page.total > 0 or running_page.items:
-            return True, chat_runs_cache, work_runs_cache
+            return True, chat_runs_cache, work_runs_cache, active_image_jobs_cache
 
         if work_runs_cache is None:
             try:
@@ -141,9 +148,9 @@ class RoutineScheduler:
             # User-launched Work threads (origin_agent_key is None) or threads owned
             # by this agent both count as active Work for the idle guard.
             if thread is None or thread.origin_agent_key in {None, agent_key}:
-                return True, chat_runs_cache, work_runs_cache
+                return True, chat_runs_cache, work_runs_cache, active_image_jobs_cache
 
-        return False, chat_runs_cache, work_runs_cache
+        return False, chat_runs_cache, work_runs_cache, active_image_jobs_cache
 
     async def _advance_skipped_recurring(
         self, routine: AgentRoutine, *, now: datetime
@@ -191,6 +198,7 @@ class RoutineScheduler:
         chat_runs_cache: list[AgentRun] | None = None
         work_runs_cache: list[WorkRun] | None = None
         work_threads_cache: dict[UUID, WorkThread | None] = {}
+        active_image_jobs_cache: bool | None = None
 
         for routine in due_routines:
             lateness = max(timedelta(0), current - routine.next_run_at.astimezone(UTC))
@@ -216,11 +224,17 @@ class RoutineScheduler:
             # 2. Optional idle guard: never stack or run while the agent has active work.
             if routine.only_when_idle:
                 if routine.agent_key not in busy_by_agent:
-                    busy, chat_runs_cache, work_runs_cache = await self._is_agent_busy(
+                    (
+                        busy,
+                        chat_runs_cache,
+                        work_runs_cache,
+                        active_image_jobs_cache,
+                    ) = await self._is_agent_busy(
                         routine.agent_key,
                         chat_runs_cache=chat_runs_cache,
                         work_runs_cache=work_runs_cache,
                         work_threads_cache=work_threads_cache,
+                        active_image_jobs_cache=active_image_jobs_cache,
                     )
                     busy_by_agent[routine.agent_key] = busy
                 if busy_by_agent[routine.agent_key]:

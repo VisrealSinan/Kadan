@@ -34,6 +34,7 @@ from ..api.routine_schedules import (
     local_timezone_name,
 )
 from .agent_inference import AgentInference
+from .image_jobs import has_active_image_jobs
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -623,7 +624,7 @@ class AgentHeartbeat:
             and (agent_key is None or active_key == agent_key)
         ):
             logger.info(
-                "Preempting in-flight heartbeat evaluation for interactive run (agent=%s)",
+                "Preempting in-flight heartbeat evaluation (agent=%s)",
                 active_key,
             )
             task.cancel()
@@ -721,6 +722,10 @@ class AgentHeartbeat:
             return set()
         runs = [AgentRun.model_validate(item) for item in raw_runs]
         return {run.agent_key for run in runs if run.status in {"queued", "running"}}
+
+    async def _has_active_image_jobs(self) -> bool:
+        """Return True if any image generation job is queued, running, or cancelling."""
+        return await has_active_image_jobs(self.services)
 
     async def _has_active_local_work(self) -> bool:
         """Return True if a local Inkling Work thread is actively running without waiting on input."""
@@ -873,15 +878,19 @@ class AgentHeartbeat:
                 build_heartbeat_decision_questions(),
             )
 
-            # Re-check interactive chat and local Work activity right before acting so
-            # any user message or local coding run that started during evaluation cancels
-            # this heartbeat wake-up cleanly.
+            # Re-check interactive chat, active image generation, and local Work
+            # activity right before acting so any work that started during
+            # evaluation cancels this heartbeat wake-up cleanly.
             active_chat_agents = await self._active_chat_agent_keys()
-            if active_chat_agents or await self._has_active_local_work():
+            if (
+                active_chat_agents
+                or await self._has_active_image_jobs()
+                or await self._has_active_local_work()
+            ):
                 if pulsed:
                     await self._clear_pulse_best_effort(agent_key)
                 logger.info(
-                    "Heartbeat skipped wake-up for agent=%s because interactive chat or local Work became active",
+                    "Heartbeat skipped wake-up for agent=%s because interactive chat, image generation, or local Work became active",
                     agent_key,
                 )
                 return False
@@ -976,6 +985,8 @@ class AgentHeartbeat:
         active_chat_agents = await self._active_chat_agent_keys()
         if active_chat_agents:
             return 0
+        if await self._has_active_image_jobs():
+            return 0
         if await self._has_active_local_work():
             return 0
         evaluated_count = 0
@@ -1052,6 +1063,10 @@ class AgentHeartbeat:
                                 error,
                             )
                     continue
+
+            if await self._has_active_image_jobs():
+                self._next_wait = soonest_wait
+                return evaluated_count
 
             work = asyncio.create_task(
                 self._evaluate_agent(

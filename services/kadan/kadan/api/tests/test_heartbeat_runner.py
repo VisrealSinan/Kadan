@@ -88,6 +88,7 @@ class _MockHeartbeatTsuchi:
         }
         self.resources: dict[UUID, dict[str, Any]] = {}
         self.agent_runs: list[AgentRun] = []
+        self.active_image_jobs: list[dict[str, Any]] = []
         self.routines: dict[UUID, AgentRoutine] = {}
         self.routine_runs: dict[UUID, RoutineRun] = {}
         self.work_threads: list[WorkThread] = []
@@ -190,6 +191,9 @@ class _MockHeartbeatTsuchi:
             return httpx.Response(
                 200, json=[run.model_dump(mode="json") for run in self.agent_runs]
             )
+
+        if path == "/api/image-jobs" and method == "GET":
+            return httpx.Response(200, json=list(self.active_image_jobs))
 
         if path == "/api/work/threads" and method == "GET":
             return httpx.Response(
@@ -1594,6 +1598,48 @@ def test_heartbeat_defers_while_local_inkling_work_is_active():
             hb.inference = _ScriptedDecisionInference(activate_local_work)
             runs_before = len(tsuchi.created_runs)
             assert await hb.tick(now=t0 + timedelta(minutes=5)) == 0
+            assert len(tsuchi.created_runs) == runs_before
+            assert tsuchi.pulse_events[-1][:2] == ("nova", False)
+
+    asyncio.run(check())
+
+
+def test_heartbeat_defers_while_image_job_is_active():
+    async def check():
+        t0 = datetime(2026, 11, 29, 19, 0, tzinfo=UTC)
+        tsuchi = _MockHeartbeatTsuchi(["nova"])
+        tsuchi.active_image_jobs = [{"id": str(uuid4()), "status": "running"}]
+        client, services = _make_services(tsuchi)
+        fake = _ScriptedDecisionInference(
+            lambda _: {"should_wake": 0.90, "has_pending_followup": 0.85}
+        )
+        hb = AgentHeartbeat(services, agent_keys=lambda: ["nova"], inference=fake)
+
+        async with client:
+            # Active image generation defers Heartbeat before calling /v1/decisions.
+            assert await hb.tick(now=t0) == 0
+            assert len(fake.calls) == 0
+            assert tsuchi.pulse_events == []
+
+            # Once image generation finishes, Heartbeat evaluates normally.
+            tsuchi.active_image_jobs = []
+            assert await hb.tick(now=t0 + timedelta(minutes=1)) == 1
+            assert len(fake.calls) == 1
+
+            # If an image job starts mid-evaluation, Heartbeat skips wake-up and clears pulse.
+            tsuchi.routine_runs.clear()
+            tsuchi.heartbeat_states["nova"] = tsuchi.heartbeat_states[
+                "nova"
+            ].model_copy(update={"last_wake_at": None})
+            tsuchi.pulse_events.clear()
+
+            def start_image(_: str) -> dict[str, float]:
+                tsuchi.active_image_jobs = [{"id": str(uuid4()), "status": "queued"}]
+                return {"should_wake": 0.95, "has_pending_followup": 0.90}
+
+            hb.inference = _ScriptedDecisionInference(start_image)
+            runs_before = len(tsuchi.created_runs)
+            assert await hb.tick(now=t0 + timedelta(minutes=3)) == 0
             assert len(tsuchi.created_runs) == runs_before
             assert tsuchi.pulse_events[-1][:2] == ("nova", False)
 

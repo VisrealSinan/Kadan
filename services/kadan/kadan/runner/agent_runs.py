@@ -652,7 +652,7 @@ class AgentRuns(RunClient):
         graph.add_node("model", self.infer_command)
         graph.add_node("tool", self.invoke_tool)
         graph.add_edge(START, "prepare")
-        graph.add_edge("prepare", "model")
+        graph.add_conditional_edges("prepare", self.after_prepare)
         graph.add_conditional_edges("model", self.after_model)
         graph.add_conditional_edges("tool", self.after_tool)
         # Tsuchi owns checkpoints and side-effect receipts. A second persistence
@@ -1092,6 +1092,7 @@ class AgentRuns(RunClient):
         limit: int | None = None,
         *,
         inference_status=None,
+        trigger_image: ImageJob | None = None,
     ) -> list[TranscriptEntry]:
         instruction_file = Path(self.services.settings.agent_instruction_file)
         try:
@@ -1129,20 +1130,12 @@ class AgentRuns(RunClient):
 
         event = None
         if run.trigger_job_id:
-            image = ImageJob.model_validate(
-                await self.services.json_request(
-                    "Tsuchi",
-                    "GET",
-                    f"/api/agents/{run.agent_key}/image-jobs/{run.trigger_job_id}",
-                )
+            image = (
+                trigger_image
+                if trigger_image is not None
+                else await self._trigger_image_job(run)
             )
-            if (image.agent_key, image.conversation_id) != (
-                run.agent_key,
-                run.conversation_id,
-            ):
-                raise ServiceError(
-                    "The image belongs to a different conversation.", 409
-                )
+            assert image is not None
             event = RunObservation(
                 name="image_job_event",
                 data={
@@ -1462,11 +1455,31 @@ class AgentRuns(RunClient):
             # just like cancellation of the enclosing task.
             raise asyncio.CancelledError() from error
 
+    async def after_prepare(self, state: RunState) -> str:
+        return END if state.run.status == "completed" else "model"
+
     async def after_tool(self, state: RunState) -> str:
         return END if state.run.status == "completed" else "model"
 
     async def after_model(self, state: RunState) -> str:
         return "tool" if state.command is not None else "model"
+
+    async def _trigger_image_job(self, run: AgentRun) -> ImageJob | None:
+        if run.trigger_job_id is None:
+            return None
+        image = ImageJob.model_validate(
+            await self.services.json_request(
+                "Tsuchi",
+                "GET",
+                f"/api/agents/{run.agent_key}/image-jobs/{run.trigger_job_id}",
+            )
+        )
+        if (image.agent_key, image.conversation_id) != (
+            run.agent_key,
+            run.conversation_id,
+        ):
+            raise ServiceError("The image belongs to a different conversation.", 409)
+        return image
 
     async def prepare(self, state: RunState) -> dict:
         run = state.run
@@ -1475,12 +1488,30 @@ class AgentRuns(RunClient):
                 if attempt > 0:
                     run = await self.owned(run)
                 try:
+                    # User-initiated image cancellation is already reported by
+                    # the chat UI ("Image cancelled"). Settling the event run
+                    # silently avoids waking the LLM to nag or auto-retry it.
+                    trigger_image = await self._trigger_image_job(run)
+                    if (
+                        trigger_image is not None
+                        and trigger_image.status == "cancelled"
+                    ):
+                        run = await self.update(
+                            run,
+                            status="completed",
+                            owner_id=None,
+                            lease_expires_at=None,
+                        )
+                        return {"run": run}
                     status = await self.services.inference_status()
                     limit = self.transcript_limit(status, run)
                     run = await self.update(
                         run,
                         transcript=await self.context(
-                            run, limit, inference_status=status
+                            run,
+                            limit,
+                            inference_status=status,
+                            trigger_image=trigger_image,
                         ),
                     )
                     await self._advance_group_chat_cursor(run)
@@ -1935,6 +1966,10 @@ class AgentRuns(RunClient):
             base = [tool for tool in ALL_TOOLS if tool.name not in excluded] + list(
                 GROUP_CHAT_TOOLS
             )
+        elif run.trigger_job_id is not None:
+            # Terminal image events deliver saved artwork or report failure;
+            # never allow them to automatically resubmit another generation.
+            base = [tool for tool in ALL_TOOLS if tool.name != "generate_image"]
         else:
             base = list(ALL_TOOLS)
         if mcp_servers:

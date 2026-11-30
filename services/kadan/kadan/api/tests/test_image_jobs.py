@@ -582,3 +582,100 @@ def test_unavailable_settlement_remains_pending_across_runner_restart():
         services.client.post.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def test_heartbeat_cancels_quickly_on_cancel_poll_interval(monkeypatch):
+    async def run():
+        services, images, job = setup()
+
+        async def cancel_pending(*args, **kwargs):
+            services.job = services.job.model_copy(
+                update={"status": "cancelling", "version": 2}
+            )
+            await asyncio.Event().wait()
+
+        services.client.post.side_effect = cancel_pending
+        await asyncio.wait_for(images.process(job), timeout=0.5)
+        assert services.job.status == "cancelled"
+        assert services.fences
+
+    monkeypatch.setattr("kadan.runner.image_jobs.HEARTBEAT_SECONDS", 60)
+    monkeypatch.setattr("kadan.runner.image_jobs.CANCEL_POLL_SECONDS", 0.005)
+    asyncio.run(run())
+
+
+def test_heartbeat_does_not_cancel_recover_on_cancelling_job(monkeypatch):
+    async def run():
+        services, images, job = setup()
+        services.job = job.model_copy(update={"status": "cancelling", "version": 2})
+        cancel_calls = 0
+        original_json_request = services.json_request
+
+        async def slow_cancel(service, method, path, **kwargs):
+            nonlocal cancel_calls
+            if service == "Hikari" and path.endswith("/cancel"):
+                cancel_calls += 1
+                await asyncio.sleep(0.03)
+            return await original_json_request(service, method, path, **kwargs)
+
+        services.json_request = slow_cancel
+        await asyncio.wait_for(
+            images.process(services.job, recovering=True), timeout=0.5
+        )
+        assert services.job.status == "cancelled"
+        assert cancel_calls == 1
+
+    monkeypatch.setattr("kadan.runner.image_jobs.HEARTBEAT_SECONDS", 60)
+    monkeypatch.setattr("kadan.runner.image_jobs.CANCEL_POLL_SECONDS", 0.005)
+    asyncio.run(run())
+
+
+def test_process_preempts_background_llm_loops_before_generation():
+    async def run():
+        services, images, job = setup()
+        preempted: list[str] = []
+        services.heartbeat = SimpleNamespace(
+            preempt=lambda: preempted.append("heartbeat")
+        )
+        services.memory_queue = SimpleNamespace(
+            preempt=lambda: preempted.append("memory_queue")
+        )
+        services.compactor = SimpleNamespace(
+            preempt=lambda: preempted.append("compactor")
+        )
+        await images.process(job)
+        assert services.job.status == "completed"
+        assert preempted == ["heartbeat", "memory_queue", "compactor"]
+
+    asyncio.run(run())
+
+
+def test_submit_routine_image_preempts_background_llm_loops():
+    async def run():
+        services, images, _ = setup()
+        preempted: list[str] = []
+        services.heartbeat = SimpleNamespace(
+            preempt=lambda: preempted.append("heartbeat")
+        )
+        services.memory_queue = SimpleNamespace(
+            preempt=lambda: preempted.append("memory_queue")
+        )
+        services.compactor = SimpleNamespace(
+            preempt=lambda: preempted.append("compactor")
+        )
+        started = asyncio.Event()
+
+        async def fake_run_routine_image(**kwargs):
+            started.set()
+
+        images._run_routine_image = fake_run_routine_image
+        images.submit_routine_image(
+            agent_key="test",
+            routine_run_id=uuid4(),
+            job_id=uuid4(),
+            prompt="Routine bird",
+        )
+        await asyncio.wait_for(started.wait(), timeout=0.5)
+        assert preempted == ["heartbeat", "memory_queue", "compactor"]
+
+    asyncio.run(run())

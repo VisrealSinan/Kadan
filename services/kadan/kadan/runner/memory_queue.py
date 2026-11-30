@@ -19,6 +19,7 @@ from ..api.pydantic_models.agent_runs import AgentRun
 from ..api.pydantic_models.resources import Message, Resource, ResourceKind
 from ..api.services import parse_resource
 from .agent_inference import AgentInference
+from .image_jobs import has_active_image_jobs
 
 if TYPE_CHECKING:
     from ..api.services import LocalServices
@@ -245,10 +246,10 @@ class MemoryQueue:
         self._agent_keys = provider
 
     def preempt(self) -> bool:
-        """Cancel any in-flight background work so interactive runs get the GPU immediately."""
+        """Cancel any in-flight background work so higher-priority work gets the GPU."""
         task = self._active_work
         if task is not None and not task.done():
-            logger.info("Preempting in-flight memory queue work for interactive run")
+            logger.info("Preempting in-flight memory queue work")
             task.cancel()
             return True
         return False
@@ -305,6 +306,9 @@ class MemoryQueue:
             {run.conversation_id for run in active_runs},
         )
 
+    async def _has_active_image_jobs(self) -> bool:
+        return await has_active_image_jobs(self.services)
+
     async def poll_once(self, now: datetime | None = None) -> int:
         current_time = now or datetime.now(UTC)
         self._next_idle_wait = None
@@ -314,6 +318,9 @@ class MemoryQueue:
 
         agent_keys = await self._resolve_agent_keys()
         if not agent_keys:
+            return 0
+
+        if await self._has_active_image_jobs():
             return 0
 
         active_agent_keys, active_conversation_ids = await self._active_run_sets()
@@ -356,6 +363,9 @@ class MemoryQueue:
                         else min(soonest_wait, remaining)
                     )
                     continue
+                if await self._has_active_image_jobs():
+                    self._next_idle_wait = soonest_wait
+                    return processed_count
                 work = asyncio.create_task(
                     self._process_conversation(
                         agent_key=agent_key,

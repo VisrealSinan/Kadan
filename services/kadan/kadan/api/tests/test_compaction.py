@@ -92,6 +92,7 @@ class CompactionBoundary:
             updated_at=now,
         )
         self.active_runs = []
+        self.active_image_jobs = []
         self.status = SimpleNamespace(
             state="ready", model_id="inkling-2-mini-iq4-nl", context_limit=32768
         )
@@ -123,6 +124,8 @@ class CompactionBoundary:
         body = kwargs.get("json", {})
         if path == "/api/agent-runs" and method == "GET":
             return [run.model_dump(mode="json") for run in self.active_runs]
+        if path == "/api/image-jobs" and method == "GET":
+            return list(self.active_image_jobs)
         if path == "/api/agents" and method == "GET":
             return [{"key": "alpha", "name": "Alpha"}]
         if (
@@ -448,3 +451,67 @@ def test_idle_compactor_handles_concurrent_message_409_without_clobbering(tmp_pa
     assert count == 0
     assert boundary.conversation.compacted_summary is None
     assert len(boundary.compaction_requests) == 1
+
+
+def test_idle_compactor_defers_while_image_job_is_active(tmp_path):
+    instructions = tmp_path / "AGENT.md"
+    instructions.write_text("Base instructions.")
+    base = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+    messages = make_messages(4, base=base)
+    boundary = CompactionBoundary(instructions, messages)
+    boundary.active_image_jobs = [{"id": str(uuid4()), "status": "running"}]
+    fake = FakeInference("Should not run while image generates")
+    compactor = IdleCompactor(boundary, agent_keys=lambda: ["alpha"], inference=fake)
+
+    count = asyncio.run(compactor.poll_once(now=base + timedelta(hours=1)))
+
+    assert count == 0
+    assert fake.complete_calls == []
+    assert boundary.compaction_requests == []
+
+
+def test_idle_compactor_defers_for_routine_image_and_can_be_preempted(tmp_path):
+    async def scenario():
+        instructions = tmp_path / "AGENT.md"
+        instructions.write_text("Base instructions.")
+        base = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+        messages = make_messages(4, base=base)
+        boundary = CompactionBoundary(instructions, messages)
+
+        # Active routine image task defers compaction even with empty /api/image-jobs.
+        pending_image = asyncio.create_task(asyncio.Event().wait())
+        boundary.images = SimpleNamespace(routine_tasks={uuid4(): pending_image})
+        fake = FakeInference("Should not run")
+        compactor = IdleCompactor(
+            boundary, agent_keys=lambda: ["alpha"], inference=fake
+        )
+        try:
+            count = await compactor.poll_once(now=base + timedelta(hours=1))
+            assert count == 0
+            assert fake.complete_calls == []
+        finally:
+            pending_image.cancel()
+            await asyncio.gather(pending_image, return_exceptions=True)
+
+        # In-flight compaction yields cleanly when preempt() is called.
+        boundary.images = SimpleNamespace(routine_tasks={})
+        started = asyncio.Event()
+
+        class SlowInference:
+            async def complete_text(self, *args, **kwargs):
+                started.set()
+                await asyncio.Event().wait()
+
+        compactor = IdleCompactor(
+            boundary, agent_keys=lambda: ["alpha"], inference=SlowInference()
+        )
+        poll_task = asyncio.create_task(
+            compactor.poll_once(now=base + timedelta(hours=1))
+        )
+        await asyncio.wait_for(started.wait(), timeout=0.5)
+        assert compactor.preempt() is True
+        count = await asyncio.wait_for(poll_task, timeout=0.5)
+        assert count == 0
+        assert boundary.compaction_requests == []
+
+    asyncio.run(scenario())

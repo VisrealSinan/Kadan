@@ -296,6 +296,8 @@ class HybridBoundary:
         params = kwargs.get("params", {})
         if path == "/api/agent-runs" and method == "GET":
             return [run.model_dump(mode="json") for run in self.active_runs]
+        if path == "/api/image-jobs" and method == "GET":
+            return list(getattr(self, "active_image_jobs", []))
         if (
             path == f"/api/agents/alpha/resources/{self.conversation.id}/runs"
             and method == "GET"
@@ -820,3 +822,48 @@ def test_agent_runner_reconcile_and_process_preempt_memory_queue():
         assert claim_preempts == ["claimed"]
 
     asyncio.run(scenario())
+
+
+def test_memory_queue_defers_while_image_job_is_active(tmp_path):
+    instructions = tmp_path / "AGENT.md"
+    instructions.write_text("Base instructions.")
+    base = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+    messages = [
+        Message(id=uuid4(), role="user", content="My name is Alex.", created_at=base),
+        Message(
+            id=uuid4(),
+            role="assistant",
+            content="Nice to meet you, Alex!",
+            created_at=base + timedelta(seconds=5),
+        ),
+    ]
+    boundary = HybridBoundary(instructions, messages)
+    boundary.active_image_jobs = [{"id": str(uuid4()), "status": "running"}]
+    fake_inf = SimpleNamespace(
+        evaluate_decisions=AsyncMock(side_effect=AssertionError("Should not run!")),
+        complete_text=AsyncMock(side_effect=AssertionError("Should not run!")),
+    )
+    queue = MemoryQueue(boundary, agent_keys=lambda: ["alpha"], inference=fake_inf)
+
+    count = asyncio.run(queue.poll_once(now=base + MEMORY_QUEUE_IDLE_DELAY * 2))
+
+    assert count == 0
+    fake_inf.evaluate_decisions.assert_not_awaited()
+    fake_inf.complete_text.assert_not_awaited()
+
+    async def check_routine_image():
+        boundary.active_image_jobs = []
+        pending_image = asyncio.create_task(asyncio.Event().wait())
+        boundary.images = SimpleNamespace(routine_tasks={uuid4(): pending_image})
+        try:
+            routine_count = await queue.poll_once(
+                now=base + MEMORY_QUEUE_IDLE_DELAY * 2
+            )
+            assert routine_count == 0
+        finally:
+            pending_image.cancel()
+            await asyncio.gather(pending_image, return_exceptions=True)
+
+    asyncio.run(check_routine_image())
+    fake_inf.evaluate_decisions.assert_not_awaited()
+    fake_inf.complete_text.assert_not_awaited()

@@ -7,6 +7,7 @@ import io
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
 
@@ -23,6 +24,7 @@ from ..api.pydantic_models.routines import serialize_routine_event_content
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 60
 HEARTBEAT_SECONDS = 15
+CANCEL_POLL_SECONDS = 1.0
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 TERMINAL = {"completed", "failed", "cancelled"}
 
@@ -58,6 +60,24 @@ def validate_png(data: bytes) -> None:
         ) from error
 
 
+async def has_active_image_jobs(services: Any) -> bool:
+    """Return True if any chat or routine image job is queued, running, or cancelling."""
+    images = getattr(services, "images", None)
+    routine_tasks = getattr(images, "routine_tasks", None)
+    if isinstance(routine_tasks, dict) and any(
+        not task.done() for task in routine_tasks.values()
+    ):
+        return True
+    try:
+        raw_jobs = await services.json_request(
+            "Tsuchi", "GET", "/api/image-jobs", params={"active": "true"}
+        )
+    except ServiceError as error:
+        logger.debug("Could not check active image jobs: %s", error)
+        return False
+    return isinstance(raw_jobs, list) and bool(raw_jobs)
+
+
 class ImageJobs:
     def __init__(self, services):
         self.services = services
@@ -66,7 +86,7 @@ class ImageJobs:
         self.lock = asyncio.Lock()
         self.runner: asyncio.Task | None = None
         self.routine_tasks: dict[UUID, asyncio.Task[None]] = {}
-        self.routine_cancel_poll_seconds: float = HEARTBEAT_SECONDS
+        self.routine_cancel_poll_seconds: float = CANCEL_POLL_SECONDS
         self.stopping = False
 
     def start(self) -> None:
@@ -178,6 +198,7 @@ class ImageJobs:
         existing = self.routine_tasks.get(job_id)
         if existing is not None and not existing.done():
             return asset_id
+        self._preempt_background_llm()
         task = asyncio.create_task(
             self._run_routine_image(
                 agent_key=agent_key,
@@ -435,25 +456,39 @@ class ImageJobs:
             raise ServiceError("Image job ownership changed.", 409, "image_lease_lost")
         return current
 
-    async def heartbeat(self, job: ImageJob, work: asyncio.Task) -> None:
+    async def heartbeat(
+        self, job: ImageJob, work: asyncio.Task, *, recovering: bool = False
+    ) -> None:
         try:
+            last_renewed = monotonic()
             while True:
-                await asyncio.sleep(HEARTBEAT_SECONDS)
+                poll = max(0.001, min(CANCEL_POLL_SECONDS, HEARTBEAT_SECONDS))
+                await asyncio.sleep(poll)
                 async with self.lock:
                     current = await self.owned(job)
-                    if current.status == "cancelling":
+                    if not recovering and current.status == "cancelling":
                         work.cancel()
                         return
-                    await self.save(
-                        current,
-                        lease_expires_at=datetime.now(UTC)
-                        + timedelta(seconds=LEASE_SECONDS),
-                    )
+                    now = monotonic()
+                    if now - last_renewed >= HEARTBEAT_SECONDS:
+                        await self.save(
+                            current,
+                            lease_expires_at=datetime.now(UTC)
+                            + timedelta(seconds=LEASE_SECONDS),
+                        )
+                        last_renewed = now
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Image job lease renewal failed; stopping image work")
             work.cancel()
+
+    def _preempt_background_llm(self) -> None:
+        """Yield in-flight background LLM tasks so image generation can acquire memory."""
+        for attr in ("heartbeat", "memory_queue", "compactor"):
+            component = getattr(self.services, attr, None)
+            if component is not None and hasattr(component, "preempt"):
+                component.preempt()
 
     async def stop_request(self, job: ImageJob) -> None:
         result = await self.services.json_request(
@@ -468,11 +503,15 @@ class ImageJobs:
             )
 
     async def process(self, job: ImageJob, *, recovering: bool = False) -> None:
+        if not recovering and job.status != "cancelling":
+            self._preempt_background_llm()
         # Keep work separate from the queue task so cancellation does not stop the queue.
         work = asyncio.create_task(
             self.recover(job) if recovering else self.generate(job)
         )
-        heartbeat = asyncio.create_task(self.heartbeat(job, work))
+        heartbeat = asyncio.create_task(
+            self.heartbeat(job, work, recovering=recovering)
+        )
         try:
             await work
         except (Exception, asyncio.CancelledError) as error:  # noqa: BLE001 - every worker exit must fence its request.
