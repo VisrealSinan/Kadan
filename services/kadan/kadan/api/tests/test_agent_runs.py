@@ -19,6 +19,7 @@ from kadan.api.pydantic_models.agent_runs import (
     AgentRun,
     ImageJob,
     RunCall,
+    RunEvent,
     RunMessage,
     RunResult,
     UnrecoveredRecord,
@@ -2137,3 +2138,303 @@ def test_read_at_remains_unset_when_inference_unavailable(boundary):
     assert boundary.current.status == "completed"
     assert boundary.current.error == "Hikari is offline."
     assert boundary.current.read_at is None
+
+
+def test_recent_run_errors_excludes_pre_compaction_event_run_errors(boundary):
+    base = datetime(2026, 11, 29, 15, 0, tzinfo=UTC)
+    stale_event_run = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=None,
+        trigger_job_id=uuid4(),
+        status="completed",
+        error="Chat isn't running on Kadan Server right now.",
+        version=2,
+        created_at=base,
+        updated_at=base + timedelta(minutes=1),
+    )
+    user_msg = Message(
+        role="user",
+        content="Continue our scene",
+        created_at=base + timedelta(hours=2),
+    )
+    boundary.conversation = boundary.conversation.model_copy(
+        update={
+            "messages": [*boundary.conversation.messages, user_msg],
+            "compacted_summary": "Earlier chat.",
+            "compacted_through_message_id": boundary.conversation.messages[-1].id,
+            "compacted_at": base + timedelta(hours=1),
+            "version": boundary.conversation.version + 1,
+        }
+    )
+    boundary.prior_runs.append(stale_event_run)
+    run = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=user_msg.id,
+        version=1,
+        created_at=base + timedelta(hours=2, seconds=1),
+        updated_at=base + timedelta(hours=2, seconds=1),
+    )
+    context = asyncio.run(boundary.controller.context(run))
+    assert not any(
+        getattr(item, "name", None) == "recent_run_errors" for item in context
+    )
+    assert context[-1].role == "user"
+    assert context[-1].content == "Continue our scene"
+
+
+def test_recent_run_errors_placed_before_user_message_and_retires_after_clean_turns(
+    boundary,
+):
+    base = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    failed_msg = boundary.conversation.messages[0]
+    failed_run = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=failed_msg.id,
+        status="completed",
+        error="Transient inference error.",
+        version=2,
+        created_at=base,
+        updated_at=base + timedelta(seconds=5),
+    )
+    boundary.prior_runs.append(failed_run)
+
+    # First follow-up turn (0 clean turns after error): error context appears
+    # immediately before the triggering user message.
+    msg1 = Message(
+        role="user", content="What happened?", created_at=base + timedelta(minutes=1)
+    )
+    boundary.conversation = boundary.conversation.model_copy(
+        update={
+            "messages": [*boundary.conversation.messages, msg1],
+            "version": boundary.conversation.version + 1,
+        }
+    )
+    run1 = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=msg1.id,
+        status="completed",
+        version=2,
+        created_at=base + timedelta(minutes=1, seconds=1),
+        updated_at=base + timedelta(minutes=1, seconds=5),
+    )
+    ctx1 = asyncio.run(boundary.controller.context(run1))
+    assert ctx1[-1].role == "user"
+    assert ctx1[-1].content == "What happened?"
+    assert getattr(ctx1[-2], "name", None) == "recent_run_errors"
+
+    # After 1 clean turn, error context is still available.
+    boundary.prior_runs.append(run1)
+    msg2 = Message(
+        role="user", content="Okay, moving on", created_at=base + timedelta(minutes=2)
+    )
+    boundary.conversation = boundary.conversation.model_copy(
+        update={
+            "messages": [*boundary.conversation.messages, msg2],
+            "version": boundary.conversation.version + 1,
+        }
+    )
+    run2 = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=msg2.id,
+        status="completed",
+        version=2,
+        created_at=base + timedelta(minutes=2, seconds=1),
+        updated_at=base + timedelta(minutes=2, seconds=5),
+    )
+    ctx2 = asyncio.run(boundary.controller.context(run2))
+    assert getattr(ctx2[-2], "name", None) == "recent_run_errors"
+
+    # After 2 clean turns, the resolved error retires and stops polluting turns.
+    boundary.prior_runs.append(run2)
+    msg3 = Message(
+        role="user", content="Let's continue", created_at=base + timedelta(minutes=3)
+    )
+    boundary.conversation = boundary.conversation.model_copy(
+        update={
+            "messages": [*boundary.conversation.messages, msg3],
+            "version": boundary.conversation.version + 1,
+        }
+    )
+    run3 = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=msg3.id,
+        version=1,
+        created_at=base + timedelta(minutes=3, seconds=1),
+        updated_at=base + timedelta(minutes=3, seconds=1),
+    )
+    ctx3 = asyncio.run(boundary.controller.context(run3))
+    assert not any(getattr(item, "name", None) == "recent_run_errors" for item in ctx3)
+    assert ctx3[-1].role == "user"
+    assert ctx3[-1].content == "Let's continue"
+
+
+def test_recent_run_errors_keeps_post_idle_compaction_event_run_error(boundary):
+    base = datetime(2026, 11, 29, 15, 0, tzinfo=UTC)
+    compacted_msg = Message(
+        role="user",
+        content="Earlier message",
+        created_at=base,
+    )
+    post_compaction_event_run = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=None,
+        trigger_job_id=uuid4(),
+        status="completed",
+        error="Image worker ran out of memory.",
+        version=2,
+        created_at=base + timedelta(hours=1, minutes=5),
+        updated_at=base + timedelta(hours=1, minutes=6),
+    )
+    user_msg = Message(
+        role="user",
+        content="What happened to my image?",
+        created_at=base + timedelta(hours=1, minutes=10),
+    )
+    boundary.conversation = boundary.conversation.model_copy(
+        update={
+            "messages": [compacted_msg, user_msg],
+            "compacted_summary": "Earlier chat.",
+            "compacted_through_message_id": compacted_msg.id,
+            "compacted_at": base + timedelta(hours=1),
+            "version": boundary.conversation.version + 1,
+        }
+    )
+    boundary.prior_runs.append(post_compaction_event_run)
+    run = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=user_msg.id,
+        version=1,
+        created_at=base + timedelta(hours=1, minutes=10, seconds=1),
+        updated_at=base + timedelta(hours=1, minutes=10, seconds=1),
+    )
+    context = asyncio.run(boundary.controller.context(run))
+    assert context[-1].role == "user"
+    assert context[-1].content == "What happened to my image?"
+    assert getattr(context[-2], "name", None) == "recent_run_errors"
+    assert context[-2].data["errors"][0]["error"] == "Image worker ran out of memory."
+
+
+def test_recent_run_errors_keeps_retained_tail_event_error_after_in_run_compaction(
+    boundary,
+):
+    base = datetime(2026, 11, 29, 15, 0, tzinfo=UTC)
+    anchor_msg = Message(
+        role="user",
+        content="Old message",
+        created_at=base,
+    )
+    tail_msg = Message(
+        role="assistant",
+        content="Recent tail reply",
+        created_at=base + timedelta(minutes=20),
+    )
+    trigger_msg = Message(
+        role="user",
+        content="Wait what failed just now?",
+        created_at=base + timedelta(minutes=26),
+    )
+    pre_anchor_error = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=None,
+        trigger_job_id=uuid4(),
+        status="completed",
+        error="Very old error before compaction anchor.",
+        version=2,
+        created_at=base - timedelta(minutes=5),
+        updated_at=base - timedelta(minutes=4),
+    )
+    retained_tail_error = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=None,
+        trigger_job_id=uuid4(),
+        status="completed",
+        error="Fresh event error inside retained tail.",
+        version=2,
+        created_at=base + timedelta(minutes=24),
+        updated_at=base + timedelta(minutes=25),
+    )
+    boundary.conversation = boundary.conversation.model_copy(
+        update={
+            "messages": [anchor_msg, tail_msg, trigger_msg],
+            "compacted_summary": "Older context.",
+            "compacted_through_message_id": anchor_msg.id,
+            # In-run compaction writes compacted_at at wall-clock time, after the retained tail.
+            "compacted_at": base + timedelta(minutes=26),
+            "version": boundary.conversation.version + 1,
+        }
+    )
+    boundary.prior_runs.extend([pre_anchor_error, retained_tail_error])
+    run = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=trigger_msg.id,
+        version=1,
+        created_at=base + timedelta(minutes=26, seconds=1),
+        updated_at=base + timedelta(minutes=26, seconds=1),
+    )
+    context = asyncio.run(boundary.controller.context(run))
+    assert getattr(context[-2], "name", None) == "recent_run_errors"
+    errors = [item["error"] for item in context[-2].data["errors"]]
+    assert errors == ["Fresh event error inside retained tail."]
+
+
+def test_recent_run_errors_excludes_group_chat_errors_from_direct_chat(boundary):
+    base = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    group_chat_error = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=None,
+        trigger_event=RunEvent(kind="group_chat", content="{}"),
+        status="failed",
+        error="Group chat upstream error.",
+        version=2,
+        created_at=base,
+        updated_at=base + timedelta(seconds=5),
+    )
+    user_msg = Message(
+        role="user",
+        content="Hey there",
+        created_at=base + timedelta(minutes=1),
+    )
+    boundary.conversation = boundary.conversation.model_copy(
+        update={
+            "messages": [*boundary.conversation.messages, user_msg],
+            "version": boundary.conversation.version + 1,
+        }
+    )
+    boundary.prior_runs.append(group_chat_error)
+    run = AgentRun(
+        id=uuid4(),
+        agent_key="test",
+        conversation_id=boundary.conversation.id,
+        trigger_message_id=user_msg.id,
+        version=1,
+        created_at=base + timedelta(minutes=1, seconds=1),
+        updated_at=base + timedelta(minutes=1, seconds=1),
+    )
+    context = asyncio.run(boundary.controller.context(run))
+    assert not any(
+        getattr(item, "name", None) == "recent_run_errors" for item in context
+    )
