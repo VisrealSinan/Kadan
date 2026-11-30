@@ -301,6 +301,9 @@ class GrokHarnessAdapter(HarnessAdapter):
             installed=cmd is not None,
             binary_path=cmd[0] if cmd else None,
             auth=auth,
+            auth_source=("kadan" if cred else "local")
+            if auth.status == "ready"
+            else "none",
             models=models,
             default_model=default_model,
             supports_steer=False,

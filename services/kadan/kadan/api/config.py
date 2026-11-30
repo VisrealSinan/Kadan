@@ -1,7 +1,9 @@
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +16,18 @@ class Settings(BaseSettings):
     tsuchi_url: str = "http://127.0.0.1:8620"
     hikari_url: str = "http://127.0.0.1:8000"
     agent_instruction_file: str = str(Path(__file__).resolve().parents[2] / "AGENT.md")
-    app_version: str = "0.1.0"
+    app_version: str = ""
+    machine_id: str | None = None
+    machine_role: Literal["host", "remote"] = "host"
+    machine_hostname: str | None = None
+    machine_os: Literal["linux", "windows", "macos"] | None = None
+    kadan_server_url: str | None = None
+    device_token: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "device_token", "KADAN_WORK_DEVICE_TOKEN", "KADAN_DEVICE_TOKEN"
+        ),
+    )
     server_control_url: str | None = None
     server_control_token: str | None = None
     local_auth_token: str | None = None
@@ -22,6 +35,11 @@ class Settings(BaseSettings):
     server_port: int | None = None
     update_repo: str = "ghalrym/Kadan"
     update_api_url: str | None = None
+
+    @field_validator("machine_id")
+    @classmethod
+    def valid_machine_id(cls, value: str | None) -> str | None:
+        return str(UUID(value.strip())) if value and value.strip() else None
 
     @field_validator("server_port")
     @classmethod
@@ -42,7 +60,7 @@ class Settings(BaseSettings):
             raise ValueError("A service port must be between 1 and 65535")
         return value.rstrip("/")
 
-    @field_validator("server_control_url", "update_api_url")
+    @field_validator("server_control_url", "update_api_url", "kadan_server_url")
     @classmethod
     def optional_http_url(cls, value: str | None) -> str | None:
         if value is None or not value.strip():

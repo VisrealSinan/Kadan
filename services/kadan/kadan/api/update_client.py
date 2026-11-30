@@ -170,7 +170,9 @@ class UpdateClient:
             return UpdateStatusResponse.model_validate(data)
         return UpdateStatusResponse(
             state="idle",
-            current_version=getattr(self.services.settings, "app_version", "0.1.0"),
+            current_version=(
+                getattr(self.services.settings, "app_version", None) or "0.1.0"
+            ),
             desktop=self._fallback_desktop_status(),
             pending_desktop_update=self._pending_desktop,
         )
@@ -180,7 +182,7 @@ class UpdateClient:
             data = await self._control_request("GET", "/updates", timeout=30)
             return UpdateCheckResult.model_validate(data)
 
-        current = getattr(self.services.settings, "app_version", "0.1.0")
+        current = getattr(self.services.settings, "app_version", None) or "0.1.0"
         api_url = getattr(self.services.settings, "update_api_url", None)
         if not api_url:
             repo = getattr(self.services.settings, "update_repo", "ghalrym/Kadan")

@@ -154,6 +154,7 @@ class HarnessAvailability:
     supports_approvals: bool = True
     supports_questions: bool = True
     supports_images: bool = False
+    auth_source: Literal["kadan", "local", "server", "none"] = "none"
 
 
 @dataclass(frozen=True)

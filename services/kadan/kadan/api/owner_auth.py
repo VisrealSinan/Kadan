@@ -756,6 +756,30 @@ async def require_owner_auth(request: Request) -> OwnerAuthContext:
     return auth
 
 
+async def require_work_access(
+    request: Request, *, machine_id: UUID | None = None
+) -> dict | None:
+    """Require owner access and bind a device's presence and command calls to its ID."""
+    raw, method = extract_owner_token_from_headers(request.headers)
+    auth = await require_owner_auth(request)
+    if raw is None or (auth.is_local and method != "bearer"):
+        return None
+    session = await request.app.state.services.owner_auth.resolve_session(
+        hash_owner_session_token(raw), touch=False
+    )
+    if session is None:
+        raise ServiceError("Sign in to Kadan to continue.", 401, "auth_required")
+    if session.get("kind") != "work_device":
+        return None
+    if method != "bearer":
+        raise ServiceError("Sign in to Kadan to continue.", 401, "auth_required")
+    if machine_id is None or str(session.get("machine_id")) != str(machine_id):
+        raise ServiceError(
+            "This sign-in belongs to another computer.", 403, "machine_access_denied"
+        )
+    return session
+
+
 def render_owner_signin_html(
     *,
     action_url: str,

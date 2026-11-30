@@ -29,6 +29,7 @@ from ..owner_auth import (
     render_owner_not_configured_html,
     render_owner_signin_html,
     require_owner_auth,
+    require_work_access,
     resolve_owner_auth,
     sanitize_next_path,
     set_owner_session_cookie,
@@ -70,8 +71,70 @@ class OwnerSessionSummary(BaseModel):
     client_ip: str | None = None
     created_at: str
     last_used_at: str
-    expires_at: str
+    expires_at: str | None
     current: bool = False
+
+
+class WorkDeviceTokenRequest(BaseModel):
+    machine_id: UUID
+    label: str | None = Field(default=None, max_length=200)
+    password: str | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class WorkDeviceTokenResponse(BaseModel):
+    token: str
+    session_id: UUID
+    machine_id: UUID
+
+
+@router.post(
+    "/work-device-token", response_model=WorkDeviceTokenResponse, status_code=201
+)
+async def mint_work_device_token(
+    request: Request, body: WorkDeviceTokenRequest, response: Response
+) -> WorkDeviceTokenResponse:
+    if is_public_funnel_request(request):
+        raise ServiceError("This request is unavailable here.", 404, "not_found")
+    auth = await resolve_owner_auth(request)
+    owner_auth = request.app.state.services.owner_auth
+    if auth.authenticated:
+        await require_work_access(request)
+        if auth.is_local and auth.auth_method != "local_token":
+            validate_csrf_for_cookie_request(request)
+    else:
+        validate_csrf_for_cookie_request(request)
+        if body.password is None:
+            raise ServiceError(
+                "Sign in to Kadan to connect this computer.", 401, "auth_required"
+            )
+        limiter = _rate_limiter(request)
+        key = _rate_limit_key(request)
+        if limiter.check(key) is not None:
+            raise ServiceError(
+                "Too many wrong password attempts. Wait a few minutes and try again.",
+                429,
+                "rate_limited",
+            )
+        verified = await owner_auth.verify_password(body.password)
+        if not verified.get("valid"):
+            limiter.record_failure(key)
+            raise ServiceError(
+                "Incorrect password. Try again.", 401, "invalid_credentials"
+            )
+        limiter.record_success(key)
+    token = generate_owner_session_token()
+    session = await owner_auth.create_session(
+        token_hash=hash_owner_session_token(token),
+        label=describe_client_label(request, body.label or "Kadan Work"),
+        client_ip=client_ip_from_request(request),
+        expires_at=None,
+        kind="work_device",
+        machine_id=body.machine_id,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return WorkDeviceTokenResponse(
+        token=token, session_id=UUID(str(session["id"])), machine_id=body.machine_id
+    )
 
 
 def _rate_limiter(request: Request) -> OwnerLoginRateLimiter:
@@ -380,7 +443,7 @@ async def list_owner_sessions(request: Request) -> list[OwnerSessionSummary]:
             client_ip=row.get("client_ip"),
             created_at=str(row["created_at"]),
             last_used_at=str(row["last_used_at"]),
-            expires_at=str(row["expires_at"]),
+            expires_at=row["expires_at"],
             current=(
                 auth.session_id is not None and str(row["id"]) == str(auth.session_id)
             ),

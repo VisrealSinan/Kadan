@@ -1,4 +1,4 @@
-"""Background Work execution & snooze reconciliation service inside `kadan-runner`.
+"""Execute Work runs on the computer assigned to their project.
 
 Responsibilities:
 1. Wake expired snoozed threads back to `default` (clearing `snoozed_until`).
@@ -6,7 +6,7 @@ Responsibilities:
    via the configured `HarnessAdapter`, stream normalized activity into Tsuchi, renew
    leases with a background heartbeat during long silent turns, and handle live steering,
    cancellation, and pending user questions & approvals.
-3. Emit idempotent Tsuchi `event-run` wakeups (`kind="work"`) directly into originating
+2. Emit idempotent Tsuchi `event-run` wakeups (`kind="work"`) directly into originating
    Kadan chat conversations when an agent-launched Work thread pauses for input or enters
    a terminal state (event-driven, with zero chat polling).
 """
@@ -34,7 +34,7 @@ from ..api.pydantic_models.work import (
     WorkRun,
     WorkThread,
 )
-from .client import work_thread_markdown_link, work_thread_url
+from .client import LEGACY_HOST_MACHINE_ID, work_thread_markdown_link, work_thread_url
 from .contract import (
     HarnessError,
     HarnessSession,
@@ -211,12 +211,109 @@ class _StreamingActivityBuffer:
                 self.flushed_len = 0
 
 
-class WorkRunner:
-    """Executes durable native Work runs and reconciles snoozed threads."""
+async def emit_work_wakeup(
+    services: LocalServices,
+    thread: WorkThread,
+    *,
+    event_id: UUID,
+    payload: dict[str, Any],
+) -> bool:
+    if (
+        not thread.origin_agent_key
+        or thread.origin_conversation_id is None
+        or thread.origin_run_id is None
+    ):
+        return False
+    enriched = {
+        **payload,
+        "thread_id": str(thread.id),
+        "thread_title": thread.title,
+        "thread_url": work_thread_url(thread.id),
+        "thread_link": work_thread_markdown_link(thread.id, thread.title),
+        "harness": thread.harness,
+    }
+    if thread.origin_conversation_id == ROUTINE_RUN_ORIGIN_CONVERSATION_ID:
+        try:
+            await services.json_request(
+                "Tsuchi",
+                "POST",
+                f"/api/agents/{thread.origin_agent_key}/routine-runs/"
+                f"{thread.origin_run_id}/events",
+                json={
+                    "id": str(event_id),
+                    "idempotency_key": f"work:{thread.id}:{event_id}",
+                    "kind": "work",
+                    "content": serialize_routine_event_content(enriched),
+                    "data": enriched,
+                },
+            )
+            routine_runs = getattr(services, "routine_runs", None)
+            if routine_runs is not None and hasattr(routine_runs, "wakeup"):
+                routine_runs.wakeup.set()
+            return True
+        except ServiceError as error:
+            if error.status in {404, 409}:
+                logger.info(
+                    "Work routine wakeup for thread %s dropped: %s",
+                    thread.id,
+                    error,
+                )
+                return False
+            raise
+    if thread.origin_participant_id is not None:
+        try:
+            origin = await services.json_request(
+                "Tsuchi",
+                "GET",
+                f"/api/agents/{thread.origin_agent_key}/runs/{thread.origin_run_id}",
+            )
+            origin_data = json.loads(origin["trigger_event"]["content"])
+            enriched["room_id"] = str(UUID(origin_data["room_id"]))
+            enriched["participant_id"] = str(thread.origin_participant_id)
+        except (KeyError, TypeError, ValueError) as error:
+            logger.warning(
+                "Work thread %s has no Group Chat origin: %s", thread.id, error
+            )
+            return False
+    try:
+        await services.json_request(
+            "Tsuchi",
+            "POST",
+            f"/api/agents/{thread.origin_agent_key}/resources/"
+            f"{thread.origin_conversation_id}/event-runs",
+            json={
+                "id": str(event_id),
+                "origin_run_id": str(thread.origin_run_id),
+                "event": {
+                    "kind": "work",
+                    "content": json.dumps(enriched, ensure_ascii=False),
+                },
+            },
+        )
+        return True
+    except ServiceError as error:
+        if error.status in {404, 409}:
+            logger.info("Work chat wakeup for thread %s dropped: %s", thread.id, error)
+            return False
+        raise
 
-    def __init__(self, services: LocalServices, *, owner_id: UUID | None = None):
+
+class WorkRunner:
+    """Executes durable native Work runs for one computer."""
+
+    def __init__(
+        self,
+        services: LocalServices,
+        *,
+        owner_id: UUID | None = None,
+        machine_id: UUID | None = None,
+        resolve_host: bool = False,
+    ):
         self.services = services
         self.owner_id = owner_id or uuid4()
+        configured_id = services.settings.machine_id
+        self.machine_id = machine_id or (UUID(configured_id) if configured_id else None)
+        self.resolve_host = resolve_host
         self._loop_task: asyncio.Task[None] | None = None
         self._active: dict[UUID, _ActiveExecution] = {}  # keyed by thread_id
 
@@ -256,26 +353,40 @@ class WorkRunner:
             await asyncio.sleep(RECONCILE_SECONDS)
 
     async def reconcile_once(self) -> None:
-        # 1. Reconcile expired snoozes back into `default`.
-        with suppress(ServiceError):
-            await self.services.work.wake_snoozed()
-
-        # 2. Fetch active work runs from Tsuchi.
+        if self.resolve_host and not self._active:
+            self.machine_id = await self.services.work.resolve_local_machine_id()
+            if self.machine_id is None:
+                return
+        params = {"active_only": "true"}
+        machine_scope = {"machine_id": str(self.machine_id)} if self.machine_id else {}
+        if self.machine_id is None:
+            # Older standalone callers drive their own snooze reconciliation.
+            with suppress(ServiceError):
+                await self.services.work.wake_snoozed()
         raw_runs = await self.services.json_request(
-            "Tsuchi", "GET", "/api/work/runs", params={"active_only": "true"}
+            "Tsuchi", "GET", "/api/work/runs", params={**params, **machine_scope}
         )
         runs = [WorkRun.model_validate(item) for item in raw_runs]
+        scoped_ids = (
+            {self.machine_id} if self.machine_id else {None, LEGACY_HOST_MACHINE_ID}
+        )
+        runs = [run for run in runs if run.machine_id in scoped_ids]
         runs_by_id = {r.id: r for r in runs}
 
-        # 3. Clean up completed tasks and cancel runs cancelled externally.
+        # Clean up completed tasks and cancel runs cancelled externally.
         for thread_id, active in list(self._active.items()):
             current = runs_by_id.get(active.run.id)
-            if current is None or current.status in {
-                "completed",
-                "failed",
-                "interrupted",
-                "cancelled",
-            }:
+            if (
+                current is None
+                or current.owner_id != self.owner_id
+                or current.status
+                in {
+                    "completed",
+                    "failed",
+                    "interrupted",
+                    "cancelled",
+                }
+            ):
                 active.cancelled = True
                 if active.session is not None:
                     with suppress(Exception):
@@ -283,17 +394,18 @@ class WorkRunner:
                 if active.task is not None and not active.task.done():
                     active.task.cancel()
             if active.task is not None and active.task.done():
-                with suppress(Exception):
+                with suppress(Exception, asyncio.CancelledError):
                     active.task.result()
                 self._active.pop(thread_id, None)
 
-        # 4. Deliver live steering runs to active sessions if supported.
+        # Deliver live steering runs to active sessions if supported.
         # Runs carrying image attachments are never consumed by text-only steer;
         # they stay queued and run as the next full turn with images intact.
         for run in sorted(runs, key=lambda item: (item.ordinal, item.created_at)):
             active = self._active.get(run.thread_id)
             if (
                 active is not None
+                and not active.cancelled
                 and run.id != active.run.id
                 and run.status == "queued"
                 and run.mode == "steer"
@@ -322,6 +434,7 @@ class WorkRunner:
                             "PUT",
                             f"/api/work/runs/{run.id}",
                             json={
+                                **machine_scope,
                                 "status": "completed",
                                 "owner_id": None,
                                 "lease_expires_at": None,
@@ -330,7 +443,10 @@ class WorkRunner:
                             },
                         )
 
-        # 5. Claim next runnable turn per idle thread.
+        if self.machine_id is not None:
+            await self._claim_machine_runs()
+            return
+
         now = datetime.now(UTC)
         for run in sorted(runs, key=lambda item: (item.ordinal, item.created_at)):
             if run.thread_id in self._active:
@@ -359,12 +475,40 @@ class WorkRunner:
                 )
             except ServiceError:
                 continue
-            active = _ActiveExecution(claimed, claimed.thread_id)
-            active.task = asyncio.create_task(
-                self._execute_run(active),
-                name=f"work-run-{claimed.id}",
+            self._start_execution(claimed)
+
+    async def _claim_machine_runs(self) -> None:
+        now = datetime.now(UTC)
+        raw = await self.services.json_request(
+            "Tsuchi",
+            "POST",
+            "/api/work/runs/claim",
+            json={
+                "machine_id": str(self.machine_id),
+                "owner_id": str(self.owner_id),
+                "lease_expires_at": (
+                    now + timedelta(seconds=LEASE_SECONDS)
+                ).isoformat(),
+            },
+        )
+        if raw is None:
+            return
+        run = WorkRun.model_validate(raw)
+        if run.machine_id != self.machine_id or run.owner_id != self.owner_id:
+            raise ServiceError(
+                "Tsuchi returned a Work run owned by another runner.", 502
             )
-            self._active[claimed.thread_id] = active
+        if run.thread_id in self._active:
+            # A stalled local execution must finish cleanup before it can restart.
+            return
+        self._start_execution(run)
+
+    def _start_execution(self, run: WorkRun) -> None:
+        active = _ActiveExecution(run, run.thread_id)
+        active.task = asyncio.create_task(
+            self._execute_run(active), name=f"work-run-{run.id}"
+        )
+        self._active[run.thread_id] = active
 
     async def _update_run(
         self,
@@ -390,6 +534,8 @@ class WorkRunner:
                 "final_message": final_message,
                 "expected_version": active.run.version,
             }
+            if self.machine_id is not None:
+                payload["machine_id"] = str(self.machine_id)
             if wakeup_delivered is not None:
                 payload["wakeup_delivered"] = wakeup_delivered
             updated = WorkRun.model_validate(
@@ -437,85 +583,15 @@ class WorkRunner:
         return []
 
     async def _emit_chat_wakeup(
-        self,
-        thread: WorkThread,
-        *,
-        event_id: UUID,
-        payload: dict[str, Any],
+        self, thread: WorkThread, *, event_id: UUID, payload: dict[str, Any]
     ) -> bool:
-        if (
-            not thread.origin_agent_key
-            or thread.origin_conversation_id is None
-            or thread.origin_run_id is None
-        ):
-            return False
-        enriched = {
-            **payload,
-            "thread_id": str(thread.id),
-            "thread_title": thread.title,
-            "thread_url": work_thread_url(thread.id),
-            "thread_link": work_thread_markdown_link(thread.id, thread.title),
-            "harness": thread.harness,
-        }
-        if thread.origin_conversation_id == ROUTINE_RUN_ORIGIN_CONVERSATION_ID:
-            try:
-                await self.services.json_request(
-                    "Tsuchi",
-                    "POST",
-                    f"/api/agents/{thread.origin_agent_key}/routine-runs/"
-                    f"{thread.origin_run_id}/events",
-                    json={
-                        "id": str(event_id),
-                        "idempotency_key": f"work:{thread.id}:{event_id}",
-                        "kind": "work",
-                        "content": serialize_routine_event_content(enriched),
-                        "data": enriched,
-                    },
-                )
-                routine_runs = getattr(self.services, "routine_runs", None)
-                if routine_runs is not None and hasattr(routine_runs, "wakeup"):
-                    routine_runs.wakeup.set()
-                return True
-            except ServiceError as error:
-                if error.status in {404, 409}:
-                    logger.info(
-                        "Work routine wakeup for thread %s dropped: %s",
-                        thread.id,
-                        error,
-                    )
-                    return False
-                logger.warning(
-                    "Could not deliver Work routine wakeup for thread %s: %s",
-                    thread.id,
-                    error,
-                )
-                return False
         try:
-            await self.services.json_request(
-                "Tsuchi",
-                "POST",
-                f"/api/agents/{thread.origin_agent_key}/resources/"
-                f"{thread.origin_conversation_id}/event-runs",
-                json={
-                    "id": str(event_id),
-                    "origin_run_id": str(thread.origin_run_id),
-                    "event": {
-                        "kind": "work",
-                        "content": json.dumps(enriched, ensure_ascii=False),
-                    },
-                },
+            return await emit_work_wakeup(
+                self.services, thread, event_id=event_id, payload=payload
             )
-            return True
         except ServiceError as error:
-            if error.status in {404, 409}:
-                logger.info(
-                    "Work chat wakeup for thread %s dropped: %s", thread.id, error
-                )
-                return False
             logger.warning(
-                "Could not deliver Work chat wakeup for thread %s: %s",
-                thread.id,
-                error,
+                "Could not deliver Work wakeup for thread %s: %s", thread.id, error
             )
             return False
 
@@ -570,10 +646,12 @@ class WorkRunner:
                 thread.project_id
             )
 
+            if self.machine_id is not None and project.machine_id != self.machine_id:
+                raise HarnessError("The project folder belongs to another computer.")
             working_dir = project.root_path
             if not Path(working_dir).is_dir():
                 raise HarnessError(
-                    "The project folder could not be found on this server."
+                    "The project folder could not be found on this computer."
                 )
 
             # Record user prompt in activity log.
@@ -871,46 +949,81 @@ class WorkRunner:
                     await session.close()
                 active.session = None
 
-            # Emit terminal chat wakeup before persisting terminal run status so
-            # observers that see `completed`/`failed` also observe the queued wakeup.
-            wakeup_delivered = False
-            if thread is not None and not active.run.wakeup_delivered:
-                wakeup_delivered = await self._emit_chat_wakeup(
-                    thread,
-                    event_id=uuid5(run.id, "work-done"),
-                    payload={
-                        "event_type": "thread_settled",
-                        "status": final_status,
-                        "message": final_text[:MAX_WAKEUP_SUMMARY_CHARS],
-                        "error": error_msg,
-                    },
-                )
+            await self._finish_run(active, thread, final_status, final_text, error_msg)
 
-            with suppress(ServiceError):
-                async with active.run_lock:
-                    latest_run = WorkRun.model_validate(
-                        await self.services.json_request(
-                            "Tsuchi", "GET", f"/api/work/runs/{run.id}"
-                        )
+    async def _finish_run(
+        self,
+        active: _ActiveExecution,
+        thread: WorkThread | None,
+        final_status: str,
+        final_text: str,
+        error_msg: str | None,
+    ) -> None:
+        run = active.run
+        if self.machine_id is not None:
+            try:
+                latest_run = WorkRun.model_validate(
+                    await self.services.json_request(
+                        "Tsuchi", "GET", f"/api/work/runs/{run.id}"
                     )
-                    active.run = latest_run
-                if latest_run.status in {"queued", "preparing", "running", "waiting"}:
-                    await self._update_run(
-                        active,
-                        status=final_status,
-                        keep_lease=False,
-                        error=error_msg,
-                        final_message=final_text[:MAX_WAKEUP_SUMMARY_CHARS] or None,
-                        wakeup_delivered=(
-                            True if wakeup_delivered else latest_run.wakeup_delivered
-                        ),
+                )
+            except ServiceError:
+                logger.warning(
+                    "Could not verify ownership before finishing Work run %s", run.id
+                )
+                return
+            if (
+                latest_run.owner_id != self.owner_id
+                and latest_run.status != "cancelled"
+            ):
+                return
+
+        # Emit terminal chat wakeup before persisting terminal run status so
+        # observers that see `completed`/`failed` also observe the queued wakeup.
+        wakeup_delivered = False
+        if thread is not None and not active.run.wakeup_delivered:
+            wakeup_delivered = await self._emit_chat_wakeup(
+                thread,
+                event_id=uuid5(run.id, "work-done"),
+                payload={
+                    "event_type": "thread_settled",
+                    "status": final_status,
+                    "message": final_text[:MAX_WAKEUP_SUMMARY_CHARS],
+                    "error": error_msg,
+                },
+            )
+
+        with suppress(ServiceError):
+            async with active.run_lock:
+                latest_run = WorkRun.model_validate(
+                    await self.services.json_request(
+                        "Tsuchi", "GET", f"/api/work/runs/{run.id}"
                     )
-                elif wakeup_delivered and not latest_run.wakeup_delivered:
-                    await self._update_run(
-                        active,
-                        status=latest_run.status,
-                        keep_lease=False,
-                        error=latest_run.error,
-                        final_message=latest_run.final_message,
-                        wakeup_delivered=True,
-                    )
+                )
+                active.run = latest_run
+            if (
+                self.machine_id is not None
+                and latest_run.owner_id != self.owner_id
+                and latest_run.status != "cancelled"
+            ):
+                return
+            if latest_run.status in {"queued", "preparing", "running", "waiting"}:
+                await self._update_run(
+                    active,
+                    status=final_status,
+                    keep_lease=False,
+                    error=error_msg,
+                    final_message=final_text[:MAX_WAKEUP_SUMMARY_CHARS] or None,
+                    wakeup_delivered=(
+                        True if wakeup_delivered else latest_run.wakeup_delivered
+                    ),
+                )
+            elif wakeup_delivered and not latest_run.wakeup_delivered:
+                await self._update_run(
+                    active,
+                    status=latest_run.status,
+                    keep_lease=False,
+                    error=latest_run.error,
+                    final_message=latest_run.final_message,
+                    wakeup_delivered=True,
+                )

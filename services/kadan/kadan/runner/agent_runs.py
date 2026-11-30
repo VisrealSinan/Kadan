@@ -143,8 +143,24 @@ def is_lease_lost(error: BaseException) -> bool:
     )
 
 
+def group_chat_trigger(run: AgentRun) -> dict | None:
+    event = run.trigger_event
+    if event is None or event.kind not in {"group_chat", "work"}:
+        return None
+    try:
+        data = json.loads(event.content)
+    except ValueError:
+        data = None
+    data = data if isinstance(data, dict) else {}
+    if event.kind == "group_chat" or (
+        data.get("room_id") and data.get("participant_id")
+    ):
+        return data
+    return None
+
+
 def is_group_chat_run(run: AgentRun) -> bool:
-    return run.trigger_event is not None and run.trigger_event.kind == "group_chat"
+    return group_chat_trigger(run) is not None
 
 
 def context_characters(context_limit: int | None) -> int:
@@ -366,13 +382,12 @@ class RunConversation:
                 "Group Chat is unavailable.", 503, "group_chat_unavailable"
             )
         room_id: UUID | None = None
-        if self.run.trigger_event and self.run.trigger_event.kind == "group_chat":
+        trigger = group_chat_trigger(self.run)
+        if trigger and trigger.get("room_id"):
             try:
-                parsed = json.loads(self.run.trigger_event.content)
-                if isinstance(parsed, dict) and parsed.get("room_id"):
-                    room_id = UUID(str(parsed["room_id"]))
-            except (ValueError, TypeError):
-                room_id = None
+                room_id = UUID(str(trigger["room_id"]))
+            except ValueError:
+                pass
         if room_id is None:
             room = await group_chat.default_room()
             room_id = room.id
@@ -386,6 +401,14 @@ class RunConversation:
                 "participant_missing",
             )
         return participant
+
+    async def work_origin_participant_id(self) -> UUID | None:
+        trigger = group_chat_trigger(self.run)
+        if trigger is None:
+            return None
+        if trigger.get("participant_id"):
+            return UUID(str(trigger["participant_id"]))
+        return (await self._group_chat_participant()).id
 
     async def group_chat_list_participants(self) -> dict:
         try:
@@ -1151,8 +1174,10 @@ class AgentRuns(RunClient):
                 detail = json.loads(run.trigger_event.content)
             except ValueError:
                 detail = run.trigger_event.content
-            if run.trigger_event.kind == "group_chat":
+            if is_group_chat_run(run):
                 event_data = await self._build_group_chat_event_data(run, detail)
+                if run.trigger_event.kind == "work":
+                    event_data["work_thread_event"] = detail
                 event = RunObservation(
                     name="group_chat_event",
                     data=event_data,
@@ -1962,7 +1987,11 @@ class AgentRuns(RunClient):
         mcp_servers: list[McpServerRecord] | None = None,
     ) -> list[StructuredTool]:
         if is_group_chat_run(run):
-            excluded = {"send_message", *ROUTINE_SHARED_TOOLS_BY_NAME}
+            excluded = {
+                "send_message",
+                *ROUTINE_SHARED_TOOLS_BY_NAME,
+                *GROUP_CHAT_TOOLS_BY_NAME,
+            }
             base = [tool for tool in ALL_TOOLS if tool.name not in excluded] + list(
                 GROUP_CHAT_TOOLS
             )

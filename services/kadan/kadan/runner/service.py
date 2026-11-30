@@ -10,6 +10,7 @@ from ..api.config import ServiceError
 from ..api.pydantic_models.agent_runs import AgentRun
 from ..api.pydantic_models.runners import Runner
 from ..api.services import LocalServices
+from ..work.reconciler import WorkCentralReconciler
 from ..work.runner import WorkRunner
 from .agent_runs import AgentRuns
 from .compaction import IdleCompactor
@@ -46,7 +47,8 @@ class RunnerServices(LocalServices):
         self.pets = PetJobs(self)
         self.t3 = T3ThreadEvents(self)
         self.group_chat_events = GroupChatWebhookEvents(self)
-        self.work_runner = WorkRunner(self)
+        self.work_runner = WorkRunner(self, resolve_host=True)
+        self.work_reconciler = WorkCentralReconciler(self)
         self.compactor = IdleCompactor(self)
         self.memory_queue = MemoryQueue(self)
 
@@ -167,6 +169,7 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
     run_server_work_runner = os.environ.get(
         "KADAN_SERVER_WORK_RUNNER", ""
     ).strip().lower() in {"1", "true", "yes"}
+    services.work_reconciler.start()
     if run_server_work_runner:
         services.work_runner.start()
     services.compactor.start()
@@ -177,6 +180,7 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
         await services.memory_queue.close()
         await services.compactor.close()
         await services.heartbeat.close()
+        await services.work_reconciler.close()
         if run_server_work_runner:
             await services.work_runner.close()
         await services.routine_scheduler.close()

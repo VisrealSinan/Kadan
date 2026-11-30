@@ -41,7 +41,13 @@ class WorkModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class WorkProject(BaseModel):
+class WorkMachineFields(BaseModel):
+    machine_id: UUID | None = None
+    machine_name: str | None = None
+    machine_online: bool = False
+
+
+class WorkProject(WorkMachineFields):
     id: UUID
     title: str
     root_path: str
@@ -50,7 +56,7 @@ class WorkProject(BaseModel):
     updated_at: datetime
 
 
-class WorkProjectCreate(WorkModel):
+class WorkProjectCreate(WorkModel, WorkMachineFields):
     title: str | None = Field(default=None, max_length=500)
     root_path: str = Field(min_length=1, max_length=4000)
 
@@ -82,7 +88,7 @@ class WorkPendingRequest(BaseModel):
     resolved_at: datetime | None = None
 
 
-class WorkThread(BaseModel):
+class WorkThread(WorkMachineFields):
     id: UUID
     client_request_id: str | None = None
     project_id: UUID
@@ -96,6 +102,7 @@ class WorkThread(BaseModel):
     origin_agent_key: AgentKey | None = None
     origin_conversation_id: UUID | None = None
     origin_run_id: UUID | None = None
+    origin_participant_id: UUID | None = None
     harness_session_id: str | None = None
     pending_requests: list[WorkPendingRequest] = Field(default_factory=list)
     error: str | None = None
@@ -106,6 +113,7 @@ class WorkThread(BaseModel):
 
 class WorkRun(BaseModel):
     id: UUID
+    machine_id: UUID | None = None
     thread_id: UUID
     ordinal: int
     client_request_id: str | None = None
@@ -141,7 +149,8 @@ class WorkThreadDetail(BaseModel):
     activity: list[WorkActivityItem] = Field(default_factory=list)
 
 
-class WorkThreadCreate(WorkModel):
+class WorkThreadCreate(WorkModel, WorkMachineFields):
+    origin_participant_id: UUID | None = None
     project_id: UUID
     title: str | None = Field(default=None, max_length=500)
     harness: WorkHarnessId = "inkling"
@@ -220,6 +229,7 @@ class WorkHarnessPublic(BaseModel):
     display_name: str
     description: str
     installed: bool
+    auth_source: Literal["kadan", "local", "server", "none"] | None = None
     auth: WorkHarnessAuthPublic
     models: list[WorkHarnessModelInfo] = Field(default_factory=list)
     default_model: str | None = None
@@ -245,12 +255,73 @@ class WorkSettingsUpdate(WorkModel):
     default_permission_mode: WorkPermissionMode
 
 
-class FilesystemEntry(BaseModel):
+WorkMachineRole = Literal["host", "remote"]
+WorkMachineOS = Literal["linux", "windows", "macos"]
+WorkMachineName = Annotated[str, Field(min_length=1, max_length=500, pattern=r"\S")]
+
+
+class WorkMachineRegister(WorkModel):
+    id: UUID
+    role: WorkMachineRole
+    os: WorkMachineOS
+    hostname: WorkMachineName
+    display_name: WorkMachineName | None = None
+    app_version: str = ""
+    harnesses: list[WorkHarnessPublic] | None = None
+
+
+class WorkMachineHeartbeat(WorkModel):
+    os: WorkMachineOS | None = None
+    hostname: WorkMachineName | None = None
+    app_version: str | None = None
+    harnesses: list[WorkHarnessPublic] | None = None
+
+
+class WorkMachineUpdate(WorkModel):
+    display_name: WorkMachineName
+    expected_version: int = Field(ge=1)
+
+
+class WorkMachine(WorkMachineRegister):
+    display_name: WorkMachineName
+    status: Literal["online", "offline"]
+    online: bool = False
+    harnesses: list[WorkHarnessPublic] = Field(default_factory=list)
+    last_seen_at: datetime
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+
+WorkMachineCommandKind = Literal["list_directory", "inspect_directory"]
+
+
+class WorkMachineCommand(WorkModel):
+    id: UUID
+    kind: WorkMachineCommandKind
+    payload: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class WorkMachineCommandResult(WorkModel):
+    ok: bool
+    result: dict[str, JsonValue] | None = None
+    error: str | None = None
+    error_code: str | None = None
+    status: int | None = Field(default=None, ge=400, le=599)
+
+
+class FilesystemRoot(BaseModel):
     name: str
     path: str
+
+
+class FilesystemEntry(FilesystemRoot):
+    is_git_repo: bool = False
 
 
 class FilesystemBrowseResponse(BaseModel):
     current_path: str
     parent_path: str | None = None
     entries: list[FilesystemEntry] = Field(default_factory=list)
+    roots: list[FilesystemRoot] = Field(default_factory=list)
+    machine_id: UUID | None = None

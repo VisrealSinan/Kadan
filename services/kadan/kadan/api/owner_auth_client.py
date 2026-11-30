@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 if TYPE_CHECKING:
@@ -60,7 +60,9 @@ class OwnerAuthClient:
         token_hash: str,
         label: str,
         client_ip: str | None,
-        expires_at: datetime,
+        expires_at: datetime | None,
+        kind: Literal["browser", "work_device"] = "browser",
+        machine_id: UUID | None = None,
     ) -> dict[str, Any]:
         return await self.services.json_request(
             "Tsuchi",
@@ -70,7 +72,8 @@ class OwnerAuthClient:
                 "token_hash": token_hash,
                 "label": label,
                 "client_ip": client_ip,
-                "expires_at": expires_at.isoformat(),
+                "expires_at": expires_at.isoformat() if expires_at else None,
+                **({"kind": kind, "machine_id": str(machine_id)} if machine_id else {}),
             },
         )
 
@@ -97,6 +100,11 @@ class OwnerAuthClient:
             "Tsuchi", "GET", "/api/owner-auth/sessions"
         )
         return list(result) if isinstance(result, list) else []
+
+    async def revoke_machine_sessions(self, machine_id: UUID) -> dict[str, Any]:
+        return await self.services.json_request(
+            "Tsuchi", "DELETE", f"/api/owner-auth/machines/{machine_id}/sessions"
+        )
 
     async def revoke_session(self, session_id: UUID) -> None:
         await self.services.json_request(

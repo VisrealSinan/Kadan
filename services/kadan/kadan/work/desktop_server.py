@@ -11,10 +11,15 @@ Runs on the user's computer (spawned by the `kadan` app) so that:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import os
+import platform
+import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 import uvicorn
@@ -23,8 +28,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ..api.config import ServiceError, Settings
+from ..api.pydantic_models.work import (
+    WorkHarnessPublic,
+    WorkMachineCommand,
+    WorkMachineCommandResult,
+    WorkMachineHeartbeat,
+    WorkMachineRegister,
+    WorkMachineRole,
+)
 from ..api.routes import work as work_routes
 from ..api.services import LocalServices
+from .client import LEGACY_HOST_MACHINE_ID
+from .filesystem import browse_directory, inspect_directory
 from .runner import WorkRunner
 
 logger = logging.getLogger(__name__)
@@ -34,6 +49,10 @@ class UpstreamUpdateRequest(BaseModel):
     active_host: str
     session_cookie: str | None = None
     local_auth_token: str | None = None
+    device_token: str | None = None
+    machine_id: UUID | None = None
+    machine_role: WorkMachineRole = "host"
+    app_version: str = ""
 
 
 def _ensure_cli_paths_in_env() -> None:
@@ -64,6 +83,171 @@ def derive_upstream_urls(active_host: str) -> tuple[str, str]:
     return f"{base}/tsuchi", f"{base}/hikari"
 
 
+class DesktopWorkPresence:
+    HEARTBEAT_SECONDS = 10
+    HARNESS_REFRESH_SECONDS = 30
+
+    def __init__(self, services: LocalServices, *, start_runner: bool):
+        self.services = services
+        config = services.settings
+        self.machine_id = UUID(config.machine_id) if config.machine_id else None
+        self.runner = WorkRunner(
+            services, machine_id=self.machine_id, resolve_host=self.machine_id is None
+        )
+        self.start_runner = start_runner
+        self.auth_revoked = False
+        self.registered = asyncio.Event()
+        self.refresh = asyncio.Event()
+        self.harnesses: list[WorkHarnessPublic] = []
+        self.first_snapshot = asyncio.Event()
+        self.tasks: list[asyncio.Task] = []
+
+    def start(self) -> None:
+        if self.machine_id is None:
+            if self.start_runner and not self.services.settings.kadan_server_url:
+                self.runner.start()
+            return
+        self.tasks.append(asyncio.create_task(self.run_harness_probes()))
+        self.tasks.append(asyncio.create_task(self.run_presence()))
+        if self.services.settings.kadan_server_url:
+            self.tasks.append(asyncio.create_task(self.run_commands()))
+
+    async def close(self) -> None:
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        self.tasks.clear()
+        try:
+            if self.registered.is_set() and not self.auth_revoked:
+                await self.services.work.offline_machine(self.machine_id, upstream=True)
+        except ServiceError as exc:
+            logger.warning("Could not mark this Work computer offline: %s", exc)
+        finally:
+            await self.runner.close()
+
+    async def handle_auth_error(self, exc: ServiceError) -> bool:
+        if exc.status != 401:
+            return False
+        if self.auth_revoked:
+            return True
+        self.auth_revoked = True
+        self.registered.clear()
+        await self.runner.close()
+        return True
+
+    async def run_harness_probes(self) -> None:
+        while not self.auth_revoked:
+            self.refresh.clear()
+            try:
+                self.harnesses = await self.services.work.probe_harnesses(snapshot=True)
+            except ServiceError as exc:
+                if await self.handle_auth_error(exc):
+                    return
+                logger.warning("Could not refresh Work coding assistants: %s", exc)
+            finally:
+                self.first_snapshot.set()
+            try:
+                await asyncio.wait_for(
+                    self.refresh.wait(), self.HARNESS_REFRESH_SECONDS
+                )
+            except TimeoutError:
+                pass
+
+    async def run_presence(self) -> None:
+        settings = self.services.settings
+        machine_id = self.machine_id
+        assert machine_id is not None
+        hostname = settings.machine_hostname or socket.gethostname() or "This computer"
+        os_name = settings.machine_os or {"Windows": "windows", "Darwin": "macos"}.get(
+            platform.system(), "linux"
+        )
+        try:
+            await asyncio.wait_for(self.first_snapshot.wait(), timeout=2)
+        except TimeoutError:
+            pass
+        while not self.auth_revoked:
+            try:
+                if not self.registered.is_set():
+                    await self.services.work.register_machine(
+                        WorkMachineRegister(
+                            id=machine_id,
+                            role=settings.machine_role,
+                            os=os_name,
+                            hostname=hostname,
+                            app_version=settings.app_version,
+                            harnesses=self.harnesses,
+                        ),
+                        upstream=True,
+                    )
+                    if self.auth_revoked:
+                        return
+                    self.registered.set()
+                    if self.start_runner:
+                        self.runner.start()
+                else:
+                    await self.services.work.heartbeat_machine(
+                        machine_id,
+                        WorkMachineHeartbeat(harnesses=self.harnesses),
+                        upstream=True,
+                    )
+            except ServiceError as exc:
+                if await self.handle_auth_error(exc):
+                    return
+                if exc.status == 404:
+                    self.registered.clear()
+                logger.warning("Could not update Work computer presence: %s", exc)
+            await asyncio.sleep(self.HEARTBEAT_SECONDS)
+
+    async def run_commands(self) -> None:
+        assert self.machine_id is not None
+        path = f"/api/work/machines/{self.machine_id}/commands"
+        while not self.auth_revoked:
+            await self.registered.wait()
+            if self.auth_revoked:
+                return
+            try:
+                raw = await self.services.json_request("Kadan", "GET", path, timeout=30)
+                if raw is None:
+                    continue
+                command = WorkMachineCommand.model_validate(raw)
+                reply = await self.execute_command(command)
+                try:
+                    await self.services.json_request(
+                        "Kadan",
+                        "POST",
+                        f"{path}/{command.id}/result",
+                        json=reply.model_dump(mode="json", exclude_none=True),
+                    )
+                except ServiceError as exc:
+                    if exc.status != 404:
+                        raise
+            except ServiceError as exc:
+                if await self.handle_auth_error(exc):
+                    return
+                logger.warning(
+                    "Could not receive or complete a Work folder request: %s", exc
+                )
+                await asyncio.sleep(self.HEARTBEAT_SECONDS)
+
+    @staticmethod
+    async def execute_command(command: WorkMachineCommand) -> WorkMachineCommandResult:
+        path = command.payload.get("path")
+        try:
+            if command.kind == "inspect_directory":
+                if not isinstance(path, str) or not path.strip():
+                    raise ServiceError(
+                        "Choose a project folder.", 422, "folder_required"
+                    )
+                result = await inspect_directory(path)
+            else:
+                result = await browse_directory(path if isinstance(path, str) else None)
+            return WorkMachineCommandResult(ok=True, result=result)
+        except ServiceError as exc:
+            return WorkMachineCommandResult(
+                ok=False, error=str(exc), error_code=exc.code, status=exc.status
+            )
+
+
 def create_desktop_work_app(
     settings: Settings | None = None,
     *,
@@ -71,6 +255,13 @@ def create_desktop_work_app(
     http_client: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     config = settings or Settings()
+    if (
+        config.machine_id is None
+        and config.machine_role == "host"
+        and urlsplit(config.kadan_server_url or config.tsuchi_url).hostname
+        in {"localhost", "127.0.0.1", "::1"}
+    ):
+        config = config.model_copy(update={"machine_id": str(LEGACY_HOST_MACHINE_ID)})
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -81,16 +272,17 @@ def create_desktop_work_app(
             trust_env=False,
         )
         services = LocalServices(client, config)
-        runner = WorkRunner(services)
         app.state.services = services
-        app.state.work_runner = runner
-        app.state.start_runner = start_runner
-        if start_runner:
-            runner.start()
+        app.state.upstream_lock = asyncio.Lock()
+        presence = DesktopWorkPresence(services, start_runner=start_runner)
+        app.state.work_presence = presence
+        services.work.on_harness_change = presence.refresh.set
+        presence.start()
         try:
             yield
         finally:
-            await runner.close()
+            async with app.state.upstream_lock:
+                await app.state.work_presence.close()
             if owns_client:
                 await client.aclose()
 
@@ -110,33 +302,51 @@ def create_desktop_work_app(
             "mode": "desktop",
             "tsuchi_url": services.settings.tsuchi_url,
             "hikari_url": services.settings.hikari_url,
+            "auth_revoked": request.app.state.work_presence.auth_revoked,
         }
 
     @app.put("/api/work/upstream")
     async def update_upstream(request: Request, body: UpstreamUpdateRequest):
         tsuchi_url, hikari_url = derive_upstream_urls(body.active_host)
         services: LocalServices = request.app.state.services
-        old_runner: WorkRunner = request.app.state.work_runner
-        if "session_cookie" in body.model_fields_set:
-            services.settings.session_cookie = body.session_cookie
-        if "local_auth_token" in body.model_fields_set:
-            services.settings.local_auth_token = body.local_auth_token
-        if (
-            services.settings.tsuchi_url == tsuchi_url
-            and services.settings.hikari_url == hikari_url
-        ):
-            return {
-                "status": "ok",
-                "tsuchi_url": tsuchi_url,
-                "hikari_url": hikari_url,
-            }
-        await old_runner.close()
-        services.settings.tsuchi_url = tsuchi_url
-        services.settings.hikari_url = hikari_url
-        new_runner = WorkRunner(services)
-        request.app.state.work_runner = new_runner
-        if request.app.state.start_runner:
-            new_runner.start()
+        async with request.app.state.upstream_lock:
+            old = services.settings
+            previous = request.app.state.work_presence
+            changes = body.model_dump(
+                mode="json", exclude_unset=True, exclude={"active_host"}
+            )
+            server_url = tsuchi_url.removesuffix("/tsuchi") + "/kadan"
+            if old.kadan_server_url != server_url:
+                # Credentials belong to the old server unless replaced explicitly.
+                if old.kadan_server_url:
+                    for key in ("local_auth_token", "session_cookie", "device_token"):
+                        changes.setdefault(key, None)
+                if old.machine_id == str(LEGACY_HOST_MACHINE_ID) and urlsplit(
+                    server_url
+                ).hostname not in {"localhost", "127.0.0.1", "::1"}:
+                    changes.setdefault("machine_id", None)
+            if previous.auth_revoked and any(
+                key in changes and changes[key] != getattr(old, key)
+                for key in ("session_cookie", "local_auth_token")
+            ):
+                changes.setdefault("device_token", None)
+            updated = Settings.model_validate(
+                {
+                    **old.model_dump(),
+                    **changes,
+                    "tsuchi_url": tsuchi_url,
+                    "hikari_url": hikari_url,
+                    "kadan_server_url": server_url,
+                }
+            )
+            if updated != old:
+                await previous.close()
+                services = LocalServices(services.client, updated)
+                presence = DesktopWorkPresence(services, start_runner=start_runner)
+                services.work.on_harness_change = presence.refresh.set
+                request.app.state.services = services
+                request.app.state.work_presence = presence
+                presence.start()
         return {
             "status": "ok",
             "tsuchi_url": tsuchi_url,
@@ -157,13 +367,30 @@ def main() -> None:
     parser.add_argument(
         "--active-host", default=os.environ.get("KADAN_ACTIVE_HOST", "")
     )
+    parser.add_argument(
+        "--machine-id", type=UUID, default=os.environ.get("KADAN_MACHINE_ID")
+    )
+    parser.add_argument(
+        "--machine-role",
+        choices=("host", "remote"),
+        default=os.environ.get("KADAN_MACHINE_ROLE"),
+    )
+    parser.add_argument("--app-version", default=os.environ.get("KADAN_APP_VERSION"))
+    parser.add_argument(
+        "--device-token", default=os.environ.get("KADAN_WORK_DEVICE_TOKEN")
+    )
     args = parser.parse_args()
 
-    kwargs: dict[str, str] = {}
+    kwargs = {
+        field: str(value)
+        for field in ("machine_id", "machine_role", "app_version", "device_token")
+        if (value := getattr(args, field)) is not None
+    }
     if args.active_host.strip():
         tsuchi_url, hikari_url = derive_upstream_urls(args.active_host)
         kwargs["tsuchi_url"] = tsuchi_url
         kwargs["hikari_url"] = hikari_url
+        kwargs["kadan_server_url"] = tsuchi_url.removesuffix("/tsuchi") + "/kadan"
     settings = Settings(**kwargs)
     app = create_desktop_work_app(settings, start_runner=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")

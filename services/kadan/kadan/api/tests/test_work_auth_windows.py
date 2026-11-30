@@ -3,11 +3,13 @@
 import asyncio
 import os
 import sys
+from pathlib import PureWindowsPath
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from kadan.work import auth_flows
+from kadan.work import auth_flows, filesystem
 from kadan.work.pty_process import (
     build_windows_environment_block,
     login_env,
@@ -152,3 +154,49 @@ def test_resolve_windows_command_missing_raises():
             which=lambda _name: None,
             is_file=lambda _path: False,
         )
+
+
+def test_windows_browse_drive_root_and_fallback(monkeypatch):
+    class Drive(PureWindowsPath):
+        def iterdir(self):
+            return iter(())
+
+        def resolve(self):
+            return self
+
+    monkeypatch.setattr(filesystem.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(filesystem.Path, "home", lambda: Drive(r"C:\Users\Owner"))
+    monkeypatch.setattr(filesystem, "_resolve_directory", Drive)
+    monkeypatch.setattr(filesystem, "os", SimpleNamespace())
+    monkeypatch.setattr(
+        filesystem,
+        "ctypes",
+        SimpleNamespace(
+            windll=SimpleNamespace(
+                kernel32=SimpleNamespace(GetLogicalDrives=lambda: 0b1100)
+            )
+        ),
+    )
+    result = filesystem._browse_directory("D:\\")
+    assert result["parent_path"] is None
+    assert result["current_path"] == "D:\\"
+    assert [root["path"] for root in result["roots"]] == [
+        r"C:\Users\Owner",
+        "C:\\",
+        "D:\\",
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Uses local Windows drive and path APIs")
+def test_windows_browse_on_local_drive(tmp_path):
+    project = tmp_path / "Project"
+    project.mkdir()
+    (project / ".git").mkdir()
+    result = filesystem._browse_directory(str(tmp_path))
+    assert result["entries"] == [
+        {"name": "Project", "path": str(project.resolve()), "is_git_repo": True}
+    ]
+    assert any(
+        root["path"].casefold() == tmp_path.anchor.casefold()
+        for root in result["roots"]
+    )
