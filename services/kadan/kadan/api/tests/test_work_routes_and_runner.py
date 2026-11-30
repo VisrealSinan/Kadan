@@ -512,8 +512,324 @@ async def test_work_runner_streams_reasoning_in_place_and_finalizes_on_answer(tm
         await runner.close()
 
 
+
+
+class LongMarkdownHarnessSession(HarnessSession):
+    def __init__(self, release_finish: asyncio.Event, text: str, chunk_size: int):
+        self._release_finish = release_finish
+        self._text = text
+        self._chunk_size = chunk_size
+
+    @property
+    def session_id(self) -> str | None:
+        return "markdown-sess-1"
+
+    async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
+        yield NormalizedEvent(kind="session_started", session_id="markdown-sess-1")
+        for i in range(0, len(self._text), self._chunk_size):
+            yield NormalizedEvent(
+                kind="text_delta", text=self._text[i : i + self._chunk_size]
+            )
+        await self._release_finish.wait()
+        yield NormalizedEvent(
+            kind="turn_completed", text=self._text, terminal_status="completed"
+        )
+
+    async def interrupt(self) -> None:
+        self._release_finish.set()
+
+    async def respond_pending(self, request_id: str, response: dict) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class LongMarkdownHarnessAdapter(ScriptedHarnessAdapter):
+    harness_id = "claude"
+    display_name = "Claude Code"
+
+    def __init__(self, release_finish: asyncio.Event, text: str, chunk_size: int):
+        super().__init__()
+        self._release_finish = release_finish
+        self._text = text
+        self._chunk_size = chunk_size
+
+    async def open_session(
+        self, config, services: LocalServices
+    ) -> LongMarkdownHarnessSession:
+        return LongMarkdownHarnessSession(
+            self._release_finish, self._text, self._chunk_size
+        )
+
+
+@pytest.mark.anyio
+async def test_work_runner_streams_long_markdown_assistant_text_in_place_and_finalizes(tmp_path):
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    transport = httpx.ASGITransport(app=tsuchi_app)
+
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    release_finish = asyncio.Event()
+
+    full_text = (
+        "# Release notes\n\n"
+        "## Summary\n"
+        "This is a long Markdown document streamed in small chunks. It contains a fenced\n"
+        "code block, a table, and a checklist so it spans several 240+ character flush windows.\n\n"
+        "```python\n"
+        "print('hello')\n"
+        "```\n\n"
+        "| Column | Value |\n"
+        "| --- | --- |\n"
+        "| a | b |\n"
+        "| c | d |\n\n"
+        "- [x] ship it\n"
+        "- [ ] verify in production\n"
+        "- [ ] write the follow-up notes\n"
+    )
+    adapter = LongMarkdownHarnessAdapter(release_finish, full_text, chunk_size=40)
+    registry = HarnessRegistry([adapter])
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=transport, base_url="http://tsuchi") as client,
+    ):
+        services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
+        services.work = WorkClient(services, registry=registry)
+        project = await services.work.create_project(
+            WorkProjectCreate(title="Repo", root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                title="Markdown stream",
+                harness="claude",
+                prompt="Summarize the changes",
+            )
+        )
+
+        runner = WorkRunner(services)
+        await runner.reconcile_once()
+
+        live_assistant = []
+        for _ in range(100):
+            detail = await services.work.get_thread_detail(thread.id)
+            live_assistant = [
+                item for item in detail.activity if item.kind == "assistant_message"
+            ]
+            if live_assistant and len(live_assistant[0].text) >= 200:
+                break
+            await asyncio.sleep(0.05)
+
+        assert len(live_assistant) == 1
+        assert live_assistant[0].data.get("streaming") is True
+        assert "Release notes" in live_assistant[0].text
+
+        release_finish.set()
+        for _ in range(60):
+            detail = await services.work.get_thread_detail(thread.id)
+            if detail.thread.run_status == "completed":
+                break
+            await asyncio.sleep(0.05)
+
+        assert detail.thread.run_status == "completed"
+        final_assistant = [
+            item for item in detail.activity if item.kind == "assistant_message"
+        ]
+        assert len(final_assistant) == 1
+        assert final_assistant[0].text == full_text
+        assert final_assistant[0].data == {}
+
+        await runner.close()
+
+
+class SplitStreamHarnessSession(HarnessSession):
+    def __init__(self):
+        self._sid = "split-sess-1"
+
+    @property
+    def session_id(self) -> str | None:
+        return self._sid
+
+    async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
+        yield NormalizedEvent(kind="session_started", session_id=self._sid)
+        yield NormalizedEvent(kind="text_delta", text="First part. ")
+        yield NormalizedEvent(
+            kind="tool_call",
+            call_id="call-1",
+            tool_name="bash",
+            text="Running tests",
+            arguments={"command": "pytest"},
+        )
+        yield NormalizedEvent(kind="text_delta", text="Second part.")
+        yield NormalizedEvent(
+            kind="turn_completed",
+            text="First part. Second part.",
+            terminal_status="completed",
+        )
+
+    async def interrupt(self) -> None:
+        pass
+
+    async def respond_pending(self, request_id: str, response: dict) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class SplitStreamHarnessAdapter(ScriptedHarnessAdapter):
+    harness_id = "claude"
+    display_name = "Claude Code"
+
+    async def open_session(
+        self, config, services: LocalServices
+    ) -> SplitStreamHarnessSession:
+        return SplitStreamHarnessSession()
+
+
+@pytest.mark.anyio
+async def test_work_runner_splits_assistant_messages_across_tool_calls(tmp_path):
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    transport = httpx.ASGITransport(app=tsuchi_app)
+
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    adapter = SplitStreamHarnessAdapter()
+    registry = HarnessRegistry([adapter])
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=transport, base_url="http://tsuchi") as client,
+    ):
+        services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
+        services.work = WorkClient(services, registry=registry)
+        project = await services.work.create_project(
+            WorkProjectCreate(title="Repo", root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                title="Split assistant",
+                harness="claude",
+                prompt="Summarize the changes",
+            )
+        )
+
+        runner = WorkRunner(services)
+        await runner.reconcile_once()
+        for _ in range(60):
+            detail = await services.work.get_thread_detail(thread.id)
+            if detail.thread.run_status == "completed":
+                break
+            await asyncio.sleep(0.05)
+
+        assert detail.thread.run_status == "completed"
+
+        assistant = [item for item in detail.activity if item.kind == "assistant_message"]
+        assert len(assistant) == 2
+        assert assistant[0].text == "First part. "
+        assert assistant[1].text == "Second part."
+        assert assistant[0].data == {}
+        assert assistant[1].data == {}
+
+        tool_calls = [item for item in detail.activity if item.kind == "tool_call"]
+        assert len(tool_calls) == 1
+        assert tool_calls[0].text == "Running tests"
+
+        await runner.close()
+
+
+class ReconcileHarnessSession(HarnessSession):
+    def __init__(self):
+        self._sid = "reconcile-sess-1"
+
+    @property
+    def session_id(self) -> str | None:
+        return self._sid
+
+    async def start_turn(self, prompt: str) -> AsyncIterator[NormalizedEvent]:
+        yield NormalizedEvent(kind="session_started", session_id=self._sid)
+        yield NormalizedEvent(kind="text_delta", text="partial streamed answer…")
+        yield NormalizedEvent(
+            kind="assistant_message", text="Final reconciled answer."
+        )
+        yield NormalizedEvent(
+            kind="turn_completed",
+            text="Final reconciled answer.",
+            terminal_status="completed",
+        )
+
+    async def interrupt(self) -> None:
+        pass
+
+    async def respond_pending(self, request_id: str, response: dict) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class ReconcileHarnessAdapter(ScriptedHarnessAdapter):
+    harness_id = "claude"
+    display_name = "Claude Code"
+
+    async def open_session(
+        self, config, services: LocalServices
+    ) -> ReconcileHarnessSession:
+        return ReconcileHarnessSession()
+
+
+@pytest.mark.anyio
+async def test_work_runner_reconciles_streamed_text_delta_with_final_assistant_message(tmp_path):
+    tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
+    transport = httpx.ASGITransport(app=tsuchi_app)
+
+    project_dir = tmp_path / "repo"
+    project_dir.mkdir()
+    adapter = ReconcileHarnessAdapter()
+    registry = HarnessRegistry([adapter])
+
+    async with (
+        tsuchi_app.router.lifespan_context(tsuchi_app),
+        httpx.AsyncClient(transport=transport, base_url="http://tsuchi") as client,
+    ):
+        services = LocalServices(client, KadanSettings(tsuchi_url="http://tsuchi"))
+        services.work = WorkClient(services, registry=registry)
+        project = await services.work.create_project(
+            WorkProjectCreate(title="Repo", root_path=str(project_dir))
+        )
+        thread, _ = await services.work.create_thread(
+            WorkThreadCreate(
+                project_id=project.id,
+                title="Reconcile assistant",
+                harness="claude",
+                prompt="Summarize the changes",
+            )
+        )
+
+        runner = WorkRunner(services)
+        await runner.reconcile_once()
+        for _ in range(60):
+            detail = await services.work.get_thread_detail(thread.id)
+            if detail.thread.run_status == "completed":
+                break
+            await asyncio.sleep(0.05)
+
+        assert detail.thread.run_status == "completed"
+
+        assistant = [item for item in detail.activity if item.kind == "assistant_message"]
+        assert len(assistant) == 1
+        assert assistant[0].text == "Final reconciled answer."
+        assert assistant[0].data == {}
+
+        await runner.close()
+
+
 @pytest.mark.anyio
 async def test_work_thread_detail_returns_latest_activity_tail_and_pages_earlier(
+
     tmp_path,
 ):
     tsuchi_app = create_tsuchi_app(TsuchiSettings(data_dir=tmp_path / "tsuchi"))
