@@ -648,7 +648,8 @@
 }
 :root .srv-app .srv-history header {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
   margin-bottom: 4px;
 }
@@ -663,6 +664,31 @@
   height: 24px;
   min-height: 24px;
   margin-inline-start: auto;
+}
+:root .srv-app .srv-history-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+:root .srv-app .srv-history-confirm .button {
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+:root .srv-app .srv-history-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+:root .srv-app .srv-history-error .button {
+  min-height: 28px;
+  padding: 3px 12px;
+  font-size: 12.5px;
 }
 
 /* Activity */

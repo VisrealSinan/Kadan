@@ -15,6 +15,7 @@ function load(file, modules = {}, globals = {}) {
 
 const settings = load("../hikari/api/settings.ts", { "../data/models": load("../hikari/data/models.ts") });
 const abilities = load("./abilities.ts", { "../hikari/api/settings": settings });
+const historyHelpers = load("./history.ts");
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const model = (status, extra = {}) => ({
@@ -23,43 +24,253 @@ const model = (status, extra = {}) => ({
 });
 const row = (id, m) => ({ capability: { id, label: id }, model: m });
 
-test("deleting a chat message saves the remaining messages, including hidden ones", async () => {
-  const system = { id: "system", role: "system", content: "Instructions" };
-  const first = { id: "first", role: "user", content: "Hi" };
-  const second = { id: "second", role: "user", content: "Hi" };
-  const original = { id: "chat", kind: "conversation", title: "Chat", version: 3, messages: [system, first, second] };
-  let chat = original;
-  let request;
-  let deletion;
+const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
+
+function findNodes(node, predicate, results = []) {
+  if (!node || typeof node !== "object") return results;
+  if (Array.isArray(node)) {
+    for (const child of node) findNodes(child, predicate, results);
+    return results;
+  }
+  if (predicate(node)) results.push(node);
+  if (node.props && "children" in node.props) findNodes(node.props.children, predicate, results);
+  return results;
+}
+
+function textContent(node) {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textContent).join("");
+  if (typeof node === "object" && node.props && "children" in node.props) return textContent(node.props.children);
+  return "";
+}
+
+test("buildDeleteMessagePayload forwards resource fields and keeps compaction/memory cursors valid", () => {
+  const system = { id: "system", role: "system", content: "Instructions", created_at: "2026-01-01T00:00:00Z", resource_ids: [], attachment_ids: [], sources: [] };
+  const first = { id: "first", role: "user", content: "Hi", created_at: "2026-01-01T00:01:00Z", resource_ids: [], attachment_ids: [], sources: [] };
+  const second = { id: "second", role: "assistant", content: "Hello", created_at: "2026-01-01T00:02:00Z", resource_ids: [], attachment_ids: [], sources: [] };
+  const baseChat = {
+    id: "chat",
+    kind: "conversation",
+    title: "Chat",
+    markdown: "",
+    parent_id: null,
+    tags: ["daily"],
+    sources: [{ label: "Docs", url: "https://example.com" }],
+    attachment_ids: ["att-1"],
+    version: 3,
+    messages: [system, first, second],
+    compacted_summary: "Earlier summary",
+    compacted_through_message_id: "first",
+    compacted_at: "2026-01-01T00:05:00Z",
+    memory_extracted_through_message_id: "second",
+  };
+
+  // Unrelated message deletion preserves all required fields and omits cursor fields.
+  const unrelated = plain(historyHelpers.buildDeleteMessagePayload(
+    { ...baseChat, compacted_through_message_id: "system", memory_extracted_through_message_id: "system" },
+    "second",
+  ));
+  assert.deepEqual(unrelated, {
+    expected_version: 3,
+    kind: "conversation",
+    title: "Chat",
+    markdown: "",
+    parent_id: null,
+    tags: ["daily"],
+    sources: [{ label: "Docs", url: "https://example.com" }],
+    attachment_ids: ["att-1"],
+    messages: [system, first],
+  });
+
+  // Deleting the compaction anchor shifts it to the preceding message.
+  const shiftedCompaction = plain(historyHelpers.buildDeleteMessagePayload(baseChat, "first"));
+  assert.equal(shiftedCompaction.compacted_summary, "Earlier summary");
+  assert.equal(shiftedCompaction.compacted_through_message_id, "system");
+  assert.equal(shiftedCompaction.compacted_at, "2026-01-01T00:05:00Z");
+  assert.equal("memory_extracted_through_message_id" in shiftedCompaction, false);
+
+  // Deleting the very first message clears compaction instead of leaving a dangling anchor.
+  const clearedCompaction = plain(historyHelpers.buildDeleteMessagePayload(
+    { ...baseChat, compacted_through_message_id: "system", memory_extracted_through_message_id: "system" },
+    "system",
+  ));
+  assert.equal(clearedCompaction.compacted_summary, null);
+  assert.equal(clearedCompaction.compacted_through_message_id, null);
+  assert.equal(clearedCompaction.compacted_at, null);
+  assert.equal(clearedCompaction.memory_extracted_through_message_id, null);
+
+  // Deleting the memory extraction cursor shifts it to the preceding message.
+  const shiftedMemory = plain(historyHelpers.buildDeleteMessagePayload(baseChat, "second"));
+  assert.equal(shiftedMemory.memory_extracted_through_message_id, "first");
+  assert.equal("compacted_through_message_id" in shiftedMemory, false);
+
+  // Unknown message ID produces null so no spurious PUT is sent.
+  assert.equal(historyHelpers.buildDeleteMessagePayload(baseChat, "missing"), null);
+});
+
+test("AgentHistory requires inline confirmation before deleting and updates counts and empty state", async () => {
+  const system = { id: "system", role: "system", content: "Instructions", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
+  const first = { id: "first", role: "user", content: "Hi", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
+  const second = { id: "second", role: "assistant", content: "Hello", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
+  const original = {
+    id: "chat", kind: "conversation", title: "Chat", markdown: "", parent_id: null,
+    tags: [], sources: [], attachment_ids: [], version: 3, messages: [system, first, second],
+  };
+  const states = [original, 50, "", null, null, 0];
+  let stateIndex = 0;
+  let requests = [];
+  let pending;
   const jsx = (type, props) => ({ type, props });
   const { default: AgentHistory } = load("./AgentHistory.tsx", {
     react: {
-      useState: (initial) => initial === undefined ? [chat, (saved) => { chat = saved; }] : [initial],
+      useState: () => {
+        const index = stateIndex++;
+        return [states[index], (next) => { states[index] = typeof next === "function" ? next(states[index]) : next; }];
+      },
       useEffect() {},
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
+    "./history": historyHelpers,
     "./api": {
       formatWhen: () => "",
       storagePath: (key) => `/tsuchi/api/agents/${key}`,
-      useAction: () => ({ run: (work) => { deletion = work(); return deletion; } }),
+      useAction: () => ({
+        busy: false,
+        error: "",
+        setError() {},
+        run: (work) => { pending = work(); return pending; },
+      }),
       async sendJson(path, method, body) {
-        request = { path, method, version: body.expected_version, messages: body.messages };
-        return { ...original, version: 4, messages: body.messages };
+        requests.push({ path, method, body });
+        return { ...states[0], version: states[0].version + 1, messages: body.messages };
       },
     },
-  }, { window: { confirm: () => true } });
-  const agent = { key: "mi", name: "Mi" };
-  const history = () => AgentHistory({ agent }).props.children.find((node) => node?.type === "ol");
-  const [firstRow] = history().props.children;
-  const [header] = firstRow.props.children;
-  const deleteButton = header.props.children.find((node) => node.type === "button");
-  deleteButton.props.onClick();
-  await deletion;
-
-  assert.deepEqual(plain(request), {
-    path: "/tsuchi/api/agents/mi/resources/chat", method: "PUT", version: 3, messages: [system, second],
   });
-  assert.equal(history().props.children.length, 1);
+
+  const agent = { key: "mi", name: "Mi" };
+  const render = () => {
+    stateIndex = 0;
+    return AgentHistory({ agent });
+  };
+
+  // Clicking trash opens inline confirmation without sending a PUT yet.
+  let tree = render();
+  const [firstDeleteIcon] = findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message");
+  firstDeleteIcon.props.onClick();
+  assert.equal(requests.length, 0);
+
+  // Clicking Cancel closes confirmation without sending a PUT.
+  tree = render();
+  const [cancelBtn] = findNodes(tree, (n) => n.type === "button" && textContent(n) === "Cancel");
+  assert.ok(cancelBtn);
+  cancelBtn.props.onClick();
+  assert.equal(requests.length, 0);
+
+  // Confirming Delete sends the PUT and updates the list and singular message count.
+  tree = render();
+  findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message")[0].props.onClick();
+  tree = render();
+  const [confirmBtn] = findNodes(tree, (n) => n.type === "button" && textContent(n) === "Delete");
+  confirmBtn.props.onClick();
+  await pending;
+  await flushAsync();
+
+  assert.equal(requests.length, 1);
+  assert.deepEqual(plain(requests[0]), {
+    path: "/tsuchi/api/agents/mi/resources/chat",
+    method: "PUT",
+    body: {
+      expected_version: 3,
+      kind: "conversation",
+      title: "Chat",
+      markdown: "",
+      parent_id: null,
+      tags: [],
+      sources: [],
+      attachment_ids: [],
+      messages: [system, second],
+    },
+  });
+  tree = render();
+  assert.match(textContent(tree), /1 message\./);
+
+  // Deleting the last remaining visible message shows the empty chat state.
+  findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message")[0].props.onClick();
+  tree = render();
+  findNodes(tree, (n) => n.type === "button" && textContent(n) === "Delete")[0].props.onClick();
+  await pending;
+  await flushAsync();
+  tree = render();
+  assert.match(textContent(tree), /No messages in this chat\./);
+});
+
+test("AgentHistory shows an inline Reload button on delete conflict and reloads when clicked", async () => {
+  const first = { id: "first", role: "user", content: "Hi", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
+  const original = {
+    id: "chat", kind: "conversation", title: "Chat", markdown: "", parent_id: null,
+    tags: [], sources: [], attachment_ids: [], version: 3, messages: [first],
+  };
+  const states = [original, 50, "", null, null, 0];
+  let stateIndex = 0;
+  let actionError = "";
+  let pending;
+  const jsx = (type, props) => ({ type, props });
+  const { default: AgentHistory } = load("./AgentHistory.tsx", {
+    react: {
+      useState: () => {
+        const index = stateIndex++;
+        return [states[index], (next) => { states[index] = typeof next === "function" ? next(states[index]) : next; }];
+      },
+      useEffect() {},
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "./history": historyHelpers,
+    "./api": {
+      formatWhen: () => "",
+      storagePath: (key) => `/tsuchi/api/agents/${key}`,
+      useAction: () => ({
+        busy: false,
+        error: actionError,
+        setError: (next) => { actionError = next; },
+        run: (work) => {
+          pending = work().catch((err) => {
+            actionError = err.message;
+            return undefined;
+          });
+          return pending;
+        },
+      }),
+      async sendJson() {
+        throw new Error("This item changed. Reload it before saving again.");
+      },
+    },
+  });
+
+  const agent = { key: "mi", name: "Mi" };
+  const render = () => {
+    stateIndex = 0;
+    return AgentHistory({ agent });
+  };
+
+  let tree = render();
+  findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message")[0].props.onClick();
+  tree = render();
+  findNodes(tree, (n) => n.type === "button" && textContent(n) === "Delete")[0].props.onClick();
+  await pending;
+  await flushAsync();
+
+  tree = render();
+  const [li] = findNodes(tree, (n) => n.type === "li");
+  const [alert] = findNodes(li, (n) => n.props?.role === "alert");
+  assert.ok(alert);
+  assert.match(textContent(alert), /Reload it before saving again/);
+  const [reloadBtn] = findNodes(alert, (n) => n.type === "button" && textContent(n) === "Reload");
+  assert.ok(reloadBtn);
+
+  reloadBtn.props.onClick();
+  assert.equal(actionError, "");
+  assert.equal(states[5], 1);
 });
 
 test("abilities use plain names and states for each model's download", () => {
