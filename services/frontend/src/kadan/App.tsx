@@ -34,6 +34,7 @@ import {
   EMPTY_SETTLED_RUNS,
   appendSettledRunsPage,
   getHeartbeatState,
+  type AgentHeartbeatView,
   listRoutineRuns,
   listRoutines,
   mergeSettledRunsRefresh,
@@ -102,6 +103,8 @@ export default function App() {
   const [settledRoutineState, setSettledRoutineState] = useState<SettledRunsState>(EMPTY_SETTLED_RUNS);
   const [loadingMoreSettledRuns, setLoadingMoreSettledRuns] = useState(false);
   const [unreadFailedRoutineRuns, setUnreadFailedRoutineRuns] = useState(0);
+  const [heartbeat, setHeartbeat] = useState<AgentHeartbeatView | null>(null);
+  const requestHeartbeat = useRef<() => void>(() => {});
   const [heartbeatPulsing, setHeartbeatPulsing] = useState(false);
   const userPetJob = usePetRefJob(profile.pet);
   const groupChat = useGroupChatSummary(!!agent, page.name === "group-chat");
@@ -396,20 +399,30 @@ export default function App() {
   useEffect(() => {
     if (!key || page.name === "chat") return;
     let cancelled = false;
+    let revision = 0;
+    let followUp: ReturnType<typeof setTimeout>;
     const pollHeartbeat = async () => {
       try {
+        const request = ++revision;
         const state = await getHeartbeatState(key);
-        if (!cancelled && currentAgentKey.current === key) {
+        if (!cancelled && request === revision && currentAgentKey.current === key) {
+          setHeartbeat(state);
           setHeartbeatPulsing(Boolean(state.pulsing));
         }
       } catch {
         // Ignore transient heartbeat polling errors.
       }
     };
+    requestHeartbeat.current = () => {
+      clearTimeout(followUp);
+      followUp = setTimeout(() => void pollHeartbeat(), 500);
+    };
     void pollHeartbeat();
     const timer = setInterval(() => void pollHeartbeat(), 5000);
     return () => {
       cancelled = true;
+      clearTimeout(followUp);
+      requestHeartbeat.current = () => {};
       clearInterval(timer);
     };
   }, [key, page.name]);
@@ -706,10 +719,14 @@ export default function App() {
             participantId={page.participantId}
             agentKey={key}
             status={status}
+            heartbeat={heartbeat?.agent_key === key ? heartbeat : null}
+            onReply={() => requestHeartbeat.current()}
             onSnapshot={directChats.onSnapshot}
           />
         ) : page.name === "group-chat" ? (
           <GroupChat agentKey={key} agentName={agent?.name || key} status={status} profile={profile}
+            heartbeat={heartbeat?.agent_key === key ? heartbeat : null}
+            onReply={() => requestHeartbeat.current()}
             initialDrawerOpen={Boolean(page.openDrawer)}
             onSnapshot={groupChat.onSnapshot} onEditProfile={() => setEditingProfile(true)}
             onEditAgentPet={() => setEditingPet(true)}

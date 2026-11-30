@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
+import { resolveChatPetState } from "./petExpression.ts";
 
 const routinesExports = {};
 runInNewContext(
@@ -35,7 +36,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise Chat's poll, send, Stop and AgentCard handlers with in-memory hooks and API boundaries.
 async function chat(initialRuns, initialConversation = chain, storedPending = null, callOptions = {}) {
-  const slots = [], effects = [], timers = [], requests = [], agentNames = [];
+  const slots = [], effects = [], timers = [], requests = [], agentNames = [], reactions = [];
   let personaEdits = 0;
   let renames = 0;
   let deletes = 0;
@@ -76,6 +77,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     useLayoutEffect() {},
   };
   const jsx = (type, props) => ({ type, props });
+  const recordReaction = reaction => reactions.push(reaction);
   const modules = {
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -83,7 +85,10 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     "react-router": { Link: "Link" },
     "./Markdown": { default: "Markdown" },
     "./Composer": { default: "Composer", readiness: () => ({ chat: true, storage: true, ...callOptions.ready }) },
-    "./Pet.tsx": { default: "Pet", useMood: resting => [resting, () => {}] },
+    "./Pet.tsx": { default: "Pet", useMood: (resting, options) => {
+      const state = resolveChatPetState(resting, options, Date.now());
+      return [state, recordReaction, state];
+    } },
     "./AgentCard": { default: "AgentCard" },
     "./ChatExport.tsx": { default: "ChatExport" },
     "./PetContext": { useAgentPet: () => null },
@@ -151,9 +156,13 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     streamingMessages: () => elements()
       .filter(node => node.type === "article" && typeof node.props?.className === "string" && node.props.className.includes("streaming"))
       .map(node => elements(node).find(child => child.type === "Markdown")?.props?.children ?? ""),
-    card() {
-      elements().find(node => node.props?.["aria-label"] === "Open Guide’s card").props.onClick();
+    reactions,
+    clickPet(detail) {
+      elements().find(node => node.props?.["aria-label"] === "Open Guide’s card").props.onClick({ detail });
       render();
+    },
+    card() {
+      this.clickPet(1);
       return elements().find(node => node.type === "AgentCard").props;
     },
     attachmentIds: () => elements().filter(node => typeof node.type === "function" && node.type.name === "Attachment").map(node => node.props.id),
@@ -544,4 +553,11 @@ test("heartbeat_pulsing briefly plays the pet waiting animation while idle and y
   // Once chat finishes and heartbeat pulse ends, pet returns to idle.
   await view.poll([run("r1", "completed")], chain, null, { heartbeat_pulsing: false });
   assert.equal(view.petState(), "idle");
+});
+
+test("a second pet click pats the idle pet without closing the Agent Card", async () => {
+  const view = await chat([]);
+  assert.ok(view.card());
+  view.clickPet(2);
+  assert.equal(view.reactions.at(-1), "happy");
 });

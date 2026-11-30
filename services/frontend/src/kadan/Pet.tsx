@@ -14,6 +14,8 @@ import {
   type PetState,
 } from "./pet";
 
+import { nextPetExpiry, resolveChatPetState, resolvePetReaction, type ChatPetExpression } from "./petExpression";
+
 const DEFAULT_PET: PetSheet = {
   url: "/kadan-default-spritesheet.png",
   version: 3,
@@ -167,15 +169,37 @@ export default function Pet({
 }
 
 /** A resting pet state plus short reactions that play once and settle back. */
-export function useMood(resting: PetState) {
+export function useMood(resting: PetState, expression: ChatPetExpression = {}, sheet?: PetSheet) {
   const [reaction, setReaction] = useState<{ state: PetState; until: number } | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const clock = Math.max(now, Date.now());
+  const state = resolveChatPetState(resting, expression, clock);
+  const nextExpiry = nextPetExpiry(clock, expression.expression?.expires_at, expression.pulseUntil);
+
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const delay = Math.min(2_147_483_647, Math.max(1, nextExpiry - Date.now() + 1));
+    const timer = setTimeout(() => setNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [nextExpiry, now]);
+
   useEffect(() => {
     if (!reaction) return;
-    const timer = setTimeout(() => setReaction(null), reaction.until - Date.now());
+    const interrupted = state !== "idle" && reaction.state !== "failed";
+    const delay = interrupted ? 0 : Math.max(0, reaction.until - Date.now());
+    const timer = setTimeout(() => setReaction(null), delay);
     return () => clearTimeout(timer);
-  }, [reaction]);
+  }, [reaction, state]);
+
+  const patState = resolvePetState("happy", sheet?.version ?? 3);
+  const patAnimation = sheet?.animations?.find(animation => animation.name === patState);
+  const patCycle = patAnimation?.durations.reduce((sum, duration) => sum + duration, 0) ?? cycleLength(patState);
   const react = useCallback((state: PetState, loops = 1) => {
-    setReaction({ state, until: Date.now() + cycleLength(state) * loops });
-  }, []);
-  return [reaction?.state ?? resting, react] as const;
+    const cycle = state === "happy" ? patCycle : cycleLength(state);
+    setReaction({ state, until: Date.now() + cycle * loops });
+  }, [patCycle, setReaction]);
+
+  const activeReaction = reaction?.state;
+  const mood = resolvePetReaction(state, activeReaction, activeReaction !== "failed" || Boolean(expression.expression));
+  return [mood, react, state] as const;
 }

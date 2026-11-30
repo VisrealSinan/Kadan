@@ -1,3 +1,4 @@
+import type { AgentHeartbeatView } from "./routines";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   AlertTriangle,
@@ -46,7 +47,7 @@ import {
   type GroupChatUserMessageResponse,
 } from "./groupChat";
 import Markdown from "./Markdown";
-import Pet from "./Pet.tsx";
+import Pet, { useMood } from "./Pet.tsx";
 import { ParticipantAvatar, UserAvatar } from "./PetAvatar";
 import { useAgentPet, usePetRefJob } from "./PetContext";
 import PetEditor from "./PetEditor";
@@ -63,6 +64,8 @@ interface Props {
   /** Open the Participants & Connections drawer immediately (e.g. returning from Remote access setup). */
   initialDrawerOpen?: boolean;
   /** Every snapshot shown here; the sidebar uses it for members and unread state. */
+  heartbeat?: AgentHeartbeatView | null;
+  onReply?: () => void;
   onSnapshot?: (snapshot: GroupChatSnapshot) => void;
   onEditProfile: () => void;
   onEditAgentPet: () => void;
@@ -135,6 +138,8 @@ export default function GroupChat({
   status,
   profile,
   initialDrawerOpen = false,
+  heartbeat,
+  onReply,
   onSnapshot,
   onEditProfile,
   onEditAgentPet,
@@ -209,6 +214,27 @@ export default function GroupChat({
     ? directAgent && isParticipantActive(directAgent) ? directAgent : undefined
     : participants.find((item) => item.kind === "kadan_agent" && isParticipantActive(item));
   const replierReplying = !!replier && isAwaitingReply(messages, replier.id);
+  const localPet = !direct || directAgent?.agent_key === agentKey;
+  const latestReply = snapshot?.messages.findLast(message => message.sender_kind === "kadan_agent" &&
+    (!message.participant_id || message.participant_id === replier?.id));
+  const previousReply = useRef<{ room: string; seq: number } | null>(null);
+  const roomId = snapshot?.room.id;
+  useEffect(() => {
+    if (!roomId || !localPet) return;
+    const previous = previousReply.current;
+    const seq = latestReply?.seq ?? 0;
+    if (previous?.room === roomId && seq <= previous.seq) return;
+    previousReply.current = { room: roomId, seq };
+    if (previous?.room === roomId) onReply?.();
+  }, [roomId, latestReply?.seq, localPet, onReply]);
+  const livePet = localPet ? {
+    expression: heartbeat?.pet_expression,
+    heartbeatPulsing: heartbeat?.pulsing,
+    pulseUntil: heartbeat?.pulse_until,
+    conversationId: roomId,
+  } : {};
+
+  const [petMood] = useMood(replierReplying ? "running" : "idle", livePet, petSheet);
 
   const mentionCandidates = mention && !direct
     ? filterMentionCandidates(participants, mention.query)
@@ -753,7 +779,7 @@ export default function GroupChat({
               </div>
             ) : !messages.length ? (
               <div className="group-chat-empty">
-                <Pet sheet={petSheet} state="waving" size={72} />
+                <Pet sheet={petSheet} state={petMood === "idle" ? "waving" : petMood} size={72} />
                 <h2>Start a shared conversation</h2>
                 <p className="quiet">
                   Tag {agentName} or an external agent below to ask them to reply. Messages without
@@ -813,7 +839,7 @@ export default function GroupChat({
                               <UserAvatar profile={profile} size={40} />
                             </button>
                           ) : (
-                            <ParticipantAvatar participant={avatar} size={40} />
+                            <ParticipantAvatar participant={avatar} size={40} state={isKadan && msg.id === latestReply?.id && !replierReplying ? petMood : "idle"} />
                           )
                         ) : (
                           <time className="gc-hover-time" dateTime={msg.created_at} title={formatFullTime(msg.created_at)}>
@@ -879,7 +905,7 @@ export default function GroupChat({
           <div className="gc-composer-wrap">
             {replier && replierReplying && (
               <div className="gc-replying" role="status">
-                <ParticipantAvatar participant={replier} size={20} state="running" />
+                <ParticipantAvatar participant={replier} size={20} state={localPet ? petMood : "running"} />
                 <span>
                   <strong>{replier.display_name}</strong> is replying
                 </span>

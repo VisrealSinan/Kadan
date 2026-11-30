@@ -9,7 +9,7 @@ import { activeLabel } from "./presence";
 import { useAgentPet } from "./PetContext";
 import { agentPath, api } from "./api";
 import type { PetState } from "./pet";
-import type { AgentRun, Asset, ImageJob, Message, Resource, RunSnapshot, Status } from "./types";
+import type { AgentRun, Asset, ImageJob, Message, PetExpressionState, Resource, RunSnapshot, Status } from "./types";
 import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns";
 import { randomUuid } from "./uuid";
 import { ChatAttachments } from "./attachments";
@@ -182,9 +182,10 @@ export default function Chat({
   const streamingDraft = streamingRun?.draft ?? "";
   const activePolling = useRef(false);
   activePolling.current = generating || sending || imagePending;
+  const [expression, setExpression] = useState<PetExpressionState | null>(null);
   const effectiveHeartbeatPulsing =
     snapshotHeartbeatPulsing !== null ? snapshotHeartbeatPulsing : Boolean(heartbeatPulsing);
-  const [mood, react] = useMood(
+  const [mood, react, restingMood] = useMood(
     resolveChatPetRestingMood({
       statusLoaded: Boolean(status),
       modelLoading,
@@ -193,8 +194,10 @@ export default function Chat({
       imagePending,
       chatReady: ready.chat,
       hasDraft: Boolean(draft.trim()),
-      heartbeatPulsing: effectiveHeartbeatPulsing,
+      heartbeatPulsing: false,
     }),
+    { expression, conversationId: chain.id, heartbeatPulsing: effectiveHeartbeatPulsing, activeRun: generating },
+    petSheet,
   );
   const items = outgoing ? [...saved, outgoing] : saved;
   const previousItems = useRef({ scope, count: items.length });
@@ -267,6 +270,9 @@ export default function Chat({
   useEffect(() => {
     let closed = false;
     let timer: ReturnType<typeof setTimeout>;
+    let completedRuns: Set<string> | undefined;
+    let followUp: ReturnType<typeof setTimeout> | undefined;
+    let pollVersion = 0;
     async function poll() {
       const revision = mutation.current;
       let active = activePolling.current;
@@ -276,6 +282,18 @@ export default function Chat({
           accept(snapshot.conversation);
           if (snapshot.agent_name?.trim()) callbacks.current.onAgentName?.(snapshot.agent_name);
           setRuns(snapshot.runs);
+          setExpression(snapshot.pet_expression ?? null);
+          const version = ++pollVersion;
+          const completed = snapshot.runs.filter(run => run.status === "completed" && run.delivered_message_ids?.length);
+          if (completedRuns && completed.some(run => !completedRuns?.has(run.id))) {
+            clearTimeout(followUp);
+            followUp = setTimeout(() => {
+              void api<PetExpressionState | null>(`${agentPath(agentKey)}/pet-expression`).then(value => {
+                if (!closed && revision === mutation.current && version === pollVersion) setExpression(value);
+              }).catch(() => { /* The next run snapshot will refresh the pet. */ });
+            }, 500);
+          }
+          completedRuns = new Set(completed.map(run => run.id));
           setRunsLoadedScope(scope);
           setImages(snapshot.images);
           if (typeof snapshot.heartbeat_pulsing === "boolean") {
@@ -299,7 +317,7 @@ export default function Chat({
     }
     void poll();
     // Closing the view only stops polling; the agent and image jobs continue on the server.
-    return () => { closed = true; clearTimeout(timer); };
+    return () => { closed = true; clearTimeout(timer); clearTimeout(followUp); };
   }, [agentKey, chain.id]);
   useEffect(() => {
     if (!generating) return;
@@ -485,7 +503,14 @@ export default function Chat({
       }}
     />
   );
-  function toggleCard() {
+  function toggleCard(event: React.MouseEvent<HTMLButtonElement>) {
+    if (event.detail > 1) {
+      if (event.detail === 2 && restingMood === "idle") {
+        setCard(false);
+        react("happy");
+      }
+      return;
+    }
     if (!card) react("waving");
     setCard(!card);
   }
@@ -514,7 +539,7 @@ export default function Chat({
         <div className={`lookout ${(generating || imagePending) ? "working" : ""}`}>
           <button type="button" className="lookout-pet" aria-label={`Open ${agentName}’s card`}
             title={agentName} aria-expanded={card} aria-haspopup="dialog" onClick={toggleCard}>
-            <Pet sheet={petSheet} state={mood} size={96} look className="hero-pet" />
+            <Pet sheet={petSheet} state={mood} size={96} look={mood === "idle"} className="hero-pet" />
           </button>
           <span className="lookout-ledge" role="status" aria-live="polite">
             {(generating || imagePending) && <i aria-hidden="true" />}
@@ -567,7 +592,7 @@ export default function Chat({
               <div className="home-pet">
                 <button type="button" className="lookout-pet" aria-label={`Open ${agentName}’s card`}
                   title={agentName} aria-expanded={card} aria-haspopup="dialog" onClick={toggleCard}>
-                  <Pet sheet={petSheet} state={mood} size={192} look grounded className="hero-pet" />
+                  <Pet sheet={petSheet} state={mood} size={192} look={mood === "idle"} grounded className="hero-pet" />
                 </button>
                 {agentCard}
               </div>

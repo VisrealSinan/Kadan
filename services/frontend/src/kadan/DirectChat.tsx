@@ -1,3 +1,4 @@
+import type { AgentHeartbeatView } from "./routines";
 import {
   Fragment,
   useCallback,
@@ -50,6 +51,8 @@ interface Props {
   agentKey: string;
   status: Status | null;
   /** Every snapshot shown here; the sidebar uses it for members and unread state. */
+  heartbeat?: AgentHeartbeatView | null;
+  onReply?: () => void;
   onSnapshot?: (snapshot: GroupChatSnapshot) => void;
 }
 
@@ -153,6 +156,8 @@ export default function DirectChat({
   participantId,
   agentKey,
   status,
+  heartbeat,
+  onReply,
   onSnapshot,
 }: Props) {
   const draftKey = DRAFT_KEY_PREFIX + participantId;
@@ -207,17 +212,38 @@ export default function DirectChat({
 
   const replier = directAgent && isParticipantActive(directAgent) ? directAgent : undefined;
   const replierReplying = !!replier && isAwaitingReply(messages, replier.id);
+  const localPet = directAgent?.agent_key === agentKey;
+  const latestReply = snapshot?.messages.findLast(message => message.sender_kind === "kadan_agent" &&
+    (!message.participant_id || message.participant_id === replier?.id));
+  const previousReply = useRef<{ room: string; seq: number } | null>(null);
+  const roomId = snapshot?.room.id;
+  useEffect(() => {
+    if (!roomId || !localPet) return;
+    const previous = previousReply.current;
+    const seq = latestReply?.seq ?? 0;
+    if (previous?.room === roomId && seq <= previous.seq) return;
+    previousReply.current = { room: roomId, seq };
+    if (previous?.room === roomId) onReply?.();
+  }, [roomId, latestReply?.seq, localPet, onReply]);
+  const livePet = localPet ? {
+    expression: heartbeat?.pet_expression,
+    heartbeatPulsing: heartbeat?.pulsing,
+    pulseUntil: heartbeat?.pulse_until,
+    conversationId: roomId,
+  } : {};
   const capBanner = snapshot ? turnCapNotice(snapshot.room) : null;
   const working = replierReplying || sending;
 
-  const [mood, react] = useMood(
+  const [mood, react, restingMood] = useMood(
     replierReplying
       ? "running"
-      : !storageReady
+      : sending || !storageReady
         ? "waiting"
         : draft.trim()
           ? "review"
           : "idle",
+    livePet,
+    agentSheet,
   );
 
   const items = outgoing ? [...messages, outgoing] : messages;
@@ -508,7 +534,14 @@ export default function DirectChat({
     requestAnimationFrame(() => composerRef.current?.focus());
   }
 
-  function toggleCard() {
+  function toggleCard(event: React.MouseEvent<HTMLButtonElement>) {
+    if (event.detail > 1) {
+      if (event.detail === 2 && restingMood === "idle") {
+        setCard(false);
+        react("happy");
+      }
+      return;
+    }
     if (!card) react("waving");
     setCard(!card);
   }
@@ -580,7 +613,7 @@ export default function DirectChat({
             aria-haspopup="dialog"
             onClick={toggleCard}
           >
-            <Pet sheet={agentSheet} state={mood} size={96} look className="hero-pet" />
+            <Pet sheet={agentSheet} state={mood} size={96} look={mood === "idle"} className="hero-pet" />
           </button>
           <span className="lookout-ledge" role="status" aria-live="polite">
             {working && <i aria-hidden="true" />}
@@ -706,7 +739,7 @@ export default function DirectChat({
                   aria-haspopup="dialog"
                   onClick={toggleCard}
                 >
-                  <Pet sheet={agentSheet} state={mood} size={192} look grounded className="hero-pet" />
+                  <Pet sheet={agentSheet} state={mood} size={192} look={mood === "idle"} grounded className="hero-pet" />
                 </button>
                 {agentCard}
               </div>
