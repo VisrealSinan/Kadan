@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from .config import ServiceError
+from .pydantic_models.pet_expression import PetExpressionState
 from .pydantic_models.routines import (
     AgentHeartbeatPulseUpdate,
     AgentHeartbeatState,
@@ -297,6 +298,23 @@ class RoutinesClient:
             json=value.model_dump(mode="json", exclude_none=True),
         )
         return RoutineRun.model_validate(raw)
+
+    async def get_pet_expression(self, key: str) -> PetExpressionState | None:
+        raw = await self.services.json_request(
+            "Tsuchi", "GET", f"/api/agents/{key}/pet-expression"
+        )
+        return PetExpressionState.model_validate(raw) if raw is not None else None
+
+    async def put_pet_expression(
+        self, key: str, value: PetExpressionState, *, run_id: UUID | None = None
+    ) -> None:
+        await self.services.json_request(
+            "Tsuchi",
+            "PUT",
+            f"/api/agents/{key}/pet-expression",
+            json=value.model_dump(mode="json"),
+            params={"run_id": str(run_id)} if run_id is not None else None,
+        )
 
     async def get_heartbeat_state(self, key: str) -> AgentHeartbeatState:
         raw = await self.services.json_request(

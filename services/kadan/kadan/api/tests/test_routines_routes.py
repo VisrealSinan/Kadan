@@ -235,6 +235,11 @@ class _FakeRoutinesTsuchi:
                     return httpx.Response(200, json=[])
 
             # Heartbeat
+            if len(parts) == 2 and parts[1] == "pet-expression" and method == "GET":
+                return httpx.Response(
+                    200, json=self.heartbeat[agent_key].get("pet_expression")
+                )
+
             if len(parts) == 2 and parts[1] == "heartbeat" and method == "GET":
                 if self.fail_heartbeat:
                     return httpx.Response(503, json={"detail": "Heartbeat store busy"})
@@ -1143,7 +1148,16 @@ def test_heartbeat_route_and_graceful_conversation_runs_snapshot():
     now = datetime(2026, 11, 29, 15, 0, tzinfo=UTC)
     tsuchi = _FakeRoutinesTsuchi(now=now)
     cid = tsuchi.add_conversation("kadan")
+    expression = {
+        "state": "happy",
+        "source": "decision",
+        "intensity": 2,
+        "set_at": now.isoformat().replace("+00:00", "Z"),
+        "expires_at": (now + timedelta(seconds=7)).isoformat().replace("+00:00", "Z"),
+        "conversation_id": cid,
+    }
     tsuchi.heartbeat["kadan"] = {
+        "pet_expression": expression,
         "agent_key": "kadan",
         "pulsing": True,
         "pulse_until": (now + timedelta(seconds=6)).isoformat(),
@@ -1160,6 +1174,7 @@ def test_heartbeat_route_and_graceful_conversation_runs_snapshot():
         hb = client.get("/api/agents/kadan/heartbeat")
         assert hb.status_code == 200
         assert hb.json() == {
+            "pet_expression": expression,
             "agent_key": "kadan",
             "pulsing": True,
             "pulse_until": (now + timedelta(seconds=6))
@@ -1172,6 +1187,8 @@ def test_heartbeat_route_and_graceful_conversation_runs_snapshot():
             "last_decision_reason": "Recent chat is quiet; no wake needed.",
         }
 
+        assert client.get("/api/agents/kadan/pet-expression").json() == expression
+
         missing_hb = client.get("/api/agents/unknown-agent/heartbeat")
         assert missing_hb.status_code == 404
         assert missing_hb.json()["code"] == "agent_not_found"
@@ -1180,6 +1197,7 @@ def test_heartbeat_route_and_graceful_conversation_runs_snapshot():
         snap = client.get(f"/api/agents/kadan/conversations/{cid}/runs")
         assert snap.status_code == 200
         snap_body = snap.json()
+        assert snap_body["pet_expression"] == expression
         assert snap_body["heartbeat_pulsing"] is True
         assert snap_body["last_heartbeat_at"] == now.isoformat().replace("+00:00", "Z")
         assert snap_body["unread_failed_routine_runs"] == 1
@@ -1190,6 +1208,7 @@ def test_heartbeat_route_and_graceful_conversation_runs_snapshot():
         degraded = client.get(f"/api/agents/kadan/conversations/{cid}/runs")
         assert degraded.status_code == 200
         degraded_body = degraded.json()
+        assert degraded_body["pet_expression"] is None
         assert degraded_body["heartbeat_pulsing"] is False
         assert degraded_body["last_heartbeat_at"] is None
         assert degraded_body["unread_failed_routine_runs"] == 0

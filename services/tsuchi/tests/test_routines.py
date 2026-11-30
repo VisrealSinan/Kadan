@@ -1029,6 +1029,7 @@ def test_heartbeat_durable_state_and_ephemeral_pulse_without_sqlite_writes(clien
         "updated_at": None,
         "pulsing": False,
         "pulse_until": None,
+        "pet_expression": None,
     }
 
     # Ephemeral pulse updates memory ONLY — zero SQLite writes!

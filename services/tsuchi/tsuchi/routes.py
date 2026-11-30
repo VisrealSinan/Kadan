@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
@@ -137,8 +138,11 @@ from .models import (
     resource_input_adapter,
     utc_now,
 )
+from .pet_expression import PetExpressionName, PetExpressionSource, PetExpressionState
 from .repository import Repository
 from .services import FileStorage, inline_media, safe_filename
+
+logger = logging.getLogger(__name__)
 
 
 class PetUpgrade(Model):
@@ -267,6 +271,59 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     heartbeat_pulse_lock = threading.Lock()
     heartbeat_pulses: dict[str, datetime] = {}
 
+    pet_expressions: dict[str, PetExpressionState] = {}
+    expression_lock = threading.Lock()
+    latest_interactive_runs: dict[str, tuple[datetime, UUID]] = {}
+    source_priority = {"heartbeat": 0, "decision": 1, "activity": 2, "sleep": 3}
+
+    def active_expression(key: str) -> PetExpressionState | None:
+        # Called under expression_lock.
+        now = utc_now()
+        for agent_key, expression in tuple(pet_expressions.items()):
+            if expression.expires_at <= now:
+                del pet_expressions[agent_key]
+        return pet_expressions.get(key)
+
+    def publish_expression(
+        key: str, value: PetExpressionState, *, run_id: UUID | None = None
+    ) -> PetExpressionState | None:
+        with expression_lock:
+            current = active_expression(key)
+            latest = latest_interactive_runs.get(key)
+            if run_id is not None and latest is not None and run_id != latest[1]:
+                return current
+            if value.expires_at <= utc_now():
+                return current
+            if current is not None:
+                incoming = source_priority[value.source]
+                existing = source_priority[current.source]
+                if incoming < existing or (
+                    incoming == existing and value.set_at < current.set_at
+                ):
+                    return current
+            pet_expressions[key] = value
+            return value
+
+    def activity_expression(
+        key: str,
+        state: PetExpressionName,
+        conversation_id: UUID | None = None,
+        *,
+        source: PetExpressionSource = "activity",
+    ) -> None:
+        now = utc_now()
+        publish_expression(
+            key,
+            PetExpressionState(
+                state=state,
+                source=source,
+                intensity=1,
+                set_at=now,
+                expires_at=now + timedelta(seconds=2.5),
+                conversation_id=conversation_id,
+            ),
+        )
+
     def clear_draft(key: str, run_id: UUID) -> None:
         with draft_lock:
             run_drafts.pop((key, run_id), None)
@@ -287,9 +344,15 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
             if pulse_until is not None and pulse_until <= now:
                 heartbeat_pulses.pop(state.agent_key, None)
                 pulse_until = None
-        if pulse_until is None:
-            return state.model_copy(update={"pulsing": False, "pulse_until": None})
-        return state.model_copy(update={"pulsing": True, "pulse_until": pulse_until})
+        with expression_lock:
+            expression = active_expression(state.agent_key)
+        return state.model_copy(
+            update={
+                "pulsing": pulse_until is not None,
+                "pulse_until": pulse_until,
+                "pet_expression": expression,
+            }
+        )
 
     def with_draft(key: str, run: AgentRun) -> AgentRun:
         if run.status != "running":
@@ -351,6 +414,9 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
         files.delete_agent(key)
         clear_agent_drafts(key)
         clear_agent_pulse(key)
+        with expression_lock:
+            pet_expressions.pop(key, None)
+            latest_interactive_runs.pop(key, None)
 
     @router.get("/agent-runs", response_model=list[AgentRun])
     def active_runs():
@@ -418,6 +484,11 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
         updated = repository.update_run(
             key, run_id, state, value.expected_version, value.worker_id
         )
+        if updated.status == "running" and updated.trigger_message_id is not None:
+            with expression_lock:
+                latest = latest_interactive_runs.get(key)
+                if latest is None or updated.created_at >= latest[0]:
+                    latest_interactive_runs[key] = (updated.created_at, updated.id)
         if updated.status != "running":
             clear_draft(key, run_id)
         return updated
@@ -1133,7 +1204,17 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
         "/work/threads/{thread_id}/pending-requests", response_model=WorkThread
     )
     def upsert_work_pending_request(thread_id: UUID, value: WorkPendingRequest):
-        return repository.upsert_work_pending_request(thread_id, value)
+        thread = repository.upsert_work_pending_request(thread_id, value)
+        if thread.origin_agent_key and any(
+            request.id == value.id
+            and request.kind == "approval"
+            and request.status == "pending"
+            for request in thread.pending_requests
+        ):
+            activity_expression(
+                thread.origin_agent_key, "startled", thread.origin_conversation_id
+            )
+        return thread
 
     @router.post(
         "/work/threads/{thread_id}/pending-requests/{request_id}/respond",
@@ -1174,7 +1255,22 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
 
     @router.put("/work/runs/{run_id}", response_model=WorkRun)
     def update_work_run(run_id: UUID, value: WorkRunUpdate):
-        return repository.update_work_run(run_id, value)
+        run = repository.update_work_run(run_id, value)
+        if run.status == "completed":
+            try:
+                thread = repository.get_work_thread(run.thread_id)
+            except Exception:
+                logger.debug(
+                    "Work completion expression skipped for run %s",
+                    run.id,
+                    exc_info=True,
+                )
+            else:
+                if thread.origin_agent_key:
+                    activity_expression(
+                        thread.origin_agent_key, "happy", thread.origin_conversation_id
+                    )
+        return run
 
     @router.post("/work/runs/{run_id}/cancel", response_model=WorkRun)
     def cancel_work_run(run_id: UUID):
@@ -1391,7 +1487,10 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
 
     @router.put("/agents/{key}/routine-runs/{run_id}", response_model=RoutineRun)
     def update_routine_run(key: AgentKey, run_id: UUID, value: RoutineRunUpdate):
-        return repository.update_routine_run(key, run_id, value)
+        run = repository.update_routine_run(key, run_id, value)
+        if value.status == "completed" and run.status == "completed":
+            activity_expression(key, "proud")
+        return run
 
     @router.post(
         "/agents/{key}/routine-runs/{run_id}/primary-chat-deliveries",
@@ -1422,6 +1521,29 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
     ):
         return repository.enqueue_routine_run_event(key, run_id, value)
 
+    @router.get(
+        "/agents/{key}/pet-expression", response_model=PetExpressionState | None
+    )
+    def get_pet_expression(key: AgentKey):
+        repository.get_agent(key)
+        with expression_lock:
+            return active_expression(key)
+
+    @router.put(
+        "/agents/{key}/pet-expression", response_model=PetExpressionState | None
+    )
+    def put_pet_expression(
+        key: AgentKey, value: PetExpressionState, run_id: UUID | None = None
+    ):
+        repository.get_agent(key)
+        return publish_expression(key, value, run_id=run_id)
+
+    @router.delete("/agents/{key}/pet-expression", status_code=204)
+    def delete_pet_expression(key: AgentKey):
+        repository.get_agent(key)
+        with expression_lock:
+            pet_expressions.pop(key, None)
+
     @router.get("/agents/{key}/heartbeat", response_model=AgentHeartbeatState)
     def get_heartbeat_state(key: AgentKey):
         return with_heartbeat_pulse(repository.get_heartbeat_state(key))
@@ -1431,6 +1553,11 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
         updated = repository.update_heartbeat_state(key, value)
         if value.clear_pulse:
             clear_agent_pulse(key)
+        if (
+            value.last_wake_at is not None
+            and updated.last_wake_at == value.last_wake_at
+        ):
+            activity_expression(key, "startled", source="heartbeat")
         return with_heartbeat_pulse(updated)
 
     @router.put("/agents/{key}/heartbeat/pulse", response_model=AgentHeartbeatState)

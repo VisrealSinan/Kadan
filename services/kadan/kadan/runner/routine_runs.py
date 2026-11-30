@@ -79,6 +79,7 @@ from .mcp_runtime import (
     search_mcp_tools,
 )
 from .memories import AgentMemories
+from .pet_expressions import PetExpressions
 from .tools import (
     ALL_TOOLS,
     CONVERSATION_TOOLS,
@@ -446,6 +447,8 @@ class RoutineRunConversation:
                 "Use mcp_search_tools to check available servers and tools."
             }
         server, tool_info = match
+        if not self.replayed:
+            self.runs.expressions.activity(self.run.agent_key, tool_info.name)
         return await execute_mcp_tool(
             self.runs.services,
             server,
@@ -600,6 +603,7 @@ class RoutineRuns:
         self._loop_task: asyncio.Task[None] | None = None
         self._stopping = False
         self.inference = AgentInference(services.client, services.settings.hikari_url)
+        self.expressions = PetExpressions(services, self.inference)
 
         graph = StateGraph(RoutineGraphState)
         graph.add_node("prepare", self.prepare)
@@ -636,6 +640,7 @@ class RoutineRuns:
             await asyncio.gather(*self.active.values(), return_exceptions=True)
             self.active.clear()
         self._run_locks.clear()
+        await self.expressions.close()
 
     async def run(self) -> None:
         while not self._stopping:
@@ -1351,6 +1356,12 @@ class RoutineRuns:
                     set(TOOLS_BY_NAME) | set(ROUTINE_ONLY_TOOLS_BY_NAME),
                 )
                 mcp_target = registry.get(command.tool)
+
+        if not state.replayed and (tool is not None or mcp_target is not None):
+            self.expressions.activity(
+                run.agent_key,
+                mcp_target[1].name if mcp_target else command.tool,
+            )
 
         if mcp_target is not None:
             server, tool_info = mcp_target

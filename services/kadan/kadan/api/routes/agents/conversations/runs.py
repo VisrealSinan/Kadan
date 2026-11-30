@@ -8,7 +8,12 @@ from pydantic import BaseModel, Field, ValidationError
 from ....config import ServiceError
 from ....pydantic_models.agent_runs import AgentRun, ImageJob
 from ....pydantic_models.conversation_work import AgentRunSummary, ImageJobSummary
+from ....pydantic_models.pet_expression import PetExpressionState
 from ....pydantic_models.resources import AgentKey, Resource, ResourceKind
+from ....pydantic_models.routines import (
+    ROUTINE_RUN_ORIGIN_CONVERSATION_ID,
+    AgentHeartbeatState,
+)
 from .notes import NoteInput
 
 router = APIRouter()
@@ -30,6 +35,7 @@ class ConversationRuns(BaseModel):
     agent_name: str | None = None
     heartbeat_pulsing: bool = False
     last_heartbeat_at: datetime | None = None
+    pet_expression: PetExpressionState | None = None
     unread_failed_routine_runs: int = Field(default=0, ge=0)
 
 
@@ -59,15 +65,14 @@ async def conversation_runs(
             return None
         return agent.name
 
-    async def read_heartbeat() -> tuple[bool, datetime | None]:
+    async def read_heartbeat() -> AgentHeartbeatState:
         routines = getattr(services, "routines", None)
         if routines is None or not hasattr(routines, "get_heartbeat_state"):
-            return False, None
+            return AgentHeartbeatState(agent_key=key)
         try:
-            state = await routines.get_heartbeat_state(key)
+            return await routines.get_heartbeat_state(key)
         except (ServiceError, ValidationError):
-            return False, None
-        return bool(state.pulsing), state.last_heartbeat_at
+            return AgentHeartbeatState(agent_key=key)
 
     async def read_unread_failed_routine_runs() -> int:
         routines = getattr(services, "routines", None)
@@ -86,7 +91,7 @@ async def conversation_runs(
         images,
         conversation,
         agent_name,
-        (heartbeat_pulsing, last_heartbeat_at),
+        heartbeat,
         unread_failed_routine_runs,
     ) = await asyncio.gather(
         services.json_request(
@@ -113,6 +118,13 @@ async def conversation_runs(
         raise ServiceError(
             "Tsuchi returned work outside this conversation.", 502, "invalid_response"
         )
+    expression = heartbeat.pet_expression
+    if expression is not None and expression.conversation_id not in (
+        None,
+        conversation_id,
+        ROUTINE_RUN_ORIGIN_CONVERSATION_ID,
+    ):
+        expression = None
     return ConversationRuns(
         runs=[
             AgentRunSummary.model_validate(run)
@@ -121,8 +133,9 @@ async def conversation_runs(
         images=[ImageJobSummary.model_validate(image) for image in image_records],
         conversation=conversation,
         agent_name=agent_name,
-        heartbeat_pulsing=heartbeat_pulsing,
-        last_heartbeat_at=last_heartbeat_at,
+        heartbeat_pulsing=heartbeat.pulsing,
+        last_heartbeat_at=heartbeat.last_heartbeat_at,
+        pet_expression=expression,
         unread_failed_routine_runs=unread_failed_routine_runs,
     )
 

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, JsonValue, field_validator, model_validat
 
 from ...config import ServiceError
 from ...owner_auth import require_owner_auth
+from ...pydantic_models.pet_expression import PetExpressionState
 from ...pydantic_models.resources import AgentKey
 from ...pydantic_models.routines import (
     AgentHeartbeatState,
@@ -217,6 +218,7 @@ class AgentHeartbeatView(BaseModel):
     agent_key: AgentKey
     pulsing: bool = False
     pulse_until: datetime | None = None
+    pet_expression: PetExpressionState | None = None
     last_heartbeat_at: datetime | None = None
     last_wake_at: datetime | None = None
     last_decision_reason: str | None = None
@@ -467,6 +469,7 @@ def _to_heartbeat_view(state: AgentHeartbeatState) -> AgentHeartbeatView:
         agent_key=state.agent_key,
         pulsing=state.pulsing,
         pulse_until=state.pulse_until,
+        pet_expression=state.pet_expression,
         last_heartbeat_at=state.last_heartbeat_at,
         last_wake_at=state.last_wake_at,
         last_decision_reason=state.last_decision_reason,
@@ -859,6 +862,15 @@ async def acknowledge_routine_run(
 
 
 # ── Heartbeat Status Route ───────────────────────────────────────────────────
+
+
+@router.get(
+    "/api/agents/{key}/pet-expression", response_model=PetExpressionState | None
+)
+async def get_pet_expression(
+    key: AgentKey, request: Request
+) -> PetExpressionState | None:
+    return await request.app.state.services.routines.get_pet_expression(key)
 
 
 @router.get("/api/agents/{key}/heartbeat", response_model=AgentHeartbeatView)

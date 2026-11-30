@@ -177,6 +177,7 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
     try:
         await runner.run(stop)
     finally:
+        await services.runs.expressions.close()
         await services.memory_queue.close()
         await services.compactor.close()
         await services.heartbeat.close()

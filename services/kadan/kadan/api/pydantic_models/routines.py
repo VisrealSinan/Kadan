@@ -22,6 +22,7 @@ from ..routine_schedules import (
     validate_timezone,
 )
 from .agent_runs import ToolCommand
+from .pet_expression import PetExpressionState
 from .resources import AgentKey
 
 # Dedicated origin_conversation_id sentinel used by WorkThread and T3ThreadWatch
@@ -451,6 +452,7 @@ class AgentHeartbeatState(BaseModel):
     updated_at: datetime | None = None
     pulsing: bool = False
     pulse_until: datetime | None = None
+    pet_expression: PetExpressionState | None = None
 
 
 class AgentHeartbeatStateUpdate(RoutineModel):

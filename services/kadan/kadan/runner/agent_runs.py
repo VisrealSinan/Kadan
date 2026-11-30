@@ -81,6 +81,7 @@ from .mcp_runtime import (
     validate_json_schema_arguments,
 )
 from .memories import AgentMemories
+from .pet_expressions import PetExpressions
 from .tools import (
     ALL_TOOLS,
     CONVERSATION_TOOLS,
@@ -244,6 +245,7 @@ class RunConversation:
         self.run = run
         self.action_id = uuid5(run.id, f"command:{len(run.transcript)}")
         self.end_run = False
+        self.reply: str | None = None
         self.finished = False
         self.replayed = replayed
         self.post_save_action: Callable[[], Awaitable[None]] | None = None
@@ -334,6 +336,10 @@ class RunConversation:
                 "Use mcp_search_tools to check available servers and tools."
             }
         server, tool_info = match
+        if not self.replayed:
+            self.runs.expressions.activity(
+                self.run.agent_key, tool_info.name, self.run.conversation_id
+            )
         return await execute_mcp_tool(
             self.runs.services,
             server,
@@ -373,6 +379,7 @@ class RunConversation:
                 },
             )
         self.end_run = args.end_run
+        self.reply = args.content
         return {"tool": "send_message", "delivered": True}
 
     async def _group_chat_participant(self):
@@ -670,6 +677,7 @@ class AgentRuns(RunClient):
         self.wakeup = asyncio.Event()
         self.lock = asyncio.Lock()
         self.inference = AgentInference(services.client, services.settings.hikari_url)
+        self.expressions = PetExpressions(services, self.inference)
         graph = StateGraph(RunState)
         graph.add_node("prepare", self.prepare)
         graph.add_node("model", self.infer_command)
@@ -738,6 +746,7 @@ class AgentRuns(RunClient):
             if error.status == 409:
                 return
             raise
+        self.expressions.preempt(run.agent_key)
         self._preempt_memory_queue()
         self._preempt_heartbeat()
         now = datetime.now(UTC)
@@ -2033,6 +2042,13 @@ class AgentRuns(RunClient):
                 )
                 mcp_target = registry.get(command.tool)
 
+        if not state.replayed and (tool is not None or mcp_target is not None):
+            self.expressions.activity(
+                run.agent_key,
+                mcp_target[1].name if mcp_target else command.tool,
+                run.conversation_id,
+            )
+
         if mcp_target is not None:
             server, tool_info = mcp_target
             result = await execute_mcp_tool(
@@ -2095,6 +2111,12 @@ class AgentRuns(RunClient):
             run = await self.save_result(
                 run, command.tool, result, conversation.end_run
             )
+        if (
+            run.status == "completed"
+            and run.trigger_message_id is not None
+            and (conversation.reply or run.delivered_message_ids)
+        ):
+            self.expressions.after_reply(run, conversation.reply)
         if conversation.post_save_action is not None:
             try:
                 await conversation.post_save_action()

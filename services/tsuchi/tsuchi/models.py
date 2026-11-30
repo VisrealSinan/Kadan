@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from .pet_expression import PetExpressionState
 from .routine_schedules import (
     validate_local_datetime,
     validate_time_of_day,
@@ -2021,6 +2022,7 @@ class AgentHeartbeatState(Model):
     updated_at: datetime | None = None
     pulsing: bool = False
     pulse_until: datetime | None = None
+    pet_expression: PetExpressionState | None = None
 
     @field_validator("last_heartbeat_at", "last_wake_at", "updated_at", "pulse_until")
     @classmethod
