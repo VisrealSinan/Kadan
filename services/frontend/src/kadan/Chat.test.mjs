@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as chatActions from "./chatActions.ts";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
 import * as problem from "./problem.ts";
@@ -89,7 +90,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       return [state, recordReaction, state];
     } },
     "./AgentCard": { default: "AgentCard" },
-    "./ChatExport.tsx": { default: "ChatExport" },
+    "./ChatMenu": { default: "ChatMenu" }, "./ChatWelcome": { default: "ChatWelcome" }, "./chatActions": chatActions,
     "./PetContext": { useAgentPet: () => null },
     "./presence": { activeLabel: () => "Not active yet" },
     "./agentRuns": agentRuns,
@@ -149,7 +150,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       agentKey: "guide", agentName: "Guide", chain: selectedChain, status: currentStatus,
       entrance: "idle", onChange(value) { selectedChain = value; }, onBusy() {}, onEditPet() {},
       onOpenAgentSettings(view) { settingsOpened.push(view ?? null); }, onAgentName(name) { agentNames.push(name); },
-      blocked: false, refreshStatus: async () => {}, onOpenSettings: callOptions.onOpenSettings,
+      blocked: false, refreshStatus: async () => {}, onOpenSettings: callOptions.onOpenSettings, onOpenSpace: callOptions.onOpenSpace,
     });
     effects.splice(0).forEach(effect => effect());
   }
@@ -193,6 +194,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       .map(node => elements(node).find(child => child.type === "time")?.props?.children ?? ""),
     petState: () => elements().find(node => node.type === "Pet")?.props?.state ?? null,
     composer: () => elements().find(node => node.type === "Composer").props,
+    elements: () => elements(),
     statusLine: () => elements().find(node => node.type === "Composer").props.statusLine.props,
     liveRegions: () => elements().filter(node => node.props?.role === "status"),
     setStatus(next) {
@@ -486,6 +488,30 @@ test("only saved assistant replies with text offer saving in the current agent a
   assert.equal(controls[0].agentKey, "guide");
   assert.equal(controls[0].conversationId, chain.id);
   assert.equal(controls[0].message, reply);
+});
+
+test("replies link to Space, and message footers show no internal ids", async () => {
+  const openSpace = () => {};
+  const reply = { ...message("reply", "assistant", "Useful reply"), resource_ids: ["1a2b3c4d-5e6f"] };
+  const view = await chat([], { ...chain, messages: [reply] }, null, { onOpenSpace: openSpace });
+  assert.equal(view.savedResults()[0].onOpenSpace, openSpace);
+  assert.equal(JSON.stringify(view.elements()).includes("Resource"), false);
+  assert.equal(view.elements().some(node => node.type === "footer"), false);
+});
+
+test("a new chat says hello with starters that fill the message box, and no Edit pet link", async () => {
+  const view = await chat([]);
+  const welcome = view.elements().find(node => node.type === "ChatWelcome");
+  assert.equal(welcome.props.name, "Guide");
+  assert.equal(view.elements().some(node => node.type === "button" && node.props.children === "Edit pet"), false);
+  const focused = [];
+  view.composer().inputRef.current = { focus: () => focused.push(true) };
+  welcome.props.onPick(chatActions.CHAT_STARTERS[0]);
+  view.render();
+  assert.equal(view.composer().value, "What can you help me with?");
+  assert.equal(focused.length, 1);
+  const notReady = await chat([], chain, null, { ready: { chat: false } });
+  assert.equal(notReady.elements().find(node => node.type === "ChatWelcome").props.onPick, undefined);
 });
 
 test("agent card links to Settings and to memories, with no Activity panel or other actions", async () => {

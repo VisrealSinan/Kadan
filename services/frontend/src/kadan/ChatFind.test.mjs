@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as chatActions from "./chatActions.ts";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
 import * as problem from "./problem.ts";
@@ -76,7 +77,7 @@ function chat(chain, storageValues = {}) {
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": problem,
     "./SaveChatResult": { default: "SaveChatResult" },
-    "./ChatExport.tsx": { default: "ChatExport" },
+    "./ChatMenu": { default: "ChatMenu" }, "./ChatWelcome": { default: "ChatWelcome" }, "./chatActions": chatActions,
     "./Activity": { default: "Activity" },
     "./Composer": { default: "Composer", readiness: () => ({ chat: true, storage: true }) },
     "./Pet.tsx": { default: "Pet", useMood: () => ["idle", reactToMood] },
@@ -123,6 +124,9 @@ function chat(chain, storageValues = {}) {
       dirty = false;
       cursor = 0;
       tree = exports.default(props);
+      for (const node of all(node => node.props?.buttonRef)) {
+        node.props.buttonRef.current = { focus: () => focuses.push(node) };
+      }
       for (const node of all(node => node.props?.ref)) {
         const element = node.props.className === "messages" ? viewport : {
           scrollIntoView(options) {
@@ -143,6 +147,7 @@ function chat(chain, storageValues = {}) {
     } while (dirty);
   }
   const named = name => all(node => node.props?.["aria-label"] === name)[0];
+  const menu = () => all(node => node.type === "ChatMenu")[0];
   function keyDown(target, event) {
     function path(node) {
       if (!node || typeof node !== "object") return null;
@@ -160,17 +165,17 @@ function chat(chain, storageValues = {}) {
   const field = () => all(node => node.type === "input")[0];
   const status = () => all(node => node.props?.className === "find-count")[0].props.children;
   function search(query) {
-    if (!field()) { named("Find in conversation").props.onClick(); render(); }
+    if (!field()) { menu().props.onSearch(); render(); }
     field().props.onChange({ target: { value: query } });
     render();
   }
   render();
   return {
-    all, render, named, keyDown, field, status, search, scrolls, focuses, storage, props, viewport,
+    all, render, named, menu, keyDown, field, status, search, scrolls, focuses, storage, props, viewport,
     resize(height) { viewport.clientHeight = height; resize(); },
     scroll(distance) {
       viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight - distance;
-      named("Conversation messages").props.onScroll({ currentTarget: viewport });
+      named("Chat messages").props.onScroll({ currentTarget: viewport });
       render();
     },
     async updateRuns(runs) {
@@ -189,9 +194,9 @@ test("find reveals a saved message outside the newest 200 and scrolls to it", ()
   assert.equal(view.all(node => node.type === "article").length, 200);
   view.scrolls.length = 0;
   view.search("NEEDLE");
-  assert.equal(view.status(), "1 of 1 messages");
+  assert.equal(view.status(), "Match 1 of 1");
   assert.equal(view.all(node => node.type === "article").length, 202);
-  assert.equal(selected(view)[0].props["aria-label"], "Matching message 1 of 1");
+  assert.equal(selected(view)[0].props["aria-label"], "Match 1 of 1");
   assert.equal(view.scrolls.at(-1).node.type, "article");
   assert.equal(view.scrolls.at(-1).options.block, "center");
   assert.ok(view.scrolls.every(scroll => scroll.node.type === "article"));
@@ -203,19 +208,19 @@ test("find counts messages once, treats punctuation literally and excludes retir
     message("plain", "a"), message("tool", "[a]", "tool"),
   ]));
   view.search("[a]");
-  assert.equal(view.status(), "1 of 2 messages");
+  assert.equal(view.status(), "Match 1 of 2");
   view.all(node => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
   view.render();
-  assert.equal(view.status(), "2 of 2 messages");
+  assert.equal(view.status(), "Match 2 of 2");
   view.all(node => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
   view.render();
-  assert.equal(view.status(), "1 of 2 messages");
+  assert.equal(view.status(), "Match 1 of 2");
   view.field().props.onKeyDown({ key: "Enter", shiftKey: true, preventDefault() {} });
   view.render();
-  assert.equal(view.status(), "2 of 2 messages");
-  view.named("Previous matching message").props.onClick();
+  assert.equal(view.status(), "Match 2 of 2");
+  view.named("Previous match").props.onClick();
   view.render();
-  assert.equal(view.status(), "1 of 2 messages");
+  assert.equal(view.status(), "Match 1 of 2");
 });
 
 test("empty and missing queries give honest state without moving the conversation", () => {
@@ -223,12 +228,12 @@ test("empty and missing queries give honest state without moving the conversatio
   view.scrolls.length = 0;
   view.search("   ");
   assert.equal(view.field().props.autoFocus, true);
-  assert.equal(view.status(), "Saved text only");
-  assert.equal(view.named("Next matching message").props.disabled, true);
+  assert.equal(view.status(), "");
+  assert.equal(view.named("Next match").props.disabled, true);
   assert.equal(selected(view).length, 0);
   view.search("missing");
-  assert.equal(view.status(), "No matching messages");
-  assert.equal(view.named("Previous matching message").props.disabled, true);
+  assert.equal(view.status(), "No matches");
+  assert.equal(view.named("Previous match").props.disabled, true);
   assert.equal(view.scrolls.length, 0);
 });
 
@@ -238,7 +243,7 @@ test("Escape closes find, restores its trigger focus and preserves the draft and
     "kadan.draft.guide": "Draft needle", "kadan.draft.guide.pending": pending,
   });
   view.search("needle");
-  assert.equal(view.status(), "No matching messages");
+  assert.equal(view.status(), "No matches");
   view.keyDown(view.field(), { key: "Escape", preventDefault() {} });
   view.render();
   assert.equal(view.field(), undefined);
@@ -247,20 +252,20 @@ test("Escape closes find, restores its trigger focus and preserves the draft and
   assert.equal(view.storage.get("kadan.draft.guide.pending"), pending);
   assert.equal(view.all(node => node.type === "Composer")[0].props.value, "Draft needle");
   view.search("");
-  assert.equal(view.status(), "Saved text only");
+  assert.equal(view.status(), "");
 });
 
 test("Escape from Close find clears search and restores the trigger focus", () => {
   const view = chat(conversation([message("saved", "needle")]));
   view.search("needle");
   let prevented = 0;
-  view.keyDown(view.named("Close find"), { key: "Escape", preventDefault() { prevented++; } });
+  view.keyDown(view.named("Close search"), { key: "Escape", preventDefault() { prevented++; } });
   view.render();
   assert.equal(prevented, 1);
   assert.equal(view.field(), undefined);
   assert.equal(selected(view).length, 0);
   assert.equal(view.focuses.length, 1);
-  assert.equal(view.named("Find in conversation").props["aria-expanded"], false);
+  assert.equal(view.menu().props.searchDisabled, false);
 });
 
 test("updates keep the selected message and do not pull a search to the newest reply", () => {
@@ -271,8 +276,8 @@ test("updates keep the selected message and do not pull a search to the newest r
   view.scrolls.length = 0;
   view.props.chain = { ...view.props.chain, version: 2, messages: [...view.props.chain.messages, message("third", "needle")] };
   view.render();
-  assert.equal(view.status(), "2 of 3 messages");
-  assert.equal(selected(view)[0].props["aria-label"], "Matching message 2 of 3");
+  assert.equal(view.status(), "Match 2 of 3");
+  assert.equal(selected(view)[0].props["aria-label"], "Match 2 of 3");
   assert.equal(view.scrolls.length, 0);
 });
 
@@ -285,7 +290,7 @@ test("a replacement conversation clears search and its revealed history", () => 
   assert.equal(selected(view).length, 0);
   assert.equal(view.all(node => node.type === "article").length, 200);
   view.search("");
-  assert.equal(view.status(), "Saved text only");
+  assert.equal(view.status(), "");
 });
 
 test("optimistic outgoing text is excluded until storage confirms it", () => {
@@ -293,7 +298,7 @@ test("optimistic outgoing text is excluded until storage confirms it", () => {
   view.search("needle");
   view.all(node => node.type === "Composer")[0].props.onSend(false);
   view.render();
-  assert.equal(view.status(), "No matching messages");
+  assert.equal(view.status(), "No matches");
   assert.equal(view.all(node => node.type === "article").length, 2);
   assert.equal(selected(view).length, 0);
 });
@@ -302,7 +307,7 @@ test("closing find leaves revealed messages and the scroll position alone", () =
   const view = chat(conversation([message("old", "needle"), ...Array.from({ length: 201 }, (_, i) => message(`m${i}`, "Recent"))]));
   view.search("needle");
   view.scrolls.length = 0;
-  view.named("Close find").props.onClick();
+  view.named("Close search").props.onClick();
   view.render();
   assert.equal(view.all(node => node.type === "article").length, 202);
   assert.equal(view.scrolls.length, 0);
@@ -314,11 +319,11 @@ test("an emptied conversation keeps Close find available", () => {
   view.search("needle");
   view.props.chain = { ...view.props.chain, version: 2, messages: [] };
   view.render();
-  assert.equal(view.status(), "No matching messages");
-  assert.equal(view.named("Close find").props.disabled, false);
-  view.named("Close find").props.onClick();
+  assert.equal(view.status(), "No matches");
+  assert.ok(!view.named("Close search").props.disabled);
+  view.named("Close search").props.onClick();
   view.render();
-  assert.equal(view.named("Find in conversation").props.disabled, true);
+  assert.equal(view.menu().props.searchDisabled, true);
 });
 
 const jump = view => view.all(node => node.props?.className === "jump-latest")[0];
@@ -385,7 +390,7 @@ test("Jump to latest returns to the bottom, resumes following and gives focus to
   view.render();
   assert.equal(jump(view), undefined);
   assert.equal(view.viewport.scrollTop, view.viewport.scrollHeight - view.viewport.clientHeight);
-  assert.equal(view.focuses.at(-1).props["aria-label"], "Conversation messages");
+  assert.equal(view.focuses.at(-1).props["aria-label"], "Chat messages");
   view.scrolls.length = 0;
   appendMessage(view);
   assert.equal(view.scrolls.at(-1).top, view.viewport.scrollHeight);
@@ -394,7 +399,7 @@ test("Jump to latest returns to the bottom, resumes following and gives focus to
 test("Jump explicitly closes Find and clears its selected match before following latest", () => {
   const view = chat(conversation([message("saved", "needle")]));
   view.search("needle");
-  assert.equal(jump(view).props.children.at(-1), "Close find and jump to latest");
+  assert.equal(jump(view).props.children.at(-1), "Close search and jump to latest");
   view.scrolls.length = 0;
   jump(view).props.onClick();
   view.render();
@@ -410,7 +415,7 @@ test("Jump explicitly closes Find and clears its selected match before following
 test("closing Find at an earlier match keeps follow paused for incoming replies", () => {
   const view = chat(conversation([message("saved", "needle")]));
   view.search("needle");
-  view.named("Close find").props.onClick();
+  view.named("Close search").props.onClick();
   view.render();
   view.scrolls.length = 0;
   appendMessage(view);

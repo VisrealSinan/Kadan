@@ -12,12 +12,13 @@ import {
   ArrowDown,
   ArrowUp,
   CornerUpLeft,
-  Search,
   X,
 } from "lucide-react";
 import AgentCard from "./AgentCard";
 import { api } from "./api";
-import ChatExport from "./ChatExport.tsx";
+import ChatMenu from "./ChatMenu";
+import ChatWelcome from "./ChatWelcome";
+import { CLOSE_SEARCH, CLOSE_SEARCH_AND_JUMP, JUMP_TO_LATEST, matchLabel, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
 import { readiness } from "./Composer";
 import {
   formatLastSeen,
@@ -554,6 +555,11 @@ export default function DirectChat({
     jumpRequested.current = true;
   }
 
+  function pickStarter(text: string) {
+    setDraft(text);
+    composerRef.current?.focus();
+  }
+
   const canEditPet = !!directAgent && directAgent.revoked_at === null;
   const openPetEditor = () => {
     if (!directAgent || directAgent.revoked_at !== null) return;
@@ -614,43 +620,38 @@ export default function DirectChat({
         </div>
       )}
 
-      <ChatExport chain={exportResource} agentName={displayName} />
+      <ChatMenu
+        chain={exportResource}
+        agentName={displayName}
+        buttonRef={findButton}
+        searchDisabled={!messages.length && !find.open}
+        onSearch={() => setFind((current) => current.open ? current : { open: true, query: "", messageId: "" })}
+      />
 
-      <div
-        className={`conversation-find ${find.open ? "is-open" : ""}`}
-        onKeyDown={(event) => {
-          if (find.open && event.key === "Escape") {
-            event.preventDefault();
-            closeFind();
-          }
-        }}
-      >
-        <button
-          ref={findButton}
-          type="button"
-          disabled={!messages.length && !find.open}
-          aria-expanded={find.open}
-          aria-label={find.open ? "Close find" : "Find in conversation"}
-          title={find.open ? "Close find" : "Find in conversation"}
-          onClick={() => (find.open ? closeFind() : setFind({ open: true, query: "", messageId: "" }))}
+      {find.open && (
+        <div
+          className="conversation-find"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeFind();
+            }
+          }}
         >
-          {find.open ? <X size={16} /> : <Search size={16} />}
-        </button>
-        {find.open && (
           <form
             role="search"
-            aria-label="Find in conversation"
+            aria-label={SEARCH_LABEL}
             onSubmit={(event) => {
               event.preventDefault();
               moveMatch(1);
             }}
           >
             <label className="search-field">
-              <span className="sr-only">Find in saved text</span>
+              <span className="sr-only">{SEARCH_LABEL}</span>
               <input
                 type="search"
                 autoFocus
-                placeholder="Find in saved text"
+                placeholder={SEARCH_LABEL}
                 value={find.query}
                 onChange={(event) =>
                   setFind((current) => ({
@@ -668,38 +669,39 @@ export default function DirectChat({
               />
             </label>
             <span className="find-count" role="status" aria-live="polite">
-              {query
-                ? matches.length
-                  ? `${matchIndex + 1} of ${matches.length} messages`
-                  : "No matching messages"
-                : "Saved text only"}
+              {searchCount(query, matchIndex, matches.length)}
             </span>
             <button
               type="button"
+              className="icon"
               disabled={!matches.length}
-              aria-label="Previous matching message"
-              title="Previous (Shift+Enter)"
+              aria-label={PREVIOUS_MATCH}
+              title={PREVIOUS_MATCH}
               onClick={() => moveMatch(-1)}
             >
-              <ArrowUp size={16} />
+              <ArrowUp size={16} aria-hidden="true" />
             </button>
             <button
               type="submit"
+              className="icon"
               disabled={!matches.length}
-              aria-label="Next matching message"
-              title="Next (Enter)"
+              aria-label={NEXT_MATCH}
+              title={NEXT_MATCH}
             >
-              <ArrowDown size={16} />
+              <ArrowDown size={16} aria-hidden="true" />
+            </button>
+            <button type="button" aria-label={CLOSE_SEARCH} onClick={closeFind}>
+              Close
             </button>
           </form>
-        )}
-      </div>
+        </div>
+      )}
 
       <div
         className="messages"
         ref={listRef}
         role="region"
-        aria-label="Conversation messages"
+        aria-label="Chat messages"
         tabIndex={-1}
         onScroll={(event) => {
           const element = event.currentTarget;
@@ -734,15 +736,11 @@ export default function DirectChat({
                 </button>
                 {agentCard}
               </div>
-              <h2>{displayName}</h2>
-              <p className="direct-home-hint">
-                Only you and {displayName} can see this chat.
-              </p>
-              {canEditPet && (
-                <button type="button" className="pet-edit-link" onClick={openPetEditor}>
-                  Edit pet
-                </button>
-              )}
+              <ChatWelcome
+                name={displayName}
+                hint={`Only you and ${displayName} can see this chat.`}
+                onPick={storageReady ? pickStarter : undefined}
+              />
             </div>
           ) : (
             hasOlder && (
@@ -787,7 +785,7 @@ export default function DirectChat({
                   className={`message ${role} ${first ? "first" : ""} ${last ? "last" : ""} ${isPending ? "sending" : ""} ${msg.id === match?.id ? "find-match" : ""}`}
                   aria-label={
                     msg.id === match?.id
-                      ? `Matching message ${matchIndex + 1} of ${matches.length}`
+                      ? matchLabel(matchIndex, matches.length)
                       : undefined
                   }
                   title={stamp(msg.created_at)}
@@ -855,8 +853,8 @@ export default function DirectChat({
 
       {(away || query) && (
         <button type="button" className="jump-latest" onClick={jumpToLatest}>
-          <ArrowDown size={14} />
-          {find.open ? "Close find and jump to latest" : "Jump to latest"}
+          <ArrowDown size={14} aria-hidden="true" />
+          {find.open ? CLOSE_SEARCH_AND_JUMP : JUMP_TO_LATEST}
         </button>
       )}
 

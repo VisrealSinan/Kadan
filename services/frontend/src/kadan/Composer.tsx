@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { ATTACH_TITLE, type ChatAttachments } from "./attachments";
 import AttachmentPicker from "./AttachmentPicker";
 import ChatComposer, { type DiscardedMessage, type UnsentMessage } from "./ChatComposer";
@@ -25,6 +25,7 @@ interface Props {
   statusLine?: ReactNode;
   pet: ReactNode;
   autoFocus?: boolean;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
   onDictating: (active: boolean) => void;
   /** The chat's problem, shown first above the composer. */
   problem?: ReactNode;
@@ -47,6 +48,7 @@ export default function Composer({
   statusLine,
   pet,
   autoFocus,
+  inputRef,
   onDictating,
   problem,
   unsent,
@@ -68,6 +70,7 @@ export default function Composer({
       sendLabel={ready.chat ? "Send" : "Save note"}
       sending={sending}
       autoFocus={autoFocus}
+      inputRef={inputRef}
       // Keep typing while the agent replies, as in a text conversation.
       disabled={blocked || !ready.storage}
       onStop={onStop}
