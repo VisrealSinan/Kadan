@@ -13,6 +13,19 @@ from .config import StorageError
 from .models import (
     Activity,
     Agent,
+    AgentDreamDatasetItem,
+    AgentDreamDatasetItemCreate,
+    AgentDreamDatasetPage,
+    AgentDreamDatasetPurgeInput,
+    AgentDreamDatasetPurgeResult,
+    AgentDreamRun,
+    AgentDreamRunClaim,
+    AgentDreamRunCreate,
+    AgentDreamRunInterrupt,
+    AgentDreamRunPage,
+    AgentDreamRunUpdate,
+    AgentDreamSettings,
+    AgentDreamSettingsUpdate,
     AgentHeartbeatPulseUpdate,
     AgentHeartbeatState,
     AgentHeartbeatStateUpdate,
@@ -31,6 +44,9 @@ from .models import (
     ConversationCompactionUpdate,
     ConversationMemoryStateUpdate,
     ConversationTaskPage,
+    DreamDatasetCategory,
+    DreamDomain,
+    DreamRunStatus,
     GroupChatDeliveryStatus,
     GroupChatDirectRoomSummary,
     GroupChatEventSubscription,
@@ -1574,5 +1590,97 @@ def create_router(repository: Repository, files: FileStorage) -> APIRouter:
             else:
                 heartbeat_pulses.pop(key, None)
         return with_heartbeat_pulse(state)
+
+    # ── Sleep & Dreaming (v1) ────────────────────────────────────────────────
+
+    @router.get("/agents/{key}/dream-settings", response_model=AgentDreamSettings)
+    def get_dream_settings(key: AgentKey):
+        return repository.get_dream_settings(key)
+
+    @router.put("/agents/{key}/dream-settings", response_model=AgentDreamSettings)
+    def update_dream_settings(key: AgentKey, value: AgentDreamSettingsUpdate):
+        return repository.update_dream_settings(key, value)
+
+    @router.get("/agents/{key}/dream-runs", response_model=AgentDreamRunPage)
+    def list_dream_runs(
+        key: AgentKey,
+        status: DreamRunStatus | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        cursor: str | None = None,
+    ):
+        return repository.list_dream_runs(
+            key, status=status, limit=limit, cursor=cursor
+        )
+
+    @router.post(
+        "/agents/{key}/dream-runs", response_model=AgentDreamRun, status_code=201
+    )
+    def create_dream_run(key: AgentKey, value: AgentDreamRunCreate):
+        return repository.create_dream_run(key, value)
+
+    @router.get("/agents/{key}/dream-runs/{run_id}", response_model=AgentDreamRun)
+    def get_dream_run(key: AgentKey, run_id: UUID):
+        return repository.get_dream_run(key, run_id)
+
+    @router.post(
+        "/agents/{key}/dream-runs/{run_id}/claim", response_model=AgentDreamRun
+    )
+    def claim_dream_run(key: AgentKey, run_id: UUID, value: AgentDreamRunClaim):
+        return repository.claim_dream_run(key, run_id, value)
+
+    @router.put("/agents/{key}/dream-runs/{run_id}", response_model=AgentDreamRun)
+    def update_dream_run(key: AgentKey, run_id: UUID, value: AgentDreamRunUpdate):
+        return repository.update_dream_run(key, run_id, value)
+
+    @router.post(
+        "/agents/{key}/dream-runs/{run_id}/interrupt", response_model=AgentDreamRun
+    )
+    def interrupt_dream_run(
+        key: AgentKey, run_id: UUID, value: AgentDreamRunInterrupt | None = None
+    ):
+        return repository.interrupt_dream_run(key, run_id, value)
+
+    @router.get("/agents/{key}/dream-dataset", response_model=AgentDreamDatasetPage)
+    def list_dream_dataset(
+        key: AgentKey,
+        domain: DreamDomain | None = None,
+        category: DreamDatasetCategory | None = None,
+        active_only: bool = True,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        cursor: str | None = None,
+    ):
+        return repository.list_dream_dataset(
+            key,
+            domain=domain,
+            category=category,
+            active_only=active_only,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    @router.post(
+        "/agents/{key}/dream-dataset",
+        response_model=AgentDreamDatasetItem,
+        status_code=201,
+    )
+    def create_dream_dataset_item(key: AgentKey, value: AgentDreamDatasetItemCreate):
+        return repository.create_dream_dataset_item(key, value)
+
+    @router.get(
+        "/agents/{key}/dream-dataset/{item_id}", response_model=AgentDreamDatasetItem
+    )
+    def get_dream_dataset_item(key: AgentKey, item_id: UUID):
+        return repository.get_dream_dataset_item(key, item_id)
+
+    @router.delete("/agents/{key}/dream-dataset/{item_id}", status_code=204)
+    def delete_dream_dataset_item(key: AgentKey, item_id: UUID):
+        repository.delete_dream_dataset_item(key, item_id)
+
+    @router.post(
+        "/agents/{key}/dream-dataset/purge",
+        response_model=AgentDreamDatasetPurgeResult,
+    )
+    def purge_dream_dataset_refs(key: AgentKey, value: AgentDreamDatasetPurgeInput):
+        return repository.purge_dream_dataset_refs(key, value)
 
     return router

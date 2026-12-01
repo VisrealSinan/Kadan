@@ -47,6 +47,21 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn status_text(
+    mode: RunMode,
+    has_server: bool,
+    is_signed_in: bool,
+    keep_available_in_background: bool,
+) -> &'static str {
+    match (mode, has_server, is_signed_in, keep_available_in_background) {
+        (RunMode::Host, _, _, _) => "Running on this computer",
+        (RunMode::Connect, false, _, _) => "Choose where Kadan runs",
+        (RunMode::Connect, true, false, _) => "Sign in to run tasks here",
+        (RunMode::Connect, true, true, true) => "Ready for tasks",
+        (RunMode::Connect, true, true, false) => "Ready for tasks while Kadan is open",
+    }
+}
+
 pub fn update_status(
     app: &AppHandle,
     mode: RunMode,
@@ -54,13 +69,7 @@ pub fn update_status(
     keep_available_in_background: bool,
     is_signed_in: bool,
 ) {
-    let text = match (mode, has_server, is_signed_in, keep_available_in_background) {
-        (RunMode::Host, _, _, _) => "Kadan Server",
-        (RunMode::Connect, false, _, _) => "Choose a Kadan Server",
-        (RunMode::Connect, true, false, _) => "Sign in to make this computer available for Work",
-        (RunMode::Connect, true, true, true) => "Available for Work",
-        (RunMode::Connect, true, true, false) => "Available for Work while Kadan is open",
-    };
+    let text = status_text(mode, has_server, is_signed_in, keep_available_in_background);
     let app = app.clone();
     let handle = app.clone();
     if let Err(error) = app.run_on_main_thread(move || {
@@ -101,5 +110,39 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn running_on_this_computer_shows_where_kadan_runs() {
+        for flags in [false, true] {
+            assert_eq!(
+                status_text(RunMode::Host, flags, flags, flags),
+                "Running on this computer"
+            );
+        }
+    }
+
+    #[test]
+    fn another_computer_without_a_choice_asks_where_kadan_runs() {
+        assert_eq!(
+            status_text(RunMode::Connect, false, true, true),
+            "Choose where Kadan runs"
+        );
+    }
+
+    #[test]
+    fn another_computer_status_follows_sign_in_and_background_setting() {
+        assert_eq!(
+            status_text(RunMode::Connect, true, false, true),
+            "Sign in to run tasks here"
+        );
+        assert_eq!(
+            status_text(RunMode::Connect, true, true, true),
+            "Ready for tasks"
+        );
+        assert_eq!(
+            status_text(RunMode::Connect, true, true, false),
+            "Ready for tasks while Kadan is open"
+        );
     }
 }

@@ -17,14 +17,12 @@ import GroupChat from "./GroupChat.tsx";
 import Pet, { agentPet } from "./Pet.tsx";
 import { agentHue } from "./pet";
 import PetEditor from "./PetEditor";
-import PersonaEditor from "./PersonaEditor";
-import RenameAgent from "./RenameAgent";
-import DeleteAgent from "./DeleteAgent";
 import Plugins from "./Plugins";
 import Sidebar, { type Page, type SidebarMode } from "./Sidebar";
 import SpaceLibrary from "./SpaceLibrary";
 import ServerSettings, { runLocationLabel } from "./ServerSettings";
 import SettingsPage from "./SettingsPage";
+import { parseSettingsHash } from "./settings/sections";
 import WorkThreadView from "./WorkThreadView";
 import NewRoutineView from "./NewRoutineView";
 import RoutineDetailView from "./RoutineDetailView";
@@ -50,6 +48,7 @@ import {
 } from "./routines";
 import { PetContext, usePetRefJob } from "./PetContext";
 import ProfileDialog from "./ProfileDialog";
+import { AgentSettingsContext, type AgentSettings, type AgentSettingsView } from "./agentSettings";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import { Loading, Notice } from "./ui";
 import { describeProblem, hasProblem } from "./problem";
@@ -68,8 +67,6 @@ export default function App() {
   const [agent, setAgent] = useState<Agent | null>(null);
   const [pets, setPets] = useState<Record<string, PetJob | null>>({});
   const [editingPet, setEditingPet] = useState(false);
-  const [editingPersona, setEditingPersona] = useState(false);
-  const [renaming, setRenaming] = useState(false);
   const petSelectionRevision = useRef(0);
   const petReadRevision = useRef(0);
   const pendingPetSelection = useRef(0);
@@ -77,8 +74,11 @@ export default function App() {
   const [selection, setSelection] = useState<{ owner: string; id: string } | null>(null);
   const [chain, setChain] = useState<Resource | null>(null);
   const [page, setPage] = useState<Page>(() => {
-    const hashThread = typeof window !== "undefined" ? parseWorkHash(window.location?.hash ?? "") : null;
-    return hashThread ? { name: "work-thread", threadId: hashThread } : { name: "chat" };
+    const hash = typeof window !== "undefined" ? window.location?.hash ?? "" : "";
+    const hashThread = parseWorkHash(hash);
+    if (hashThread) return { name: "work-thread", threadId: hashThread };
+    const settingsLink = parseSettingsHash(hash);
+    return settingsLink ? { name: "settings", section: settingsLink.section, linked: true } : { name: "chat" };
   });
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<unknown>("");
@@ -98,7 +98,6 @@ export default function App() {
   const [desktopHost, setDesktopHost] = useState("");
   const [updateNotice, setUpdateNotice] = useState("");
   const handledDesktopUpdateId = useRef<string | null>(null);
-  const [deletingAgent, setDeletingAgent] = useState(false);
   const [workThreads, setWorkThreads] = useState<WorkThread[]>([]);
   const [workMachinesCount, setWorkMachinesCount] = useState(0);
   const { profile, setProfile, reload: reloadProfile } = useProfile(!!agent);
@@ -116,6 +115,10 @@ export default function App() {
   const [heartbeat, setHeartbeat] = useState<AgentHeartbeatView | null>(null);
   const requestHeartbeat = useRef<() => void>(() => {});
   const [heartbeatPulsing, setHeartbeatPulsing] = useState(false);
+  /** A part of Settings › Your agent another screen asked to open. */
+  const [agentSettingsView, setAgentSettingsView] = useState<AgentSettingsView | null>(null);
+  /** The person's pet editor was opened from their profile, which comes back when it closes. */
+  const [userPetFromProfile, setUserPetFromProfile] = useState(false);
   const userPetJob = usePetRefJob(profile.pet);
   const groupChat = useGroupChatSummary(!!agent, page.name === "group-chat");
   const navPreviews = useNavPreviews(key, page.name);
@@ -273,8 +276,8 @@ export default function App() {
       setStatus(await api<Status>("/status"));
     } catch {
       setStatus({
-        tsuchi: { state: "unavailable", message: "Kadan can’t reach the server right now." },
-        hikari: { state: "unavailable", message: "Kadan can’t reach its AI models right now.", model_id: null },
+        tsuchi: { state: "unavailable", message: "Can't connect to Kadan's storage." },
+        hikari: { state: "unavailable", message: "Can't connect to Kadan's AI models.", model_id: null },
       });
     }
   }
@@ -288,9 +291,6 @@ export default function App() {
       if (agentKey.current !== (first?.key ?? "")) {
         setBusy(false);
         setEditingPet(false);
-        setEditingPersona(false);
-        setRenaming(false);
-        setDeletingAgent(false);
         setRoutines([]);
         setRunningRoutineRuns([]);
         setSettledRoutineState(EMPTY_SETTLED_RUNS);
@@ -368,11 +368,24 @@ export default function App() {
     void refreshWorkThreads();
     const statusTimer = setInterval(() => void refreshStatus(), 30000);
     const workTimer = setInterval(() => void refreshWorkThreads(), 5000);
+    // A Settings link is followed once; the address does not keep pointing at it.
+    const clearSettingsHash = () => {
+      if (typeof window !== "undefined" && parseSettingsHash(window.location?.hash ?? "")) {
+        window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
+      }
+    };
+    clearSettingsHash();
     const onHashChange = () => {
-      const hashThread = typeof window !== "undefined" ? parseWorkHash(window.location?.hash ?? "") : null;
+      const hash = typeof window !== "undefined" ? window.location?.hash ?? "" : "";
+      const hashThread = parseWorkHash(hash);
+      const settingsLink = parseSettingsHash(hash);
       if (hashThread) {
         setMenu(false);
         transition(() => setPage({ name: "work-thread", threadId: hashThread }));
+      } else if (settingsLink) {
+        clearSettingsHash();
+        setMenu(false);
+        transition(() => setPage({ name: "settings", section: settingsLink.section, linked: true }));
       }
     };
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -502,6 +515,36 @@ export default function App() {
     setMenu(false);
     transition(() => setPage(next));
   }
+  function openAgentSettings(view?: AgentSettingsView) {
+    setAgentSettingsView(view ?? null);
+    show({ name: "settings", section: "your-agent", linked: true });
+  }
+  function agentDeleted() {
+    setAgent(null);
+    setPets({});
+    setSelection(null);
+    setChain(null);
+    setResourceOwner("");
+    setRoutines([]);
+    setRunningRoutineRuns([]);
+    setSettledRoutineState(EMPTY_SETTLED_RUNS);
+    setUnreadFailedRoutineRuns(0);
+    setHeartbeatPulsing(false);
+    setAgentSettingsView(null);
+    setPage({ name: "chat" });
+    void refreshAgent();
+  }
+  const agentSettings: AgentSettings = {
+    agent,
+    profile,
+    view: agentSettingsView,
+    onViewShown: () => setAgentSettingsView(null),
+    onAgentUpdated: (saved) => setAgent((current) => current?.key === saved.key ? { ...current, name: saved.name } : current),
+    onAgentDeleted: agentDeleted,
+    onProfileSaved: setProfile,
+    onEditAgentPet: () => setEditingPet(true),
+    onEditUserPet: () => setEditingUserPet(true),
+  };
   function restoreFocus() {
     if (mobile && !menu) openNavigation.current?.focus();
   }
@@ -509,7 +552,7 @@ export default function App() {
   const hue = key ? agentHue(key) : 252;
   const creationMode = page.name === "work-new" ? (page.mode ?? "work") : "work";
   const creationModeToggle = (
-    <div className="choice new-mode-choice" role="tablist" aria-label="Create work thread or routine">
+    <div className="choice new-mode-choice" role="tablist" aria-label="When should it run?">
       <button
         type="button"
         role="tab"
@@ -517,7 +560,7 @@ export default function App() {
         className={creationMode === "work" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "work" })}
       >
-        Work thread
+        Do it now
       </button>
       <button
         type="button"
@@ -526,12 +569,13 @@ export default function App() {
         className={creationMode === "routine" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "routine" })}
       >
-        Routine
+        Schedule it
       </button>
     </div>
   );
   return (
     <PetContext.Provider value={pets}>
+    <AgentSettingsContext.Provider value={agentSettings}>
     <div className="app" style={{ "--agent-h": hue } as React.CSSProperties}>
       <a className="skip-link" href="#main" inert={mobile && menu}>
         Skip to content
@@ -591,15 +635,19 @@ export default function App() {
           }}
           page={page}
           status={status}
-          loading={loading}
-          disabled={disabled}
           closeRef={closeNavigation}
           onClose={() => setMenu(false)}
-          onRefresh={() => {
+          onRetry={() => {
             void refreshAgent();
             void refreshStatus();
             void refreshWorkThreads();
             void refreshRoutines(undefined, true);
+          }}
+          onOpenSettings={(section) => {
+            if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
+              window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
+            }
+            show({ name: "settings", section, linked: true });
           }}
           onPage={(name) => {
             if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
@@ -731,7 +779,7 @@ export default function App() {
             initialDrawerOpen={Boolean(page.openDrawer)}
             onSnapshot={groupChat.onSnapshot} onEditProfile={() => setEditingProfile(true)}
             onEditAgentPet={() => setEditingPet(true)}
-            onOpenRemoteAccess={() => show({ name: "settings", section: "remote-access", returnToGroupChat: true })} />
+            onOpenRemoteAccess={() => show({ name: "settings", section: "remote-access", linked: true, returnToGroupChat: true })} />
         ) : page.name === "routine" ? (
           <RoutineDetailView
             key={page.routineId}
@@ -803,6 +851,12 @@ export default function App() {
               }
               show({ name: "settings" });
             }}
+            onStartNew={() => {
+              if (window.location.hash.startsWith("#work/")) {
+                window.history.replaceState(null, "", window.location.pathname + window.location.search);
+              }
+              show({ name: "work-new" });
+            }}
             onChanged={() => void refreshWorkThreads()}
             onDeleted={() => {
               void refreshWorkThreads();
@@ -817,7 +871,9 @@ export default function App() {
             desktopMode={desktopMode}
             desktopHost={desktopHost}
             status={status}
-            focusSection={page.section}
+            section={page.section}
+            linked={page.linked}
+            onSection={(section) => show({ name: "settings", section, returnToGroupChat: page.returnToGroupChat })}
             onBackToGroupChat={page.returnToGroupChat ? () => show({ name: "group-chat", openDrawer: true }) : undefined}
             onOpenServerSettings={desktopMode ? () => setServerSettingsOpen(true) : undefined}
             onChanged={() => void refreshWorkThreads()}
@@ -837,9 +893,7 @@ export default function App() {
             onChange={updateChain}
             onBusy={(value) => { if (agentKey.current === key) setBusy(value); }}
             onEditPet={() => setEditingPet(true)}
-            onEditPersona={() => setEditingPersona(true)}
-            onRename={() => setRenaming(true)}
-            onDeleteAgent={() => setDeletingAgent(true)}
+            onOpenAgentSettings={openAgentSettings}
             onAgentName={(name) => setAgent((current) => current?.key === key && current.name !== name ? { ...current, name } : current)}
             heartbeatPulsing={heartbeatPulsing}
             onHeartbeatPulsing={setHeartbeatPulsing}
@@ -853,36 +907,6 @@ export default function App() {
           <Loading fill>Loading messages…</Loading>
         )}
       </main>
-      {renaming && agent && <RenameAgent
-        agent={agent}
-        onUpdated={(saved) => setAgent((current) => current?.key === saved.key ? { ...current, name: saved.name } : current)}
-        onClose={() => {
-          setRenaming(false);
-          restoreFocus();
-        }}
-      />}
-      {deletingAgent && agent && <DeleteAgent
-        agent={agent}
-        onDeleted={() => {
-          setDeletingAgent(false);
-          setAgent(null);
-          setPets({});
-          setSelection(null);
-          setChain(null);
-          setResourceOwner("");
-          setRoutines([]);
-          setRunningRoutineRuns([]);
-          setSettledRoutineState(EMPTY_SETTLED_RUNS);
-          setUnreadFailedRoutineRuns(0);
-          setHeartbeatPulsing(false);
-          setPage({ name: "chat" });
-          void refreshAgent();
-        }}
-        onClose={() => {
-          setDeletingAgent(false);
-          restoreFocus();
-        }}
-      />}
       {editingPet && agent && <PetEditor
         agentKey={key}
         agentName={agent.name}
@@ -894,8 +918,11 @@ export default function App() {
       {editingProfile && <ProfileDialog
         profile={profile}
         onSaved={setProfile}
-        onEditPet={() => setEditingUserPet(true)}
-        onReload={reloadProfile}
+        onEditPet={() => {
+          setEditingProfile(false);
+          setUserPetFromProfile(true);
+          setEditingUserPet(true);
+        }}
         onClose={() => {
           setEditingProfile(false);
           restoreFocus();
@@ -908,14 +935,12 @@ export default function App() {
         selected={userPetJob}
         onSelect={selectUserPet}
         onRefreshSelection={reloadProfile}
-        onClose={() => setEditingUserPet(false)}
-      />}
-      {editingPersona && agent && <PersonaEditor
-        agentKey={key}
-        agentName={agent.name}
         onClose={() => {
-          setEditingPersona(false);
-          restoreFocus();
+          setEditingUserPet(false);
+          if (userPetFromProfile) {
+            setUserPetFromProfile(false);
+            setEditingProfile(true);
+          }
         }}
       />}
       {serverSettingsOpen && <ServerSettings
@@ -930,6 +955,7 @@ export default function App() {
         onClose={() => { setServerSettingsOpen(false); restoreFocus(); }}
       />}
     </div>
+    </AgentSettingsContext.Provider>
     </PetContext.Provider>
   );
 }

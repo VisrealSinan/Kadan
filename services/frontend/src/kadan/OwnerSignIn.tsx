@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Eye, EyeOff, Lock, RefreshCw, Server } from "lucide-react";
+import { Eye, EyeOff, Lock, Monitor, RefreshCw } from "lucide-react";
 import { describePasswordProblem, loginOwner, type OwnerAuthStatus } from "./auth";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import { isDesktopApp } from "./desktop";
@@ -58,7 +58,7 @@ export default function OwnerSignIn({
           <>
             <h1 id="owner-auth-title">Connecting to Kadan…</h1>
             <p className="field-hint">
-              Waiting for Kadan to finish starting. This usually takes a few seconds.
+              Kadan is starting. This usually takes a few seconds.
             </p>
             <ProblemDetails detail={detail} />
             <div className="owner-auth-actions">
@@ -72,8 +72,8 @@ export default function OwnerSignIn({
                   className="button"
                   onClick={() => setServerSettingsOpen(true)}
                 >
-                  <Server size={14} />
-                  Change server
+                  <Monitor size={14} />
+                  Change computer
                 </button>
               )}
             </div>
@@ -82,16 +82,15 @@ export default function OwnerSignIn({
 
         {mode === "not_configured" && (
           <>
-            <h1 id="owner-auth-title">Set up an owner password first</h1>
+            <h1 id="owner-auth-title">Create a Kadan password first</h1>
             <p className="field-hint">
-              Before signing in from another device, open Kadan on the computer
-              running it, go to <strong>Settings → Remote access</strong>, and
-              create an owner password.
+              On the computer where Kadan runs, go to <strong>Settings → Access from other devices</strong>{" "}
+              and create a Kadan password. This page updates on its own.
             </p>
             <div className="owner-auth-actions">
-              <button type="button" className="primary" onClick={onRetry}>
+              <button type="button" className="button" onClick={onRetry}>
                 <RefreshCw size={14} />
-                Check again
+                Check now
               </button>
               {desktopMode && (
                 <button
@@ -99,8 +98,8 @@ export default function OwnerSignIn({
                   className="button"
                   onClick={() => setServerSettingsOpen(true)}
                 >
-                  <Server size={14} />
-                  Change server
+                  <Monitor size={14} />
+                  Change computer
                 </button>
               )}
             </div>
@@ -111,14 +110,14 @@ export default function OwnerSignIn({
           <>
             <h1 id="owner-auth-title">Sign in to Kadan</h1>
             <p className="field-hint">
-              Enter your owner password to access Kadan from this device.
+              Enter your Kadan password.
             </p>
 
             <ProblemMessage error={error} />
 
             <form className="owner-auth-form" onSubmit={(e) => void handleSubmit(e)}>
               <label className="owner-auth-field">
-                <span>Owner password</span>
+                <span>Kadan password</span>
                 <div className="owner-auth-password-row">
                   <input
                     type={showPassword ? "text" : "password"}
@@ -128,7 +127,6 @@ export default function OwnerSignIn({
                     value={password}
                     disabled={busy}
                     onChange={(event) => setPassword(event.target.value)}
-                    placeholder="Enter owner password"
                   />
                   <button
                     type="button"
@@ -157,8 +155,8 @@ export default function OwnerSignIn({
                     disabled={busy}
                     onClick={() => setServerSettingsOpen(true)}
                   >
-                    <Server size={14} />
-                    Change server
+                    <Monitor size={14} />
+                    Change computer
                   </button>
                 )}
               </div>

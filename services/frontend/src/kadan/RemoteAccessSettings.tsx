@@ -1,179 +1,361 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, KeyRound, Laptop, LogOut, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Check, ChevronDown, Copy, Laptop } from "lucide-react";
 import ConfirmDialog from "./ConfirmDialog";
 import ProblemMessage from "./ProblemMessage";
-import { retryable } from "./problem";
-import { Notice, StatusPill } from "./ui";
+import { PlainError, retryable } from "./problem";
+import { Button, Choice, Loading, Notice, StatusPill } from "./ui";
 import TailscaleSetupSection from "./TailscaleSetupSection";
+import {
+  activeRemoteAddress,
+  getRemoteAccessStatus,
+  remoteAccessBadge,
+  remoteAccessProgress,
+  setTailscaleSharing,
+  SETUP_STEPS,
+  SETUP_STEP_TITLES,
+  SHARING_CHOICES,
+  sharingIsOn,
+  sharingStatusLine,
+  startTailscaleLogin,
+  type RemoteAccessStatus,
+  type SetupStepId,
+  type SharingChoice,
+  type TailscaleActivation,
+  type TailscaleSharingMode,
+} from "./remoteAccess";
 import {
   changeOwnerPassword,
   deleteOwnerPassword,
   describePasswordProblem,
   formatSessionWhen,
   getAuthStatus,
+  lastActiveLabel,
   listOwnerSessions,
   logoutOwner,
   revokeAllOwnerSessions,
   revokeOwnerSession,
   setupOwnerPassword,
+  signedOutLabel,
   type OwnerAuthStatus,
   type OwnerSession,
 } from "./auth";
 
 interface Props {
-  /** Use Kadan Server card styling when embedded in /server/settings. */
-  variant?: "kadan" | "server";
-  /** Scroll directly to Remote access when navigated here from Group Chat. */
+  /** Scroll to this section when another screen linked straight to it. */
   autoFocusSection?: boolean;
-  /** Return directly to Group Chat's Connect ChatGPT panel after finishing setup. */
+  /** Set when the person came from Group Chat; shows **Back to Group Chat**. */
   onBackToGroupChat?: () => void;
+  /** The address another computer's Kadan uses to reach this one when Tailscale isn't sharing. */
+  serverAddress?: string;
+}
+
+/** How often the setup checks Tailscale by itself while it waits on the person. */
+const AUTO_CHECK_MS = 3000;
+
+function passwordProblem(password: string, confirm: string): string {
+  if (password.length < 8) return "Use at least 8 characters.";
+  if (password !== confirm) return "Passwords don't match.";
+  return "";
+}
+
+function PasswordFields({
+  password,
+  confirm,
+  disabled,
+  newLabel,
+  onPassword,
+  onConfirm,
+}: {
+  password: string;
+  confirm: string;
+  disabled: boolean;
+  newLabel: string;
+  onPassword: (value: string) => void;
+  onConfirm: (value: string) => void;
+}) {
+  return (
+    <>
+      <label className="remote-access-field">
+        <span>{newLabel}</span>
+        <input
+          type="password"
+          autoComplete="new-password"
+          minLength={8}
+          required
+          value={password}
+          disabled={disabled}
+          onChange={(e) => onPassword(e.target.value)}
+          placeholder="At least 8 characters"
+        />
+      </label>
+      <label className="remote-access-field">
+        <span>Type it again</span>
+        <input
+          type="password"
+          autoComplete="new-password"
+          minLength={8}
+          required
+          value={confirm}
+          disabled={disabled}
+          onChange={(e) => onConfirm(e.target.value)}
+        />
+      </label>
+    </>
+  );
+}
+
+/** One address with a Copy button. */
+export function AddressCard({ address, children }: { address: string; children: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="remote-access-address" aria-labelledby="remote-access-address-title">
+      <strong id="remote-access-address-title">Your Kadan address</strong>
+      <p className="field-hint">{children}</p>
+      <div className="settings-copy">
+        <code>{address}</code>
+        <button
+          type="button"
+          className="button"
+          aria-label="Copy address"
+          onClick={() => {
+            navigator.clipboard.writeText(address).then(() => {
+              setCopied(true);
+              setFailed(false);
+              setTimeout(() => setCopied(false), 1800);
+            }, () => setFailed(true));
+          }}
+        >
+          {copied ? <Check size={14} /> : <Copy size={14} />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      {failed && (
+        <span className="field-hint" role="alert">Can't copy the address. Select it and copy it.</span>
+      )}
+    </div>
+  );
+}
+
+/** The signed-in devices, each with **Sign out**, plus signing them all out at once. */
+export function DeviceList({
+  sessions,
+  isLocal,
+  busy,
+  onSignOut,
+  onSignOutAll,
+}: {
+  sessions: OwnerSession[];
+  isLocal: boolean;
+  busy: boolean;
+  onSignOut: (session: OwnerSession) => void;
+  onSignOutAll: () => void;
+}) {
+  const others = sessions.filter((s) => !s.current).length;
+  return (
+    <div className="remote-access-manage-group">
+      <div className="remote-access-manage-head">
+        <h3>Signed-in devices</h3>
+        {sessions.length > 0 && (
+          <Button disabled={busy || (!isLocal && others === 0)} onClick={onSignOutAll}>
+            {isLocal ? "Sign out all devices" : "Sign out other devices"}
+          </Button>
+        )}
+      </div>
+      {sessions.length === 0 ? (
+        <p className="field-hint">{isLocal ? "No devices are signed in." : "No other devices are signed in."}</p>
+      ) : (
+        <ul className="settings-list">
+          {sessions.map((session) => (
+            <li key={session.id} className="settings-list-item">
+              <div className="settings-row">
+                <div className="settings-project-info">
+                  <Laptop size={15} aria-hidden="true" />
+                  <div className="settings-project-text">
+                    <div className="remote-access-device-name">
+                      <strong>{session.label}</strong>
+                      {session.current && <StatusPill tone="ok">This device</StatusPill>}
+                    </div>
+                    <span className="field-hint">{lastActiveLabel(session)}</span>
+                  </div>
+                </div>
+                <Button disabled={busy} onClick={() => onSignOut(session)}>
+                  Sign out
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export default function RemoteAccessSettings({
-  variant = "kadan",
   autoFocusSection = false,
   onBackToGroupChat,
+  serverAddress = "",
 }: Props) {
-  const [status, setStatus] = useState<OwnerAuthStatus | null>(null);
+  const [auth, setAuth] = useState<OwnerAuthStatus | null>(null);
+  const [remote, setRemote] = useState<RemoteAccessStatus | null>(null);
   const [sessions, setSessions] = useState<OwnerSession[]>([]);
   const [loading, setLoading] = useState(true);
+  const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [tailscaleBusy, setTailscaleBusy] = useState<"login" | TailscaleSharingMode | null>(null);
   const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
 
-  // Setup / change password form state
-  const [editingPassword, setEditingPassword] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
+  const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [revokeOthers, setRevokeOthers] = useState(true);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const setupPasswordInputRef = useRef<HTMLInputElement>(null);
-  const sectionRef = useRef<HTMLElement>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [signOutOthers, setSignOutOthers] = useState(true);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [confirmTurnOff, setConfirmTurnOff] = useState(false);
+
+  const [waitingForSignIn, setWaitingForSignIn] = useState(false);
+  const [authUrl, setAuthUrl] = useState<string | null>(null);
+  const [activation, setActivation] = useState<TailscaleActivation | null>(null);
+  const [sharingChoice, setSharingChoice] = useState<SharingChoice>(onBackToGroupChat ? "funnel" : "tailnet");
+
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const activeRef = useRef(true);
+
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!autoFocusSection) return;
     sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [autoFocusSection]);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const applyRemote = useCallback((next: RemoteAccessStatus) => {
+    setRemote(next);
+    if (next.tailscale.state === "connected") {
+      setWaitingForSignIn(false);
+      setAuthUrl(null);
+    } else if (next.tailscale.auth_url) {
+      setAuthUrl(next.tailscale.auth_url);
+    }
+    if (sharingIsOn(next)) setActivation(null);
+  }, []);
+
+  /** Loads everything. `quiet` checks run by themselves and keep problems off the screen. */
+  const refresh = useCallback(async (quiet = false) => {
     try {
-      const nextStatus = await getAuthStatus();
-      setStatus(nextStatus);
-      if (nextStatus.configured && nextStatus.authenticated) {
-        const list = await listOwnerSessions();
-        setSessions(list);
-      } else {
-        setSessions([]);
-      }
+      const remoteRequest = getRemoteAccessStatus();
+      remoteRequest.catch(() => {});
+      const nextAuth = await getAuthStatus();
+      const nextSessions = nextAuth.configured && nextAuth.authenticated ? await listOwnerSessions() : [];
+      if (!activeRef.current) return;
+      setAuth(nextAuth);
+      setSessions(nextSessions);
+      // The password and devices stay usable even when Tailscale can't be checked.
+      const nextRemote = await remoteRequest;
+      if (!activeRef.current) return;
+      applyRemote(nextRemote);
       setError("");
     } catch (err) {
-      setError(retryable(err, () => void refresh()));
+      if (activeRef.current && !quiet) setError(retryable(err, () => void refresh()));
     } finally {
-      setLoading(false);
+      if (activeRef.current) setLoading(false);
     }
-  }, []);
+  }, [applyRemote]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  function resetForm() {
-    setCurrentPassword("");
-    setNewPassword("");
+  const passwordSet = auth?.configured ?? false;
+  const canManage = remote?.can_manage ?? false;
+  const progress = remoteAccessProgress(passwordSet, remote);
+  const waitingOnTailscale = canManage && (progress.current === "install" || progress.current === "signin");
+
+  // While the person installs Tailscale or signs in, check by itself, and again when they come back.
+  useEffect(() => {
+    if (!waitingOnTailscale) return;
+    const timer = setInterval(() => void refresh(true), AUTO_CHECK_MS);
+    const onFocus = () => void refresh(true);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [waitingOnTailscale, refresh]);
+
+  function clearPasswordForm() {
+    setPassword("");
     setConfirmPassword("");
-    setRevokeOthers(true);
-    setEditingPassword(false);
-    setConfirmRemove(false);
+    setCurrentPassword("");
+    setSignOutOthers(true);
+    setChangingPassword(false);
   }
 
-  async function handleSetup(event: React.FormEvent) {
-    event.preventDefault();
-    if (newPassword.length < 8) {
-      setError("Use at least 8 characters.");
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setError("Passwords don't match.");
-      return;
-    }
+  async function run(action: () => Promise<void>, retry?: () => void, describe?: (err: unknown) => unknown) {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const next = await setupOwnerPassword(newPassword);
-      setStatus(next);
-      resetForm();
-      setNotice("Owner password saved. Remote devices now sign in with this password.");
-      await refresh();
+      await action();
     } catch (err) {
-      setError(describePasswordProblem(err));
+      if (activeRef.current) setError(describe ? describe(err) : retry ? retryable(err, retry) : err);
     } finally {
-      setBusy(false);
+      if (activeRef.current) setBusy(false);
     }
   }
 
-  async function handleChangePassword(event: React.FormEvent) {
+  async function handleCheckNow() {
+    setChecking(true);
+    await refresh();
+    if (activeRef.current) setChecking(false);
+  }
+
+  function handleCreatePassword(event: React.FormEvent) {
     event.preventDefault();
-    if (!status) return;
-    if (newPassword.length < 8) {
-      setError("Use at least 8 characters.");
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setError("Passwords don't match.");
-      return;
-    }
-    if (!status.is_local && !currentPassword) {
-      setError("Enter your current Kadan password to change it from another computer.");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const next = await changeOwnerPassword({
-        current_password: status.is_local ? undefined : currentPassword,
-        new_password: newPassword,
-        revoke_other_sessions: revokeOthers,
+    const problem = passwordProblem(password, confirmPassword);
+    if (problem) return setError(new PlainError(problem));
+    void run(async () => {
+      await setupOwnerPassword(password);
+      clearPasswordForm();
+      setNotice("Kadan password created.");
+      await refresh();
+    }, undefined, describePasswordProblem);
+  }
+
+  function handleChangePassword(event: React.FormEvent) {
+    event.preventDefault();
+    if (!auth) return;
+    const problem = passwordProblem(password, confirmPassword);
+    if (problem) return setError(new PlainError(problem));
+    if (!auth.is_local && !currentPassword) return setError(new PlainError("Enter your current Kadan password."));
+    const others = signOutOthers;
+    void run(async () => {
+      await changeOwnerPassword({
+        current_password: auth.is_local ? undefined : currentPassword,
+        new_password: password,
+        revoke_other_sessions: others,
       });
-      setStatus(next);
-      resetForm();
-      setNotice(
-        revokeOthers
-          ? "Owner password updated and other devices were signed out."
-          : "Owner password updated.",
-      );
+      clearPasswordForm();
+      setNotice(others ? "Password changed. Your other devices were signed out." : "Password changed.");
       await refresh();
-    } catch (err) {
-      setError(describePasswordProblem(err));
-    } finally {
-      setBusy(false);
-    }
+    }, undefined, describePasswordProblem);
   }
 
-  async function handleRemovePassword() {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      await deleteOwnerPassword();
-      resetForm();
-      setNotice("Owner password removed. Remote devices can no longer sign in until you set a new one.");
-      await refresh();
-    } catch (err) {
-      setError(retryable(err, () => void handleRemovePassword()));
-    } finally {
-      setBusy(false);
-    }
+  async function handleTurnOff() {
+    await deleteOwnerPassword();
+    clearPasswordForm();
+    setManageOpen(false);
+    setNotice("Access from other devices is off.");
+    await refresh();
   }
 
-  async function handleRevokeSession(session: OwnerSession) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
+  function handleSignOut(session: OwnerSession) {
+    void run(async () => {
       await revokeOwnerSession(session.id);
       if (session.current) {
         await logoutOwner().catch(() => {});
@@ -181,351 +363,310 @@ export default function RemoteAccessSettings({
       }
       setNotice(`Signed out ${session.label}.`);
       await refresh();
-    } catch (err) {
-      setError(retryable(err, () => void handleRevokeSession(session)));
-    } finally {
-      setBusy(false);
-    }
+    }, () => handleSignOut(session));
   }
 
-  async function handleRevokeAll(keepCurrent: boolean) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
+  function handleSignOutAll() {
+    if (!auth) return;
+    const keepCurrent = !auth.is_local;
+    void run(async () => {
       const result = await revokeAllOwnerSessions(keepCurrent);
-      if (!keepCurrent && status && !status.is_local) {
+      if (!keepCurrent && !auth.is_local) {
         await logoutOwner().catch(() => {});
         return;
       }
-      setNotice(
-        result.revoked === 0
-          ? "No other devices were signed in."
-          : `Signed out ${result.revoked} ${result.revoked === 1 ? "device" : "devices"}.`,
-      );
+      setNotice(signedOutLabel(result.revoked, !keepCurrent));
       await refresh();
-    } catch (err) {
-      setError(retryable(err, () => void handleRevokeAll(keepCurrent)));
-    } finally {
-      setBusy(false);
-    }
+    }, handleSignOutAll);
   }
 
-  async function handleSignOutHere() {
-    setBusy(true);
+  async function handleSignIn() {
+    setTailscaleBusy("login");
     setError("");
+    setNotice("");
+    setActivation(null);
     try {
-      await logoutOwner();
+      const result = await startTailscaleLogin();
+      if (!activeRef.current) return;
+      applyRemote(result.status);
+      if (result.auth_url) {
+        setAuthUrl(result.auth_url);
+        setWaitingForSignIn(true);
+        window.open(result.auth_url, "_blank", "noopener,noreferrer");
+      } else if (!result.ok) {
+        setError(retryable({ message: "Something went wrong.", detail: result.message }, () => void handleSignIn()));
+      }
     } catch (err) {
-      setError(retryable(err, () => void handleSignOutHere()));
-      setBusy(false);
+      if (activeRef.current) setError(retryable(err, () => void handleSignIn()));
+    } finally {
+      if (activeRef.current) setTailscaleBusy(null);
     }
   }
 
-  const cardClass = variant === "server" ? "srv-card" : "page-card settings-card";
-  const headClass = variant === "server" ? "srv-card-head" : "settings-section-head";
-  const otherSessionCount = sessions.filter((s) => !s.current).length;
+  async function handleSetSharing(mode: TailscaleSharingMode) {
+    setTailscaleBusy(mode);
+    setError("");
+    setNotice("");
+    setActivation(null);
+    try {
+      const result = await setTailscaleSharing(mode);
+      if (!activeRef.current) return;
+      applyRemote(result.status);
+      if (result.ok) {
+        if (mode !== "off") setSharingChoice(mode);
+      } else if (result.activation_url) {
+        setActivation({
+          url: result.activation_url,
+          kind: result.activation_kind,
+          retryMode: mode,
+          message: result.message,
+        });
+      } else {
+        setError(retryable({ message: "Something went wrong.", detail: result.message }, () => void handleSetSharing(mode)));
+      }
+    } catch (err) {
+      if (activeRef.current) setError(retryable(err, () => void handleSetSharing(mode)));
+    } finally {
+      if (activeRef.current) setTailscaleBusy(null);
+    }
+  }
+
+  const badge = auth ? remoteAccessBadge(progress) : null;
+  const ts = remote?.tailscale ?? null;
+  const tailscaleAddress = remote && sharingIsOn(remote) ? activeRemoteAddress(remote) : null;
+  const address = tailscaleAddress || serverAddress;
+  const finished = progress.current === null;
+  const stepNumber = progress.current ? SETUP_STEPS.indexOf(progress.current) + 1 : 0;
+
+  function currentStep(step: SetupStepId) {
+    if (!auth) return null;
+    if (step === "password") {
+      if (!auth.can_setup) {
+        return <p className="field-hint">Create your Kadan password on the computer where Kadan runs.</p>;
+      }
+      return (
+        <form className="remote-access-form" onSubmit={handleCreatePassword}>
+          <p className="field-hint">
+            {sharingIsOn(remote)
+              ? "Create a Kadan password so other devices can sign in."
+              : "You'll use it to sign in on your other devices."}
+          </p>
+          <PasswordFields
+            password={password}
+            confirm={confirmPassword}
+            disabled={busy}
+            newLabel="Kadan password"
+            onPassword={setPassword}
+            onConfirm={setConfirmPassword}
+          />
+          <div className="remote-access-actions">
+            <Button variant="primary" type="submit" busy={busy} disabled={!password || !confirmPassword}>
+              Create password
+            </Button>
+          </div>
+        </form>
+      );
+    }
+    if (!remote) return null;
+    if (!canManage) {
+      return <p className="field-hint">Finish setup in Kadan on the computer where it runs.</p>;
+    }
+    return (
+      <TailscaleSetupSection
+        step={step}
+        status={remote}
+        busy={tailscaleBusy}
+        checking={checking}
+        waitingForSignIn={waitingForSignIn}
+        authUrl={authUrl || ts?.auth_url || null}
+        activation={activation}
+        sharingChoice={sharingChoice}
+        onSharingChoice={setSharingChoice}
+        onSignIn={() => void handleSignIn()}
+        onTurnOn={(mode) => void handleSetSharing(mode)}
+        onCheckNow={() => void handleCheckNow()}
+      />
+    );
+  }
 
   return (
-    <section
-      ref={sectionRef}
-      id="remote-access"
-      className={cardClass}
-      aria-labelledby="remote-access-title"
-    >
-      <header className={headClass}>
-        <div className="remote-access-title-row">
-          <h2 id="remote-access-title">Remote access</h2>
-          {status && (
-            <StatusPill tone={status.configured ? "ok" : "warn"}>
-              {status.configured ? "Protected" : "Not set up"}
-            </StatusPill>
-          )}
-        </div>
+    <div ref={sectionRef} id="remote-access" className="page-card settings-card remote-access">
+      <div className="remote-access-intro">
+        <p>Use Kadan from your phone or another computer.</p>
+        {badge && <StatusPill tone={badge.tone}>{badge.label}</StatusPill>}
         {onBackToGroupChat && (
-          <button
-            type="button"
-            className="button remote-access-back"
-            onClick={onBackToGroupChat}
-          >
-            <ArrowLeft size={14} />
+          <Button className="remote-access-back" onClick={onBackToGroupChat}>
+            <ArrowLeft size={14} aria-hidden="true" />
             Back to Group Chat
-          </button>
+          </Button>
         )}
-        {variant === "server" && (
-          <p>
-            Create an owner password to sign in to Kadan from another computer, browser, or
-            phone. Using Kadan on this computer stays automatic.
-          </p>
-        )}
-      </header>
-
-      {variant === "kadan" && (
-        <p className="field-hint">
-          Create an owner password to sign in to Kadan from another computer, browser, or
-          phone. Using Kadan on this computer stays automatic.
-        </p>
-      )}
+      </div>
 
       <ProblemMessage error={error} onDismiss={() => setError("")} />
-      {notice && (
-        <Notice tone="success">{notice}</Notice>
+      {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
+
+      {loading && !auth ? (
+        <Loading />
+      ) : !auth ? null : finished && remote ? (
+        <p className="remote-access-status">{sharingStatusLine(remote.tailscale.funnel_enabled ? "funnel" : "tailnet")}</p>
+      ) : (
+        <ol className="remote-access-steps">
+          {SETUP_STEPS.filter((step) => progress.done[step]).map((step) => (
+            <li key={step} className="remote-access-step is-done">
+              <Check size={16} aria-hidden="true" />
+              <span>{SETUP_STEP_TITLES[step].done}</span>
+            </li>
+          ))}
+          {progress.current && (
+            <li className="remote-access-step is-current" aria-current="step">
+              <div className="remote-access-step-head">
+                <span className="remote-access-step-count">Step {stepNumber} of {SETUP_STEPS.length}</span>
+                <h3>{SETUP_STEP_TITLES[progress.current].todo}</h3>
+              </div>
+              {currentStep(progress.current)}
+            </li>
+          )}
+        </ol>
       )}
 
-      {loading && !status ? (
-        <p className="field-hint">Checking remote access settings…</p>
-      ) : !status ? null : !status.configured ? (
-        status.can_setup ? (
-          <form className="remote-access-form" onSubmit={(e) => void handleSetup(e)}>
-            <label className="remote-access-field">
-              <span>New owner password</span>
-              <input
-                ref={setupPasswordInputRef}
-                type="password"
-                autoComplete="new-password"
-                minLength={8}
-                required
-                value={newPassword}
-                disabled={busy}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="At least 8 characters"
-              />
-            </label>
-            <label className="remote-access-field">
-              <span>Confirm password</span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                minLength={8}
-                required
-                value={confirmPassword}
-                disabled={busy}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Re-enter password"
-              />
-            </label>
-            <div className="remote-access-actions">
-              <button
-                type="submit"
-                className="primary"
-                disabled={busy || !newPassword || !confirmPassword}
-              >
-                <ShieldCheck size={14} />
-                {busy ? "Saving…" : "Create owner password"}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <p className="field-hint">
-            Open Kadan on the computer running it to create an owner password.
-          </p>
-        )
-      ) : (
-        <div className="remote-access-body">
-          <div className="settings-row">
-            <div className="settings-row-main">
-              <ShieldCheck size={16} aria-hidden="true" />
-              <span>
-                Owner password is set
-                {status.password_updated_at
-                  ? ` · updated ${formatSessionWhen(status.password_updated_at)}`
-                  : ""}
-              </span>
-            </div>
-            <div className="settings-row-actions">
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() => {
-                  setEditingPassword((open) => !open);
-                  setConfirmRemove(false);
-                  setError("");
-                  setNotice("");
-                }}
-              >
-                <KeyRound size={14} />
-                {editingPassword ? "Cancel" : "Change password"}
-              </button>
-              {!status.is_local && (
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy}
-                  onClick={() => void handleSignOutHere()}
-                >
-                  <LogOut size={14} />
-                  Sign out
-                </button>
-              )}
-            </div>
-          </div>
+      {auth && passwordSet && address && (
+        <AddressCard address={address}>
+          {tailscaleAddress ? "On your phone, open this address in your browser. On another computer, open Kadan. " : "On another computer on the same network, open Kadan. "}
+          Under <strong>Where should Kadan run?</strong>, choose <strong>Another computer</strong> and paste{" "}
+          {tailscaleAddress ? "the address" : "this address"} into <strong>Address from the other computer</strong>.
+        </AddressCard>
+      )}
 
-          {editingPassword && (
-            <form
-              className="remote-access-form remote-access-subpanel"
-              onSubmit={(e) => void handleChangePassword(e)}
-            >
-              {!status.is_local && (
-                <label className="remote-access-field">
-                  <span>Current password</span>
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                    value={currentPassword}
-                    disabled={busy}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="Enter current password"
+      {auth && passwordSet && (
+        <div className="remote-access-manage">
+          <Button
+            className="remote-access-manage-toggle"
+            aria-expanded={manageOpen}
+            onClick={() => setManageOpen((open) => !open)}
+          >
+            Manage
+            <ChevronDown size={14} aria-hidden="true" className={manageOpen ? "is-open" : undefined} />
+          </Button>
+
+          {manageOpen && (
+            <div className="remote-access-manage-body">
+              {finished && canManage && ts && (
+                <div className="remote-access-manage-group">
+                  <h3>Who can reach Kadan</h3>
+                  <Choice
+                    label="Who can reach Kadan"
+                    value={ts.funnel_enabled ? "funnel" : "tailnet"}
+                    disabled={tailscaleBusy !== null}
+                    options={SHARING_CHOICES.map((choice) => ({ value: choice.value, label: choice.label }))}
+                    onChange={(mode) => void handleSetSharing(mode)}
                   />
-                </label>
+                  <div className="remote-access-actions">
+                    <Button
+                      busy={tailscaleBusy === "off"}
+                      busyLabel="Stopping…"
+                      disabled={tailscaleBusy !== null}
+                      onClick={() => void handleSetSharing("off")}
+                    >
+                      Stop sharing
+                    </Button>
+                  </div>
+                </div>
               )}
-              <label className="remote-access-field">
-                <span>New owner password</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={8}
-                  required
-                  value={newPassword}
-                  disabled={busy}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="At least 8 characters"
-                />
-              </label>
-              <label className="remote-access-field">
-                <span>Confirm new password</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={8}
-                  required
-                  value={confirmPassword}
-                  disabled={busy}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter new password"
-                />
-              </label>
-              <label className="remote-access-checkbox">
-                <input
-                  type="checkbox"
-                  checked={revokeOthers}
-                  disabled={busy}
-                  onChange={(e) => setRevokeOthers(e.target.checked)}
-                />
-                <span>Sign out all other devices</span>
-              </label>
-              <div className="remote-access-actions">
-                <button
-                  type="submit"
-                  className="primary"
-                  disabled={busy || !newPassword || !confirmPassword}
-                >
-                  {busy ? "Saving…" : "Update password"}
-                </button>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy}
-                  onClick={resetForm}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
 
-          <div className="remote-access-sessions">
-            <div className="settings-section-head">
-              <h3>Signed-in devices</h3>
-              {sessions.length > 0 && (
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy || (!status.is_local && otherSessionCount === 0)}
-                  onClick={() => void handleRevokeAll(!status.is_local)}
-                >
-                  <LogOut size={14} />
-                  {status.is_local ? "Sign out all devices" : "Sign out other devices"}
-                </button>
-              )}
-            </div>
-
-            {sessions.length === 0 ? (
-              <p className="field-hint">No remote devices are signed in right now.</p>
-            ) : (
-              <ul className="settings-list">
-                {sessions.map((session) => (
-                  <li key={session.id} className="settings-list-item">
-                    <div className="settings-row">
-                      <div className="settings-project-info">
-                        <Laptop size={15} aria-hidden="true" />
-                        <div className="settings-project-text">
-                          <div className="remote-access-device-name">
-                            <strong>{session.label}</strong>
-                            {session.current && (
-                              <StatusPill tone="ok">This device</StatusPill>
-                            )}
-                          </div>
-                          <span className="field-hint">
-                            Last active {formatSessionWhen(session.last_used_at)}
-                            {session.client_ip ? ` · ${session.client_ip}` : ""}
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="button"
+              <div className="remote-access-manage-group">
+                <div className="remote-access-manage-head">
+                  <div>
+                    <h3>Kadan password</h3>
+                    {auth.password_updated_at && (
+                      <span className="field-hint">Changed {formatSessionWhen(auth.password_updated_at)}</span>
+                    )}
+                  </div>
+                  {!changingPassword && (
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        setChangingPassword(true);
+                        setError("");
+                        setNotice("");
+                      }}
+                    >
+                      Change password
+                    </Button>
+                  )}
+                </div>
+                {changingPassword && (
+                  <form className="remote-access-form remote-access-subpanel" onSubmit={handleChangePassword}>
+                    {!auth.is_local && (
+                      <label className="remote-access-field">
+                        <span>Current password</span>
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          required
+                          value={currentPassword}
+                          disabled={busy}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                        />
+                      </label>
+                    )}
+                    <PasswordFields
+                      password={password}
+                      confirm={confirmPassword}
+                      disabled={busy}
+                      newLabel="New password"
+                      onPassword={setPassword}
+                      onConfirm={setConfirmPassword}
+                    />
+                    <label className="remote-access-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={signOutOthers}
                         disabled={busy}
-                        onClick={() => void handleRevokeSession(session)}
-                      >
-                        <Trash2 size={14} />
-                        Sign out
-                      </button>
+                        onChange={(e) => setSignOutOthers(e.target.checked)}
+                      />
+                      <span>Sign out all other devices</span>
+                    </label>
+                    <div className="remote-access-actions">
+                      <Button variant="primary" type="submit" busy={busy} disabled={!password || !confirmPassword}>
+                        Save password
+                      </Button>
+                      <Button disabled={busy} onClick={clearPasswordForm}>
+                        Cancel
+                      </Button>
                     </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+                  </form>
+                )}
+              </div>
 
-          {status.is_local && (
-            <div className="remote-access-danger">
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() => setConfirmRemove(true)}
-              >
-                <ShieldOff size={14} />
-                Disable remote sign-in
-              </button>
-              {confirmRemove && (
-                <ConfirmDialog
-                  title="Remove your Kadan password?"
-                  message="Every other device is signed out until you set a new Kadan password."
-                  confirm="Remove"
-                  onConfirm={handleRemovePassword}
-                  onClose={() => setConfirmRemove(false)}
-                />
+              <DeviceList
+                sessions={sessions}
+                isLocal={auth.is_local}
+                busy={busy}
+                onSignOut={handleSignOut}
+                onSignOutAll={handleSignOutAll}
+              />
+
+              {auth.is_local && (
+                <div className="remote-access-danger">
+                  <Button variant="danger" disabled={busy} onClick={() => setConfirmTurnOff(true)}>
+                    Turn off access from other devices
+                  </Button>
+                </div>
               )}
             </div>
           )}
         </div>
       )}
-      {status && (
-        <TailscaleSetupSection
-          ownerPasswordConfigured={status.configured}
-          onBackToGroupChat={onBackToGroupChat}
-          onFocusPasswordSetup={() => {
-            setupPasswordInputRef.current?.scrollIntoView({
-              behavior: "smooth",
-              block: "center",
-            });
-            setupPasswordInputRef.current?.focus();
-          }}
+
+      {confirmTurnOff && (
+        <ConfirmDialog
+          title="Turn off access from other devices?"
+          message="Every other device will be signed out and can't sign in until you create a new Kadan password."
+          confirm="Turn off"
+          onConfirm={handleTurnOff}
+          onClose={() => setConfirmTurnOff(false)}
         />
       )}
-    </section>
+    </div>
   );
 }

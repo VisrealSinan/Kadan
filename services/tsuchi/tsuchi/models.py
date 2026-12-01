@@ -1,6 +1,7 @@
+import json
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -2050,6 +2051,519 @@ class AgentHeartbeatPulseUpdate(Model):
     ttl_seconds: int = Field(default=15, ge=1, le=60, strict=True)
 
 
+# ── Sleep & Dreaming (v1) ────────────────────────────────────────────────────
+
+LOCAL_TRAINABLE_HARNESSES: frozenset[str] = frozenset({"inkling"})
+DEFAULT_DREAM_DATASET_RETENTION_CAP = 500
+
+DreamDomain = Literal["cognitive", "chat", "harness"]
+DreamDatasetCategory = Literal[
+    "efficient_reasoning",
+    "web_synthesis",
+    "correction_replay",
+    "conversation_variation",
+    "in_character_wildcard",
+    "domain_fluency",
+    "harness_correction",
+    "harness_tool_efficiency",
+    "anchor",
+]
+DreamWeightVariant = Literal["abliterated", "base"]
+DreamPromptOrigin = Literal[
+    "chat",
+    "local_work",
+    "user_work_replay",
+    "web_curiosity",
+    "anchor",
+]
+DreamRunStatus = Literal[
+    "running",
+    "paused",
+    "completed",
+    "skipped",
+    "interrupted",
+    "failed",
+]
+DreamStage = Literal[
+    "day_review",
+    "memory_consolidation",
+    "web_research",
+    "dataset_curation",
+]
+
+DREAM_DOMAIN_CATEGORIES: dict[str, frozenset[str]] = {
+    "cognitive": frozenset({"efficient_reasoning", "web_synthesis", "anchor"}),
+    "chat": frozenset(
+        {
+            "correction_replay",
+            "conversation_variation",
+            "in_character_wildcard",
+            "domain_fluency",
+            "anchor",
+        }
+    ),
+    "harness": frozenset(
+        {
+            "harness_correction",
+            "harness_tool_efficiency",
+            "domain_fluency",
+            "anchor",
+        }
+    ),
+}
+WORK_PROMPT_ORIGINS: frozenset[str] = frozenset({"local_work", "user_work_replay"})
+
+
+def _normalize_dream_messages_json(value: Any) -> str:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("messages_json cannot be blank")
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"messages_json must be valid JSON: {error.msg}") from None
+    elif isinstance(value, list):
+        parsed = value
+    else:
+        raise TypeError("messages_json must be a JSON string or list of messages")
+
+    if not isinstance(parsed, list) or not parsed:
+        raise ValueError("messages_json must be a non-empty JSON array of messages")
+    for idx, entry in enumerate(parsed):
+        if not isinstance(entry, dict):
+            raise TypeError(f"messages_json[{idx}] must be an object")
+        role = entry.get("role")
+        if not isinstance(role, str) or not role.strip():
+            raise ValueError(f"messages_json[{idx}].role must be a non-empty string")
+    serialized = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+    if len(serialized) > 200_000:
+        raise ValueError("messages_json exceeds maximum length (200000 characters)")
+    return serialized
+
+
+def _validate_dream_dataset_guardrails(
+    *,
+    domain: str,
+    category: str,
+    weight_variant: str,
+    source_harness_id: str | None,
+    prompt_origin: str,
+    source_work_thread_id: UUID | None,
+    source_message_ids: list[UUID],
+    source_memory_ids: list[UUID],
+) -> None:
+    allowed_categories = DREAM_DOMAIN_CATEGORIES.get(domain, frozenset())
+    if category not in allowed_categories:
+        raise ValueError(
+            f"Category '{category}' is not valid for dream dataset domain '{domain}'"
+        )
+
+    if domain in {"cognitive", "harness"} and weight_variant != "base":
+        raise ValueError(
+            f"Dream dataset domain '{domain}' requires weight_variant='base'"
+        )
+
+    if (
+        source_harness_id is not None
+        and source_harness_id not in LOCAL_TRAINABLE_HARNESSES
+    ):
+        raise ValueError(
+            f"Harness '{source_harness_id}' is not in LOCAL_TRAINABLE_HARNESSES; "
+            "external harness transcripts cannot enter any Dream Dataset"
+        )
+
+    is_work_sourced = (
+        prompt_origin in WORK_PROMPT_ORIGINS or source_work_thread_id is not None
+    )
+    if (domain == "harness" or is_work_sourced) and (
+        source_harness_id is None or source_harness_id not in LOCAL_TRAINABLE_HARNESSES
+    ):
+        raise ValueError(
+            "Work-sourced and harness Dream Dataset items require a local "
+            f"trainable source_harness_id ({sorted(LOCAL_TRAINABLE_HARNESSES)})"
+        )
+
+    if domain == "cognitive":
+        if source_memory_ids:
+            raise ValueError(
+                "domain='cognitive' cannot reference private source_memory_ids"
+            )
+        if source_message_ids:
+            raise ValueError(
+                "domain='cognitive' cannot reference private chat source_message_ids"
+            )
+        if prompt_origin == "chat":
+            raise ValueError("domain='cognitive' cannot use prompt_origin='chat'")
+
+
+class AgentDreamSettings(Model):
+    agent_key: AgentKey
+    enabled: bool = False
+    sleep_time: str = "23:00"
+    wake_time: str = "07:00"
+    timezone: str | None = None
+    web_curiosity_enabled: bool = True
+    deferred_until: datetime | None = None
+    woken_early_until: datetime | None = None
+    needs_cognitive_adapter_rebuild: bool = False
+    needs_chat_adapter_rebuild: bool = False
+    needs_harness_adapter_rebuild: bool = False
+    version: int = Field(default=1, ge=1)
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("sleep_time", "wake_time")
+    @classmethod
+    def valid_wall_times(cls, value: str) -> str:
+        return validate_time_of_day(value)
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_tz(cls, value: str | None) -> str | None:
+        return validate_timezone(value)
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def aware_required_timestamps(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Dream settings timestamp")
+        assert result is not None
+        return result.astimezone(UTC)
+
+    @field_validator("deferred_until", "woken_early_until")
+    @classmethod
+    def aware_optional_timestamps(cls, value: datetime | None) -> datetime | None:
+        result = _require_aware(value, "Dream settings timestamp")
+        return result.astimezone(UTC) if result is not None else None
+
+    @model_validator(mode="after")
+    def distinct_sleep_and_wake(self) -> Self:
+        if self.sleep_time == self.wake_time:
+            raise ValueError("sleep_time and wake_time must be different")
+        return self
+
+
+class AgentDreamSettingsUpdate(Model):
+    enabled: bool | None = None
+    sleep_time: str | None = None
+    wake_time: str | None = None
+    timezone: str | None = None
+    web_curiosity_enabled: bool | None = None
+    deferred_until: datetime | None = None
+    woken_early_until: datetime | None = None
+    needs_cognitive_adapter_rebuild: bool | None = None
+    needs_chat_adapter_rebuild: bool | None = None
+    needs_harness_adapter_rebuild: bool | None = None
+    expected_version: int | None = Field(default=None, ge=1)
+
+    @field_validator("sleep_time", "wake_time")
+    @classmethod
+    def valid_wall_times(cls, value: str | None) -> str | None:
+        return None if value is None else validate_time_of_day(value)
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_tz(cls, value: str | None) -> str | None:
+        return validate_timezone(value)
+
+    @field_validator("deferred_until", "woken_early_until")
+    @classmethod
+    def aware_optional_timestamps(cls, value: datetime | None) -> datetime | None:
+        result = _require_aware(value, "Dream settings timestamp")
+        return result.astimezone(UTC) if result is not None else None
+
+
+class AgentDreamRunCreate(Model):
+    id: UUID | None = None
+    sleep_window_start: datetime
+    sleep_window_end: datetime
+    status: Literal["running", "paused", "skipped"] = "running"
+    current_stage: DreamStage | None = "day_review"
+    stage_checkpoint: dict[str, JsonValue] = Field(default_factory=dict)
+    journal_summary: str | None = Field(default=None, max_length=16000)
+    journal_highlights: dict[str, JsonValue] = Field(default_factory=dict)
+    skip_reason: str | None = Field(default=None, max_length=500)
+    runner_id: AgentKey | None = None
+    worker_id: UUID | None = None
+    lease_seconds: int = Field(default=60, ge=5, le=300, strict=True)
+
+    @field_validator("sleep_window_start", "sleep_window_end")
+    @classmethod
+    def aware_window(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Sleep window timestamp")
+        assert result is not None
+        return result.astimezone(UTC)
+
+    @field_validator("skip_reason")
+    @classmethod
+    def normalize_skip_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("skip_reason cannot be blank")
+        return stripped
+
+    @model_validator(mode="after")
+    def valid_initial_state(self) -> Self:
+        if self.sleep_window_end <= self.sleep_window_start:
+            raise ValueError("sleep_window_end must be after sleep_window_start")
+        if self.status == "running":
+            if self.worker_id is None:
+                raise ValueError("Running dream runs require worker_id")
+            if self.current_stage is None:
+                self.current_stage = "day_review"
+            if self.skip_reason is not None:
+                raise ValueError("Running dream runs cannot set skip_reason")
+        elif self.status == "skipped":
+            if self.skip_reason is None:
+                raise ValueError("Skipped dream runs require skip_reason")
+            if self.worker_id is not None or self.runner_id is not None:
+                raise ValueError("Skipped dream runs cannot retain worker ownership")
+            self.current_stage = None
+        else:
+            if self.worker_id is not None or self.runner_id is not None:
+                raise ValueError("Paused dream runs cannot retain worker ownership")
+        return self
+
+
+class AgentDreamRunClaim(Model):
+    worker_id: UUID
+    lease_seconds: int = Field(default=60, ge=5, le=300, strict=True)
+    runner_id: AgentKey | None = None
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class AgentDreamRunUpdate(Model):
+    expected_version: int = Field(ge=1)
+    worker_id: UUID | None = None
+    runner_id: AgentKey | None = None
+    status: DreamRunStatus | None = None
+    current_stage: DreamStage | None = None
+    stage_checkpoint: dict[str, JsonValue] | None = None
+    journal_summary: str | None = Field(default=None, max_length=16000)
+    journal_highlights: dict[str, JsonValue] | None = None
+    skip_reason: str | None = Field(default=None, max_length=500)
+    error: str | None = Field(default=None, max_length=10000)
+    lease_expires_at: datetime | None = None
+
+    @field_validator("lease_expires_at")
+    @classmethod
+    def aware_lease(cls, value: datetime | None) -> datetime | None:
+        result = _require_aware(value, "Dream run lease expiry")
+        return result.astimezone(UTC) if result is not None else None
+
+    @field_validator("skip_reason")
+    @classmethod
+    def normalize_skip_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("skip_reason cannot be blank")
+        return stripped
+
+
+class AgentDreamRunInterrupt(Model):
+    reason: str | None = Field(default=None, max_length=500)
+    journal_summary: str | None = Field(default=None, max_length=16000)
+
+
+class AgentDreamRun(Model):
+    id: UUID
+    agent_key: AgentKey
+    sleep_window_start: datetime
+    sleep_window_end: datetime
+    status: DreamRunStatus = "running"
+    current_stage: DreamStage | None = "day_review"
+    stage_checkpoint: dict[str, JsonValue] = Field(default_factory=dict)
+    journal_summary: str | None = Field(default=None, max_length=16000)
+    journal_highlights: dict[str, JsonValue] = Field(default_factory=dict)
+    skip_reason: str | None = Field(default=None, max_length=500)
+    error: str | None = Field(default=None, max_length=10000)
+    runner_id: AgentKey | None = None
+    worker_id: UUID | None = None
+    lease_expires_at: datetime | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    version: int = Field(ge=1)
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator(
+        "sleep_window_start",
+        "sleep_window_end",
+        "created_at",
+        "updated_at",
+    )
+    @classmethod
+    def aware_required_timestamps(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Dream run timestamp")
+        assert result is not None
+        return result.astimezone(UTC)
+
+    @field_validator("lease_expires_at", "started_at", "finished_at")
+    @classmethod
+    def aware_optional_timestamps(cls, value: datetime | None) -> datetime | None:
+        result = _require_aware(value, "Dream run timestamp")
+        return result.astimezone(UTC) if result is not None else None
+
+    @model_validator(mode="after")
+    def valid_lease_and_window(self) -> Self:
+        if self.sleep_window_end <= self.sleep_window_start:
+            raise ValueError("sleep_window_end must be after sleep_window_start")
+        if self.status == "running":
+            if self.worker_id is None or self.lease_expires_at is None:
+                raise ValueError(
+                    "Running dream runs require worker_id and lease_expires_at"
+                )
+        elif (
+            self.runner_id is not None
+            or self.worker_id is not None
+            or self.lease_expires_at is not None
+        ):
+            raise ValueError(
+                "Only running dream runs can retain worker ownership or a lease"
+            )
+        return self
+
+
+class AgentDreamRunPage(Model):
+    items: list[AgentDreamRun]
+    total: int = Field(ge=0)
+    has_more: bool = False
+    next_cursor: str | None = None
+
+
+class AgentDreamDatasetItemCreate(Model):
+    id: UUID | None = None
+    domain: DreamDomain
+    category: DreamDatasetCategory
+    messages_json: str
+    quality_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    weight_variant: DreamWeightVariant
+    source_harness_id: str | None = Field(default=None, max_length=64)
+    prompt_origin: DreamPromptOrigin
+    source_work_thread_id: UUID | None = None
+    source_message_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    source_memory_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    original_thinking_tokens: int | None = Field(default=None, ge=0)
+    compressed_thinking_tokens: int | None = Field(default=None, ge=0)
+    sample_weight: float = Field(default=1.0, gt=0.0, le=100.0)
+    rejected_reasoning: str | None = Field(default=None, max_length=100_000)
+    active: bool = True
+
+    @field_validator("messages_json", mode="before")
+    @classmethod
+    def valid_messages_json(cls, value: Any) -> str:
+        return _normalize_dream_messages_json(value)
+
+    @field_validator("source_harness_id")
+    @classmethod
+    def normalize_source_harness_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip().lower()
+        if not stripped:
+            raise ValueError("source_harness_id cannot be blank")
+        return stripped
+
+    @field_validator("source_message_ids", "source_memory_ids")
+    @classmethod
+    def dedupe_source_ids(cls, value: list[UUID]) -> list[UUID]:
+        return list(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def enforce_guardrails(self) -> Self:
+        _validate_dream_dataset_guardrails(
+            domain=self.domain,
+            category=self.category,
+            weight_variant=self.weight_variant,
+            source_harness_id=self.source_harness_id,
+            prompt_origin=self.prompt_origin,
+            source_work_thread_id=self.source_work_thread_id,
+            source_message_ids=self.source_message_ids,
+            source_memory_ids=self.source_memory_ids,
+        )
+        return self
+
+
+class AgentDreamDatasetItem(Model):
+    id: UUID
+    agent_key: AgentKey
+    domain: DreamDomain
+    category: DreamDatasetCategory
+    messages_json: str
+    quality_score: float = Field(ge=0.0, le=1.0)
+    weight_variant: DreamWeightVariant
+    source_harness_id: str | None = Field(default=None, max_length=64)
+    prompt_origin: DreamPromptOrigin
+    source_work_thread_id: UUID | None = None
+    source_message_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    source_memory_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    original_thinking_tokens: int | None = Field(default=None, ge=0)
+    compressed_thinking_tokens: int | None = Field(default=None, ge=0)
+    sample_weight: float = Field(default=1.0, gt=0.0, le=100.0)
+    rejected_reasoning: str | None = Field(default=None, max_length=100_000)
+    created_at: datetime
+    active: bool = True
+
+    @field_validator("messages_json", mode="before")
+    @classmethod
+    def valid_messages_json(cls, value: Any) -> str:
+        return _normalize_dream_messages_json(value)
+
+    @field_validator("source_harness_id")
+    @classmethod
+    def normalize_source_harness_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip().lower()
+        if not stripped:
+            raise ValueError("source_harness_id cannot be blank")
+        return stripped
+
+    @field_validator("created_at")
+    @classmethod
+    def aware_created_at(cls, value: datetime) -> datetime:
+        result = _require_aware(value, "Dream dataset timestamp")
+        assert result is not None
+        return result.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def enforce_guardrails(self) -> Self:
+        _validate_dream_dataset_guardrails(
+            domain=self.domain,
+            category=self.category,
+            weight_variant=self.weight_variant,
+            source_harness_id=self.source_harness_id,
+            prompt_origin=self.prompt_origin,
+            source_work_thread_id=self.source_work_thread_id,
+            source_message_ids=self.source_message_ids,
+            source_memory_ids=self.source_memory_ids,
+        )
+        return self
+
+
+class AgentDreamDatasetPage(Model):
+    items: list[AgentDreamDatasetItem]
+    total: int = Field(ge=0)
+    has_more: bool = False
+    next_cursor: str | None = None
+    counts_by_domain: dict[DreamDomain, int] = Field(default_factory=dict)
+
+
+class AgentDreamDatasetPurgeInput(Model):
+    memory_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    message_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    work_thread_ids: list[UUID] = Field(default_factory=list, max_length=500)
+
+
+class AgentDreamDatasetPurgeResult(Model):
+    purged_count: int = Field(ge=0)
+    rebuilt_domains: list[Literal["chat", "harness"]] = Field(default_factory=list)
+
+
 class ExportManifest(Model):
     schema_version: Literal[1] = 1
     exported_at: datetime
@@ -2064,6 +2578,9 @@ class ExportManifest(Model):
     agent_routines: list[AgentRoutine] = Field(default_factory=list)
     agent_routine_runs: list[RoutineRun] = Field(default_factory=list)
     heartbeat_state: AgentHeartbeatState | None = None
+    dream_settings: AgentDreamSettings | None = None
+    agent_dream_runs: list[AgentDreamRun] = Field(default_factory=list)
+    agent_dream_dataset: list[AgentDreamDatasetItem] = Field(default_factory=list)
 
 
 DEFAULT_GROUP_CHAT_ROOM_ID = UUID("00000000-0000-0000-0000-000000000001")

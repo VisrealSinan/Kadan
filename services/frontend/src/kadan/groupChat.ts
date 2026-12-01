@@ -213,28 +213,57 @@ export function resolveTaggedParticipantIds(
   return ordered;
 }
 
+/** One plain status per agent: Connected, Paused, Not connected or Removed. */
 export function participantStatusBadge(
   participant: Pick<GroupChatParticipant, "push_status" | "last_seen_at">,
 ): { label: string; tone: StatusTone } {
   switch (participant.push_status) {
     case "built_in":
-      return { label: "Built-in agent", tone: "ok" };
     case "active":
-      return { label: "Replies when tagged", tone: "ok" };
+      return { label: "Connected", tone: "ok" };
     case "paused":
       return { label: "Paused", tone: "warn" };
     case "expired":
-      return { label: "Needs to reconnect", tone: "warn" };
+      return { label: "Not connected", tone: "warn" };
     case "error":
-      return { label: "Can’t reach agent", tone: "problem" };
+      return { label: "Not connected", tone: "problem" };
     case "revoked":
-      return { label: "Revoked", tone: "muted" };
+      return { label: "Removed", tone: "muted" };
     case "idle":
     default:
       return participant.last_seen_at
-        ? { label: "Checks in on its own", tone: "muted" }
-        : { label: "Not connected yet", tone: "muted" };
+        ? { label: "Connected", tone: "ok" }
+        : { label: "Not connected", tone: "muted" };
   }
+}
+
+/** The service's text about an agent's last problem, kept for **Details**; empty when nothing is wrong. */
+export function participantProblem(
+  participant: Pick<GroupChatParticipant, "push_status" | "push_status_detail">,
+): string {
+  return participant.push_status === "error" || participant.push_status === "expired"
+    ? participant.push_status_detail
+    : "";
+}
+
+/**
+ * Who is asked to reply: everyone tagged, or else the main agent, unless the
+ * person chose to send without asking anyone.
+ */
+export function replyTargets(tagged: string[], mainAgentId: string | null, noReply: boolean): string[] {
+  if (tagged.length > 0) return tagged;
+  return mainAgentId && !noReply ? [mainAgentId] : [];
+}
+
+/** "Kadan", "Kadan and Dot", "Kadan, Dot and Sol". */
+export function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** The line under the message box saying who will reply. */
+export function replyHint(names: string[]): string {
+  return `${names.length > 0 ? joinNames(names) : "No one"} will be asked to reply.`;
 }
 
 export function formatLastSeen(value: string | null, now = new Date()): string {
@@ -243,12 +272,12 @@ export function formatLastSeen(value: string | null, now = new Date()): string {
   if (Number.isNaN(then.getTime())) return "Recently";
   const seconds = Math.max(0, Math.round((now.getTime() - then.getTime()) / 1000));
   if (seconds < 45) return "Active just now";
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `Last seen ${minutes}m ago`;
+  const ago = (count: number, unit: string) => `Last seen ${count} ${unit}${count === 1 ? "" : "s"} ago`;
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) return ago(minutes, "minute");
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `Last seen ${hours}h ago`;
-  const days = Math.round(hours / 24);
-  return `Last seen ${days}d ago`;
+  if (hours < 24) return ago(hours, "hour");
+  return ago(Math.round(hours / 24), "day");
 }
 
 /** The chip on a message whose handoff waited for the person. */

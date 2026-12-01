@@ -10,6 +10,7 @@ from . import (
     persona,
     routines,
     updates,
+    web,
     work,
     workspace,
 )
@@ -30,6 +31,8 @@ GROUP_CHAT_TOOLS: list[StructuredTool] = [*group_chat.TOOLS, *work.TOOLS]
 GROUP_CHAT_TOOLS_BY_NAME = {tool.name: tool for tool in GROUP_CHAT_TOOLS}
 MEMORY_TOOLS: list[StructuredTool] = memory.TOOLS
 PERSONA_TOOLS: list[StructuredTool] = persona.TOOLS
+WEB_TOOLS: list[StructuredTool] = web.TOOLS
+WEB_TOOLS_BY_NAME = {tool.name: tool for tool in WEB_TOOLS}
 ALL_TOOLS = [
     *CONVERSATION_TOOLS,
     *MEMORY_TOOLS,

@@ -29,6 +29,8 @@ function elements(node) {
   return [node, ...[node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
+const plain = value => JSON.parse(JSON.stringify(value));
+
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
@@ -125,6 +127,7 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -142,20 +145,53 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
   assert.ok(fullText.includes("Fix API timeout"));
   assert.ok(fullText.includes("Kadan"));
   assert.equal(typeof nodes.find(n => n.type === "ChatComposer").props.onStop, "function");
-  assert.ok(fullText.includes("Steer"));
-  assert.ok(fullText.includes("Queue"));
+  const menu = nodes.find(n => n.type === "ChatComposer").props.more;
+  assert.deepEqual(plain(menu.map(item => item.label)), [
+    "Send now",
+    "Send after this step",
+    "Ask me before making changes",
+    "Change AI model…",
+  ]);
+  assert.ok(!fullText.includes("Steer"));
+  assert.ok(!fullText.includes("Queue"));
+  // The header has one "Task options" menu and no other buttons.
+  const header = nodes.find(n => n.type === "header");
+  const headerButtons = elements(header).filter(n => n.type === "button");
+  assert.deepEqual(headerButtons.map(n => n.props["aria-label"]), ["Task options"]);
+  // Folders show by name, never by path.
+  assert.ok(!JSON.stringify(plain(tree)).includes("/repo"));
 
-  const activityRows = nodes.filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(activityRows.length, 3);
-  const fileRowTree = activityRows[2].type(activityRows[2].props);
-  assert.ok(textOf(fileRowTree).includes("services/api.py"));
+  const turns = nodes.filter(n => typeof n.type === "function" && n.type.name === "TurnView");
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].props.status, "waiting");
+  const turnTree = turns[0].type(turns[0].props);
+  const turnNodes = elements(turnTree);
+  const progress = turnNodes.find(n => n.type === "details" && n.props.className.includes("work-progress"));
+  assert.equal(progress.props.open, undefined);
+  assert.ok(textOf(progress).startsWith("Waiting for you · 1 step"));
+  const steps = turnNodes.filter(n => typeof n.type === "function" && n.type.name === "StepRow");
+  assert.deepEqual(plain(steps.map(n => n.props.step.kind)), ["message", "files"]);
+  const fileStep = elements(steps[1].type(steps[1].props));
+  assert.ok(textOf(fileStep.find(n => n.type === "summary")).includes("Edited api.py"));
+  assert.ok(!textOf(fileStep.find(n => n.type === "summary")).includes("services/"));
+  const fileDetails = fileStep.find(n => typeof n.type === "function" && n.type.name === "StepDetails");
+  assert.ok(textOf(fileDetails.type(fileDetails.props)).includes("services/api.py"));
+
+  const composer = nodes.find(n => n.type === "ChatComposer");
+  assert.equal(composer.props.status, null);
 
   const pendingSection = nodes.find(n => typeof n.type === "function" && n.type.name === "PendingCard");
   assert.ok(pendingSection);
   assert.equal(pendingSection.props.request.id, "req-1");
+  assert.equal(pendingSection.props.codingTool, "Codex");
   const pendingTree = pendingSection.type(pendingSection.props);
-  assert.ok(textOf(pendingTree).includes("Approve"));
-  assert.ok(textOf(pendingTree).includes("Decline"));
+  const pendingText = textOf(pendingTree);
+  assert.ok(pendingText.startsWith("Allow Codex to run a command?"));
+  const buttons = elements(pendingTree).filter(n => n.type === "Button").map(textOf);
+  assert.deepEqual(buttons, ["Allow once", "Allow for this task", "Don't allow"]);
+  assert.ok(!pendingText.includes("Approve"));
+  const pendingDetails = elements(pendingTree).find(n => n.type === "ProblemDetails");
+  assert.ok(pendingDetails.props.detail.includes("Tool: bash"));
 });
 
 test("WorkThreadView opens directly to chat with project and model pickers when threadId is null", async () => {
@@ -209,6 +245,7 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -235,7 +272,8 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
   const nodes = elements(tree);
   const fullText = textOf(tree);
 
-  assert.ok(fullText.includes("What should we build in Aidoru?"));
+  assert.ok(fullText.includes("What would you like done?"));
+  assert.ok(fullText.includes("In Aidoru"));
   assert.ok(!fullText.includes("Task title"));
   const projectPicker = nodes.find(n => typeof n.type === "function" && n.type.name === "ProjectPicker");
   assert.equal(projectPicker.props.value, "proj-1");
@@ -255,69 +293,70 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
   assert.deepEqual(createdIds, ["thr-new"]);
 });
 
-test("harnessAuthLabel renders concise plain-language states", () => {
-  assert.equal(work.harnessAuthLabel({ status: "ready", login_method: "local" }, true), "Ready");
-  assert.equal(work.harnessAuthLabel({ status: "waiting", login_method: "local" }, true), "Downloading…");
-  assert.equal(work.harnessAuthLabel({ status: "unavailable", login_method: "local" }, true), "Download needed");
-  assert.equal(work.harnessAuthLabel({ status: "unavailable", login_method: "local" }, false), "Offline");
-  assert.equal(work.harnessAuthLabel({ status: "sign_in_required", login_method: "device_code" }, true), "Sign in");
+test("harnessStatus words each coding tool state as the next step", () => {
+  const label = (auth, installed = true) => work.harnessAuthLabel(auth, installed);
+  assert.equal(label({ status: "ready", login_method: "local" }), "Ready");
+  assert.equal(label({ status: "waiting", login_method: "local" }), "Downloading AI model…");
+  assert.equal(label({ status: "unavailable", login_method: "local" }), "AI model needed");
+  assert.equal(label({ status: "error", login_method: "local" }), "Couldn't get ready");
+  assert.equal(label({ status: "unavailable", login_method: "local" }, false), "Can't connect to Kadan");
+  assert.equal(label({ status: "ready", login_method: "device_code" }), "Ready");
+  assert.equal(label({ status: "sign_in_required", login_method: "device_code" }), "Sign in needed");
+  assert.equal(label({ status: "waiting", login_method: "oauth_code" }), "Signing in…");
+  assert.equal(label({ status: "error", login_method: "api_key" }), "Couldn't sign in");
+  assert.equal(label({ status: "unavailable", login_method: "device_code" }), "Not installed");
+  assert.equal(label({ status: "sign_in_required", login_method: "device_code" }, false), "Not installed");
+  assert.equal(work.harnessStatus({ status: "sign_in_required", login_method: "api_key" }, true).kind, "sign_in");
+  assert.equal(work.harnessStatus({ status: "ready", login_method: "api_key" }, true).tone, "ok");
 });
 
-test("SettingsPage renders compact Coding assistants list without external sign-in controls for Inkling", () => {
-  const jsx = (type, props) => ({ type, props });
-  const harnesses = [
-    {
-      id: "inkling",
-      display_name: "Inkling",
-      description: "Kadan Server model.",
-      installed: true,
-      supports_steer: true,
-      supports_images: true,
-      default_model: "inkling-2-mini-iq4-nl",
-      models: [{ id: "inkling-2-mini-iq4-nl", label: "Inkling 2 Mini" }],
-      auth: {
-        status: "unavailable",
-        login_method: "local",
-        authorize_url: null,
-        user_code: null,
-        needs_code: false,
-        account_label: null,
-        message: "Download Chat & thinking in Kadan Server → AI models.",
-      },
+function codingHarness(id, display_name, auth, installed = true) {
+  return {
+    id,
+    display_name,
+    description: "",
+    installed,
+    supports_steer: true,
+    default_model: null,
+    models: [],
+    auth: {
+      authorize_url: null,
+      user_code: null,
+      needs_code: false,
+      account_label: null,
+      message: "",
+      ...auth,
     },
-  ];
-  // State order: harnesses, projects, loading, busy, error, expandedSignIn, signInInputs, folderDialogOpen, defaultPermissionMode
-  const states = [harnesses, [], false, false, "", null, {}, false, "full_auto"];
-  let idx = 0;
-  const savedSettings = [];
+  };
+}
 
-  const SettingsPage = loadTs("./SettingsPage.tsx", {
+function renderCodingTools(states, { onOpenSection = () => {} } = {}) {
+  const jsx = (type, props) => ({ type, props });
+  const setters = [];
+  const savedSettings = [];
+  let idx = 0;
+  const CodingToolsSection = loadTs("./settings/CodingToolsSection.tsx", {
     react: {
       useCallback: fn => fn,
       useEffect() {},
+      useId: () => "id",
+      useRef: current => ({ current }),
       useState: initial => {
         const i = idx++;
         const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
-        return [val, () => {}];
+        const calls = [];
+        setters[i] = calls;
+        return [val, next => calls.push(next)];
       },
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
-    "./ComputersSettings": { default: () => null, RemoveFolderDialog: "RemoveFolderDialog" },
-    "./FolderPickerDialog": { default: "FolderPickerDialog" },
-    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
-    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
-    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
-    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
-    "./ProviderIcon": { default: "ProviderIcon" },
-    "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
-    "./desktop": {
-      pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }),
-      getDesktopWorkComputer: async () => null,
-      updateDesktopWorkComputer: async () => null,
-    },
-    "./work": {
+    "../ConfirmDialog": { default: "ConfirmDialog" },
+    "../ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "../ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "../problem": { retryable: (cause, retry) => ({ cause, retry }), PlainError: Error },
+    "../ProviderIcon": { default: "ProviderIcon" },
+    "../work": {
       ...work,
       updateWorkSettings: async body => {
         savedSettings.push(body);
@@ -325,42 +364,117 @@ test("SettingsPage renders compact Coding assistants list without external sign-
       },
     },
   }).default;
-
-  const tree = SettingsPage({
+  const tree = CodingToolsSection({
     desktopMode: true,
     desktopHost: "http://192.168.0.19:8000",
     status: null,
+    linked: false,
+    onOpenSection,
     onOpenServerSettings() {},
     onChanged() {},
   });
-  const fullText = textOf(tree);
+  return { tree, setters, savedSettings };
+}
 
-  assert.ok(fullText.includes("Coding assistants"));
-  assert.ok(fullText.includes("Default access"));
-  assert.ok(fullText.indexOf("Default access") < fullText.indexOf("Inkling"));
-  assert.ok(fullText.includes("Inkling"));
-  assert.ok(fullText.includes("Download needed"));
-  assert.ok(!fullText.includes("Kadan Server → AI models"));
-  assert.equal(
-    elements(tree).find(n => n.type === "ProblemDetails").props.detail,
-    "Download Chat & thinking in Kadan Server → AI models.",
+function codingRow(tree, name) {
+  return elements(tree).find(n => n.type === "li" && textOf(n).includes(name));
+}
+
+test("the Coding tools section shows one switch and one status and button per tool", () => {
+  const harnesses = [
+    codingHarness("inkling", "Inkling", {
+      status: "unavailable",
+      login_method: "local",
+      message: "Download Chat & thinking in Kadan Server → AI models.",
+    }),
+    codingHarness("codex", "Codex", { status: "sign_in_required", login_method: "device_code" }),
+    codingHarness("claude", "Claude Code", { status: "ready", login_method: "oauth_code" }),
+    codingHarness("grok", "Grok", { status: "unavailable", login_method: "api_key" }, false),
+  ];
+  // State order: harnesses, loading, busy, error, expandedSignIn, signInInputs, defaultPermissionMode, confirmSignOut, copiedCode
+  const opened = [];
+  const { tree, setters, savedSettings } = renderCodingTools(
+    [harnesses, false, false, "", null, {}, "full_auto", null, null],
+    { onOpenSection: id => opened.push(id) },
   );
-  assert.ok(fullText.includes("Check"));
-  assert.ok(!fullText.includes("Sign in"));
-  assert.ok(!fullText.includes("Sign out"));
+  const fullText = textOf(tree);
+  assert.ok(fullText.includes("Ask me before making changes"));
+  assert.ok(fullText.includes("Your coding tool asks before it changes files or runs commands."));
+  for (const old of ["Default access", "Full access", "Supervised", "Coding assistants", "Check", "Kadan Server"]) {
+    assert.ok(!fullText.includes(old), old);
+  }
 
-  const modeGroup = elements(tree).find(n => n.props?.["aria-label"] === "Default access mode");
-  assert.ok(modeGroup);
-  const modeButtons = elements(modeGroup).filter(n => n.type === "button");
-  const fullBtn = modeButtons.find(b => textOf(b).includes("Full access"));
-  const supervisedBtn = modeButtons.find(b => textOf(b).includes("Supervised"));
-  assert.ok(fullBtn);
-  assert.ok(supervisedBtn);
-  assert.equal(fullBtn.props["aria-pressed"], true);
-  assert.equal(supervisedBtn.props["aria-pressed"], false);
+  for (const [name, status, button] of [
+    ["Inkling", "AI model needed", "Open AI models"],
+    ["Codex", "Sign in needed", "Sign in"],
+    ["Claude Code", "Ready", "Sign out"],
+    ["Grok", "Not installed", null],
+  ]) {
+    const row = codingRow(tree, name);
+    const pills = elements(row).filter(n => n.type === "StatusPill");
+    assert.equal(pills.length, 1, name);
+    assert.equal(textOf(pills[0]), status);
+    const buttons = elements(row).filter(n => n.type === "Button" || n.type === "button");
+    assert.equal(buttons.length, button ? 1 : 0, name);
+    if (button) assert.equal(textOf(buttons[0]), button);
+  }
+  assert.ok(textOf(codingRow(tree, "Grok")).includes("Install Grok on this computer, and Kadan will find it."));
 
-  supervisedBtn.props.onClick();
+  elements(codingRow(tree, "Inkling")).find(n => n.type === "Button").props.onClick();
+  assert.deepEqual(opened, ["ai-models"]);
+
+  elements(codingRow(tree, "Claude Code")).find(n => n.type === "Button").props.onClick();
+  assert.equal(setters[7].length, 1);
+  assert.equal(setters[7][0].id, "claude");
+
+  const toggle = elements(tree).find(n => n.props?.role === "switch");
+  assert.equal(toggle.props.checked, false);
+  toggle.props.onChange({ target: { checked: true } });
   assert.equal(JSON.stringify(savedSettings), JSON.stringify([{ default_permission_mode: "ask" }]));
+});
+
+test("the Coding tools section guides sign-in with a code to copy, a labelled field, and a confirmed sign-out", () => {
+  const harnesses = [
+    codingHarness("codex", "Codex", {
+      status: "waiting",
+      login_method: "device_code",
+      authorize_url: "https://example.test/device",
+      user_code: "ABCD-1234",
+    }),
+    codingHarness("grok", "Grok", {
+      status: "sign_in_required",
+      login_method: "api_key",
+      authorize_url: "https://example.test/keys",
+    }),
+  ];
+  const claude = codingHarness("claude", "Claude Code", { status: "ready", login_method: "oauth_code" });
+  const { tree } = renderCodingTools([harnesses, false, false, "", "grok", {}, "ask", claude, null]);
+
+  const codex = codingRow(tree, "Codex");
+  const codexText = textOf(codex);
+  assert.ok(codexText.includes("Signing in…"));
+  assert.ok(codexText.includes("Start over"));
+  assert.ok(codexText.includes("Open sign-in"));
+  assert.ok(codexText.includes("Enter this code on the page that opens."));
+  assert.ok(codexText.includes("ABCD-1234"));
+  assert.ok(elements(codex).some(n => n.type === "Button" && textOf(n).includes("Copy")));
+
+  const grok = codingRow(tree, "Grok");
+  const grokText = textOf(grok);
+  assert.ok(grokText.includes("Get a key"));
+  const label = elements(grok).find(n => n.type === "label");
+  assert.equal(textOf(label), "Grok key");
+  const input = elements(grok).find(n => n.type === "input");
+  assert.equal(input.props.id, label.props.htmlFor);
+  assert.equal(input.props.type, "password");
+  assert.ok(grokText.includes("Get a key from your xAI account, then paste it here."));
+
+  assert.equal(elements(tree).find(n => n.props?.role === "switch").props.checked, true);
+
+  const dialog = elements(tree).find(n => n.type === "ConfirmDialog");
+  assert.equal(dialog.props.title, "Sign out of Claude Code?");
+  assert.equal(dialog.props.confirm, "Sign out");
+  assert.equal(dialog.props.message, "Tasks can't use Claude Code until you sign in again.");
 });
 
 test("WorkThreadView enables screenshot attachment control and queues image follow-ups for Inkling threads", async () => {
@@ -434,6 +548,7 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -455,14 +570,18 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
   const nodes = elements(tree);
   const fullText = textOf(tree);
 
-  assert.equal(nodes.find(n => n.type === "ChatComposer").props.attach.label, "Attach screenshots");
-  const steerBtn = nodes.find(n => n.type === "button" && textOf(n).trim() === "Steer");
+  const menu = nodes.find(n => n.type === "ChatComposer").props.more;
+  assert.equal(nodes.find(n => n.type === "ChatComposer").props.attach, undefined);
+  assert.equal(nodes.find(n => n.type === "input" && n.props.type === "file").props["aria-label"], "Attach pictures");
+  assert.equal(menu.find(item => item.label === "Attach pictures…").disabled, false);
+  const steerBtn = menu.find(item => item.label === "Send now");
   assert.ok(steerBtn);
-  assert.equal(steerBtn.props.disabled, true);
+  assert.equal(steerBtn.disabled, true);
+  assert.equal(steerBtn.title, "Messages with pictures are sent after this step.");
 
-  const queueBtn = nodes.find(n => n.type === "button" && textOf(n).includes("Queue"));
+  const queueBtn = menu.find(item => item.label === "Send after this step");
   assert.ok(queueBtn);
-  assert.equal(queueBtn.props.disabled, false);
+  assert.equal(queueBtn.disabled, false);
 
   const composer = nodes.find(n => n.type === "ChatComposer");
   assert.equal(composer.props.canSend, true);
@@ -552,8 +671,8 @@ const pickerHarnesses = [
 ];
 
 test("ModelPicker shows the provider rail, models, reasoning levels and keeps effort on selection", () => {
-  // State order: open, rail, query, highlight, favorites, indicatorTop
-  const ModelPicker = loadModelPicker([true, "codex", "", 0, new Set(), 40]).default;
+  // State order: open, rail, query, highlight, favorites, indicatorTop, showAll
+  const ModelPicker = loadModelPicker([true, "codex", "", 0, new Set(), 40, true]).default;
   const changes = [];
   const tree = ModelPicker({
     harnesses: pickerHarnesses,
@@ -571,15 +690,15 @@ test("ModelPicker shows the provider rail, models, reasoning levels and keeps ef
   assert.ok(textOf(trigger).includes("High"));
 
   const railLabels = nodes.filter(n => n.props?.className?.startsWith?.("model-picker-rail-btn")).map(n => n.props["aria-label"]);
-  assert.deepEqual(railLabels, ["Favorites", "Inkling", "Codex", "Grok · Sign in"]);
+  assert.deepEqual(railLabels, ["Favorites", "Inkling", "Codex", "Grok · Sign in needed"]);
 
   const items = nodes.filter(n => n.props?.role === "option");
   assert.deepEqual(items.map(n => textOf(n).replace(/Ctrl\+\d/, "")), ["GPT-5.3 Codex", "o3"]);
   assert.ok(text.includes("Ctrl+1"));
 
-  assert.ok(text.includes("Reasoning"));
+  assert.ok(text.includes("Thinking level"));
   const levels = nodes.filter(n => n.props?.className === "model-picker-effort-item");
-  assert.deepEqual(levels.map(n => textOf(n)), ["Low", "MediumDefault", "High", "Extra High"]);
+  assert.deepEqual(levels.map(n => textOf(n)), ["Low", "MediumDefault", "High", "Extra high"]);
   assert.equal(levels[2].props["aria-pressed"], true);
 
   // Picking a level selects the highlighted model with that effort.
@@ -592,7 +711,7 @@ test("ModelPicker shows the provider rail, models, reasoning levels and keeps ef
 });
 
 test("ModelPicker explains unavailable assistants and blocks choosing their models", () => {
-  const ModelPicker = loadModelPicker([true, "grok", "", 0, new Set(), null]).default;
+  const ModelPicker = loadModelPicker([true, "grok", "", 0, new Set(), null, true]).default;
   const changes = [];
   const tree = ModelPicker({
     harnesses: pickerHarnesses,
@@ -613,7 +732,7 @@ test("ModelPicker explains unavailable assistants and blocks choosing their mode
 });
 
 test("ModelPicker search spans every assistant", () => {
-  const ModelPicker = loadModelPicker([true, "codex", "grok", 0, new Set(), null]).default;
+  const ModelPicker = loadModelPicker([true, "codex", "grok", 0, new Set(), null, true]).default;
   const tree = ModelPicker({
     harnesses: pickerHarnesses,
     harnessId: "codex",
@@ -645,7 +764,7 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
       auth: { status: "sign_in_required", login_method: "api_key", message: "Paste your Google AI key." },
     },
   ];
-  const unreadyTree = loadModelPicker([true, "antigravity", "", 0, new Set(), null]).default({
+  const unreadyTree = loadModelPicker([true, "antigravity", "", 0, new Set(), null, true]).default({
     harnesses,
     harnessId: "codex",
     modelId: "gpt-6.2-sol",
@@ -657,7 +776,7 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
   assert.equal(elements(unreadyTree).filter(n => n.props?.role === "option").length, 0);
   assert.ok(!textOf(unreadyTree).includes("No models found"));
 
-  const readyTree = loadModelPicker([true, "codex", "", 0, new Set(), null]).default({
+  const readyTree = loadModelPicker([true, "codex", "", 0, new Set(), null, true]).default({
     harnesses,
     harnessId: "codex",
     modelId: "gpt-6.2-sol",
@@ -686,7 +805,7 @@ test("ModelPicker honors per-model default_options such as Inkling High default"
       auth: { status: "ready", login_method: "local", message: "" },
     },
   ];
-  const tree = loadModelPicker([true, "inkling", "", 0, new Set(), null]).default({
+  const tree = loadModelPicker([true, "inkling", "", 0, new Set(), null, true]).default({
     harnesses,
     harnessId: "inkling",
     modelId: "inkling-2-mini-iq4-nl",
@@ -700,12 +819,12 @@ test("ModelPicker honors per-model default_options such as Inkling High default"
   const levels = nodes.filter(n => n.props?.className === "model-picker-effort-item");
   assert.deepEqual(
     levels.map(n => textOf(n)),
-    ["Minimal", "Low", "Medium", "HighDefault", "Extra High"],
+    ["Minimal", "Low", "Medium", "HighDefault", "Extra high"],
   );
   assert.equal(levels[3].props["aria-pressed"], true);
 });
 
-test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView expands live thinking", () => {
+test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView keeps thinking collapsed", () => {
   const coalesced = work.coalesceWorkActivity([
     { id: "r1", run_id: "run-1", kind: "reasoning", text: "First thought. ", data: { streaming: true } },
     { id: "r2", run_id: "run-1", kind: "reasoning", text: "Second thought.", data: { streaming: true } },
@@ -766,6 +885,8 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView exp
       "./FolderPickerDialog": { default: "FolderPickerDialog" },
       "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
       "./ModelPicker": { default: function ModelPicker() { return null; } },
+      "./popover": { usePopover: () => "down" },
+    "./popover": { usePopover: () => "down" },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
       "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -778,32 +899,44 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView exp
     return WorkThreadView({ threadId: "thr-claude", onChanged() {}, onDeleted() {} });
   };
 
-  // While running, active reasoning renders expanded with "Thinking…".
+  const stepsOf = (tree) => {
+    const turn = elements(tree).find(n => typeof n.type === "function" && n.type.name === "TurnView");
+    const turnNodes = elements(turn.type(turn.props));
+    return { turnNodes, steps: turnNodes.filter(n => typeof n.type === "function" && n.type.name === "StepRow") };
+  };
+
+  // While running, live reasoning stays collapsed and the composer shows "Working…".
   const runningTree = makeView("running", [
+    { id: "u-live", run_id: "run-1", kind: "user_message", text: "Debug it", data: {} },
     { id: "r-live", run_id: "run-1", kind: "reasoning", text: "Checking adapter flags", data: { streaming: true } },
   ]);
-  const runningRow = elements(runningTree).find(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(runningRow.props.isLive, true);
-  const runningReasoning = runningRow.type(runningRow.props);
+  const composer = elements(runningTree).find(n => n.type === "ChatComposer");
+  assert.equal(textOf(composer.props.status), "Working…");
+  const running = stepsOf(runningTree);
+  assert.ok(textOf(running.turnNodes.find(n => n.type === "summary")).startsWith("Working…"));
+  assert.equal(running.steps[0].props.live, true);
+  const runningReasoning = running.steps[0].type(running.steps[0].props);
   const runningDetails = runningReasoning.type(runningReasoning.props);
-  assert.equal(runningDetails.props.open, true);
+  assert.equal(runningDetails.props.open, undefined);
   assert.ok(textOf(runningDetails).includes("Thinking…"));
   assert.ok(textOf(runningDetails).includes("Checking adapter flags"));
 
-  // Once completed, reasoning collapses and shows a one-line preview in the summary.
+  // Once completed, the reply shows below a collapsed "Done" line holding the thinking.
   const doneTree = makeView("completed", [
     { id: "r-done", run_id: "run-1", kind: "reasoning", text: "Checked adapter flags\nAll good", data: {} },
     { id: "a-done", run_id: "run-1", kind: "assistant_message", text: "Updated.", data: {} },
   ]);
-  const doneRows = elements(doneTree).filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(doneRows[0].props.isLive, false);
-  const doneReasoning = doneRows[0].type(doneRows[0].props);
+  assert.equal(elements(doneTree).find(n => n.type === "ChatComposer").props.status, null);
+  const done = stepsOf(doneTree);
+  assert.ok(textOf(done.turnNodes.find(n => n.type === "summary")).startsWith("Done"));
+  assert.ok(done.turnNodes.some(n => n.props?.children === "Updated."));
+  assert.equal(done.steps[0].props.live, false);
+  const doneReasoning = done.steps[0].type(done.steps[0].props);
   const doneDetails = doneReasoning.type(doneReasoning.props);
-  assert.equal(doneDetails.props.open, false);
   assert.ok(textOf(doneDetails).includes("Thinking — Checked adapter flags"));
 });
 
-test("telemetry status rows stay out of the message stream and render context usage in composer footer", () => {
+test("telemetry status rows stay out of the feed and a long task shows a plain notice instead of a token meter", () => {
   const rawActivity = [
     { id: "u1", run_id: "r1", kind: "user_message", text: "Build game", data: {} },
     {
@@ -814,13 +947,22 @@ test("telemetry status rows stay out of the message stream and render context us
       data: { telemetry: { prompt_tokens: 2348, stored_tokens: 2884, context_limit: 65536 } },
     },
     { id: "s2", run_id: "r1", kind: "status", text: "", data: { compaction: { tier: "prune" } } },
+    {
+      id: "s3",
+      run_id: "r1",
+      kind: "status",
+      text: "Step 2 (base weights, background) · ctx 60000/65536",
+      data: { telemetry: { prompt_tokens: 60000, stored_tokens: 60000, context_limit: 65536 } },
+    },
     { id: "a1", run_id: "r1", kind: "assistant_message", text: "Done.", data: {} },
   ];
 
+  assert.deepEqual({ ...work.extractContextUsage(rawActivity.slice(0, 2)) }, { used: 2884, limit: 65536, percent: 4 });
+  assert.equal(work.isContextNearlyFull(work.extractContextUsage(rawActivity.slice(0, 2))), false);
   const usage = work.extractContextUsage(rawActivity);
-  assert.deepEqual({ ...usage }, { used: 2884, limit: 65536, percent: 4 });
-  assert.equal(work.formatCompactTokens(2884), "2.9k");
-  assert.equal(work.formatCompactTokens(65536), "66k");
+  assert.deepEqual({ ...usage }, { used: 60000, limit: 65536, percent: 92 });
+  assert.equal(work.isContextNearlyFull(usage), true);
+  assert.equal(work.isContextNearlyFull(null), false);
 
   const visible = work.coalesceWorkActivity(rawActivity);
   assert.deepEqual(Array.from(visible, i => i.id), ["u1", "a1"]);
@@ -874,6 +1016,7 @@ test("telemetry status rows stay out of the message stream and render context us
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -884,21 +1027,104 @@ test("telemetry status rows stay out of the message stream and render context us
     "./work": work,
   }).default;
 
-  const tree = WorkThreadView({ threadId: "thr-ctx", onChanged() {}, onDeleted() {} });
+  let startedNew = 0;
+  const tree = WorkThreadView({ threadId: "thr-ctx", onStartNew() { startedNew++; }, onChanged() {}, onDeleted() {} });
   const nodes = elements(tree);
   const fullText = textOf(tree);
 
-  // Step telemetry text never renders in the conversation feed.
+  // Step telemetry text never renders in the feed, and no token counts show.
   assert.ok(!fullText.includes("Step 1"));
   assert.ok(!fullText.includes("base weights"));
-  const activityRows = nodes.filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(activityRows.length, 2);
+  assert.ok(!fullText.includes("66k"));
+  const turns = nodes.filter(n => typeof n.type === "function" && n.type.name === "TurnView");
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].props.turn.steps.length, 0);
+  assert.equal(turns[0].props.turn.replies.length, 1);
 
-  // Context indicator renders outside the feed in the composer footer.
-  const meter = nodes.find(n => typeof n.props?.className === "string" && n.props.className.includes("work-context-meter"));
-  assert.ok(meter);
-  assert.equal(textOf(meter), "2.9k / 66k");
-  assert.equal(meter.props["aria-label"], "Context used: 4%");
+  const notice = nodes.find(n => n.type === "Notice" && textOf(n).includes("getting long"));
+  assert.ok(notice);
+  assert.equal(textOf(notice), "This task is getting long. A new task may work better.New task");
+  notice.props.actions.props.onClick();
+  assert.equal(startedNew, 1);
+});
+
+test("groupWorkTurns collapses each turn into plain steps and keeps every detail", () => {
+  const items = work.coalesceWorkActivity([
+    { id: "u1", run_id: "run-1", kind: "user_message", text: "Fix the build", data: { mode: "send" } },
+    { id: "r1", run_id: "run-1", kind: "reasoning", text: "Look at config", data: {} },
+    { id: "t1", run_id: "run-1", kind: "tool_call", text: "", data: { call_id: "c1", tool_name: "Bash", arguments: { command: "npm test" } } },
+    { id: "t1r", run_id: "run-1", kind: "tool_result", text: "1 failing", data: { call_id: "c1", tool_name: "Bash", is_error: true } },
+    { id: "a1", run_id: "run-1", kind: "assistant_message", text: "Fixing the config.", data: {} },
+    { id: "u2", run_id: "run-2", kind: "user_message", text: "Also lint", data: { mode: "steer" } },
+    { id: "t2", run_id: "run-1", kind: "tool_call", text: "", data: { call_id: "c2", tool_name: "Edit", arguments: { file_path: "/repo/src/vite.config.ts" } } },
+    { id: "f2", run_id: "run-1", kind: "file_change", text: "", data: { file_path: "/repo/src/vite.config.ts", change_type: "edit" } },
+    { id: "t2r", run_id: "run-1", kind: "tool_result", text: "ok", data: { call_id: "c2", tool_name: "Edit" } },
+    { id: "f3", run_id: "run-1", kind: "file_change", text: "+a", data: { file_path: "C:\\repo\\a.ts", change_type: "add" } },
+    { id: "f4", run_id: "run-1", kind: "file_change", text: "+b", data: { file_path: "/repo/b.ts", change_type: "added" } },
+    { id: "p1", run_id: "run-1", kind: "pending_request", text: "Run tests?", data: {} },
+    { id: "a2", run_id: "run-1", kind: "assistant_message", text: "Fixed.", data: {} },
+    { id: "e1", run_id: "run-1", kind: "error", text: "trace", data: {} },
+    { id: "u3", run_id: "run-3", kind: "user_message", text: "Thanks", data: { mode: "queue" } },
+  ]);
+  const turns = work.groupWorkTurns(items);
+  assert.equal(turns.length, 2);
+  const [first, second] = turns;
+  assert.equal(first.prompt.id, "u1");
+  assert.deepEqual(plain(first.updates.map(i => i.id)), ["u2"]);
+  assert.deepEqual(plain(first.steps.map(s => [s.kind, s.summary])), [
+    ["thinking", ""],
+    ["action", "Ran a command"],
+    ["message", ""],
+    ["action", "Edited vite.config.ts"],
+    ["files", "Created 2 files"],
+    ["note", ""],
+  ]);
+  assert.equal(first.stepCount, 3);
+  assert.equal(first.steps[1].failed, true);
+  assert.deepEqual(plain(first.steps[1].items.map(i => i.id)), ["t1", "t1r"]);
+  assert.deepEqual(plain(first.steps[3].items.map(i => i.id)), ["t2", "f2", "t2r"]);
+  assert.deepEqual(plain(first.steps[4].items.map(i => i.id)), ["f3", "f4"]);
+  assert.deepEqual(plain(first.replies.map(i => i.id)), ["a2"]);
+  assert.deepEqual(plain(first.problems.map(i => i.id)), ["e1"]);
+  assert.equal(second.prompt.id, "u3");
+  assert.equal(second.steps.length, 0);
+
+  // Every original row lands in exactly one place.
+  const placed = turns.flatMap(t => [t.prompt, ...t.updates, ...t.steps.flatMap(s => s.items), ...t.replies, ...t.problems].filter(Boolean).map(i => i.id));
+  assert.deepEqual(plain(placed.sort()), plain(items.map(i => i.id).sort()));
+});
+
+test("Work progress, step and approval wording stays plain", () => {
+  assert.equal(work.progressLabel("running", 0), "Working…");
+  assert.equal(work.progressLabel("running", 2), "Working… · 2 steps");
+  assert.equal(work.progressLabel("waiting", 1), "Waiting for you · 1 step");
+  assert.equal(work.progressLabel("completed", 1), "Done · 1 step");
+  assert.equal(work.progressLabel("completed", 3), "Done · 3 steps");
+  assert.equal(work.progressLabel("completed", 0), "Done");
+  assert.equal(work.progressLabel("failed", 2), "Failed · 2 steps");
+  assert.equal(work.progressLabel("cancelled", 2), "Stopped · 2 steps");
+  assert.equal(work.progressLabel("interrupted", 2), "Stopped · 2 steps");
+  assert.equal(work.workProgressStatus("running"), "Working…");
+  assert.equal(work.workProgressStatus("queued"), "Waiting to start…");
+  assert.equal(work.workProgressStatus("waiting"), null);
+  assert.equal(work.workStatusLabel("queued"), "Waiting to start");
+  assert.equal(work.workStatusLabel("cancelled"), "Stopped");
+
+  assert.equal(work.describeToolStep("npm run build", { command: "npm run build" }), "Ran a command");
+  assert.equal(work.describeToolStep("run_command", {}), "Ran a command");
+  assert.equal(work.describeToolStep("Read", { file_path: "/a/b/app.ts" }), "Read app.ts");
+  assert.equal(work.describeToolStep("read_file", {}), "Read a file");
+  assert.equal(work.describeToolStep("write_file", { path: "src\\main.rs" }), "Edited main.rs");
+  assert.equal(work.describeToolStep("Grep", {}), "Searched files");
+  assert.equal(work.describeToolStep("WebSearch", {}), "Looked online");
+  assert.equal(work.describeToolStep("TodoWrite", {}), "Updated the plan");
+  assert.equal(work.describeToolStep("mcp__thing", {}), "Used a tool");
+  assert.equal(work.describeFileChanges([{ data: { file_path: "/x/gone.ts", change_type: "delete" } }]), "Deleted gone.ts");
+  assert.equal(work.describeFileChanges([{ data: { file_path: "/x/a.ts", change_type: "add" } }, { data: { file_path: "/x/b.ts", change_type: "modified" } }]), "Changed 2 files");
+
+  assert.equal(work.approvalQuestion({ tool_name: "bash", arguments: { command: "rm" } }, "Codex"), "Allow Codex to run a command?");
+  assert.equal(work.approvalQuestion({ tool_name: "Edit", arguments: { file_path: "/r/app.ts" } }, "Claude Code"), "Allow Claude Code to edit app.ts?");
+  assert.equal(work.approvalQuestion({ tool_name: null, arguments: null }, null), "Allow the coding tool to continue?");
 });
 
 test("WorkThreadView defaults to Full access, toggles Supervised mode, and preserves permission_mode across model switches", async () => {
@@ -960,6 +1186,8 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
       "./FolderPickerDialog": { default: "FolderPickerDialog" },
       "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
       "./ModelPicker": { default: function ModelPicker() { return null; } },
+      "./popover": { usePopover: () => "down" },
+    "./popover": { usePopover: () => "down" },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
       "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -981,13 +1209,13 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
 
   // Full access by default -> clicking switches to Supervised ("ask") while preserving reasoning_effort.
   const defaultFullTree = makeView({ reasoning_effort: "high" });
-  const defaultFullBtn = elements(defaultFullTree).find(
-    n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
-  );
+  const askItem = tree => elements(tree).find(n => n.type === "ChatComposer").props.more
+    .find(item => item.label === "Ask me before making changes");
+  const defaultFullBtn = askItem(defaultFullTree);
   assert.ok(defaultFullBtn);
-  assert.equal(defaultFullBtn.props["aria-pressed"], true);
-  assert.equal(textOf(defaultFullBtn), "Full access");
-  defaultFullBtn.props.onClick();
+  assert.equal(defaultFullBtn.checked, false);
+  assert.equal(defaultFullBtn.title, "Your coding tool asks before it changes files or runs commands.");
+  defaultFullBtn.onSelect();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(patches.length, 1);
   assert.equal(
@@ -997,12 +1225,9 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
 
   // Supervised active -> clicking switches back to Full access ("full_auto") and model picker preserves "ask".
   const supervisedTree = makeView({ reasoning_effort: "high", permission_mode: "ask" });
-  const supervisedBtn = elements(supervisedTree).find(
-    n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
-  );
-  assert.equal(supervisedBtn.props["aria-pressed"], false);
-  assert.equal(textOf(supervisedBtn), "Supervised");
-  supervisedBtn.props.onClick();
+  const supervisedBtn = askItem(supervisedTree);
+  assert.equal(supervisedBtn.checked, true);
+  supervisedBtn.onSelect();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(patches.length, 2);
   assert.equal(
@@ -1093,6 +1318,7 @@ test("mergeWorkActivity orders by position and WorkThreadView offers Show earlie
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1144,7 +1370,7 @@ test("multi-computer Work helpers format statuses, unavailable notices, and comp
     auth: { status: "ready", login_method: "local", message: "" },
   };
   assert.equal(work.harnessMachineStatus(notInstalled).label, "Not installed");
-  assert.equal(work.harnessMachineStatus(notSignedIn).label, "Not signed in");
+  assert.equal(work.harnessMachineStatus(notSignedIn).label, "Sign in needed");
   assert.equal(work.harnessMachineStatus(ready).label, "Ready");
   assert.equal(
     work.describeHarnessUnavailableOnMachine(notInstalled, "Work Laptop"),
@@ -1201,8 +1427,8 @@ test("ProjectPicker groups projects under computers with online/offline indicato
   assert.ok(fullText.includes("Kadan · Omarchy Desktop"));
   assert.ok(fullText.includes("Work Laptop"));
   assert.ok(fullText.includes("Offline"));
-  assert.ok(fullText.includes("Add folder on Omarchy Desktop…"));
-  assert.ok(!fullText.includes("Add folder on Work Laptop…"));
+  assert.ok(fullText.includes("Add folder on Omarchy Desktop"));
+  assert.ok(!fullText.includes("Add folder on Work Laptop"));
 
   const addBtn = elements(tree).find(
     n => n.type === "button" && textOf(n).includes("Add folder on Omarchy Desktop"),
@@ -1263,6 +1489,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1321,6 +1548,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1342,82 +1570,184 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
   assert.equal(elements(newTree).find(n => n.type === "ChatComposer").props.canSend, false);
 });
 
-test("ComputersSettings renders machines, harness readiness, Connect-mode tray toggle, and actions", () => {
+function loadComputersSettings(useState) {
   const jsx = (type, props) => ({ type, props });
-  const toggled = [];
-  const ComputersSettings = loadTs("./ComputersSettings.tsx", {
+  const computers = loadTs("./computers.ts", { "./work": work });
+  return loadTs("./ComputersSettings.tsx", {
     react: {
+      useCallback: fn => fn,
       useMemo: fn => fn(),
-      useState: initial => [typeof initial === "function" ? initial() : initial, () => {}],
+      useRef: current => ({ current }),
+      useState: useState ?? (initial => [typeof initial === "function" ? initial() : initial, () => {}]),
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./ProblemMessage": { default: "ProblemMessage" },
     "./ProviderIcon": { default: "ProviderIcon" },
-    "./ui": { StatusPill: "StatusPill" },
-    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
+    "./popover": { usePopover: () => "down" },
+    "./computers": computers,
+    "./ui": { StatusPill: "StatusPill", EmptyState: "EmptyState", Button: "Button" },
     "./work": work,
-  }).default;
+  });
+}
 
-  const machines = [
-    {
-      id: "m-host",
-      display_name: "Omarchy Desktop",
-      role: "host",
-      os: "linux",
-      online: true,
-      version: 1,
-      harnesses: [
-        { id: "inkling", display_name: "Inkling", installed: true, auth: { status: "ready", login_method: "local", message: "" } },
-      ],
-    },
-    {
-      id: "m-laptop",
-      display_name: "Work Laptop",
-      role: "remote",
-      os: "windows",
-      online: true,
-      version: 2,
-      harnesses: [
-        { id: "codex", display_name: "Codex", installed: false, auth: { status: "unavailable", login_method: "device_code", message: "" } },
-        { id: "claude", display_name: "Claude Code", installed: true, auth: { status: "sign_in_required", login_method: "oauth_code", message: "" } },
-      ],
-    },
-  ];
+const computerMachines = [
+  {
+    id: "m-host",
+    display_name: "Omarchy Desktop",
+    role: "host",
+    os: "linux",
+    online: true,
+    version: 1,
+    harnesses: [
+      { id: "inkling", display_name: "Inkling", installed: true, auth: { status: "ready", login_method: "local", message: "" } },
+    ],
+  },
+  {
+    id: "m-laptop",
+    display_name: "Work Laptop",
+    role: "remote",
+    os: "windows",
+    online: false,
+    version: 2,
+    harnesses: [
+      { id: "codex", display_name: "Codex", installed: false, auth: { status: "unavailable", login_method: "device_code", message: "" } },
+      { id: "claude", display_name: "Claude Code", installed: true, auth: { status: "sign_in_required", login_method: "oauth_code", message: "" } },
+    ],
+  },
+];
+
+const computerHandlers = {
+  onRenameMachine: async () => {},
+  onRevokeMachine: async () => {},
+  onDeleteMachine: async () => {},
+  onAddFolderForMachine: async () => {},
+  onAddFolder: async () => {},
+  onDeleteProject: async () => {},
+  onToggleBackground: async () => {},
+};
+
+test("ComputersSettings lists one card per computer with its own folders, and other folders separately", () => {
+  const { default: ComputersSettings } = loadComputersSettings();
   const tree = ComputersSettings({
-    machines,
-    projects: [{ id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" }],
-    desktopComputer: {
-      machine_id: "m-laptop",
-      role: "remote",
-      keep_available_in_background: true,
-      auth_revoked: false,
-    },
+    machines: computerMachines,
+    projects: [
+      { id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" },
+      { id: "p-2", title: "Old", root_path: "/srv/old", machine_id: null },
+    ],
+    desktopComputer: null,
     busy: false,
-    onRenameMachine: async () => {},
-    onRevokeMachine: async () => {},
-    onDeleteMachine: async () => {},
-    onAddFolderForMachine: async () => {},
-    onDeleteProject: async () => {},
+    ...computerHandlers,
+  });
+  const cards = elements(tree).filter(n => typeof n.type === "function" && n.type.name === "ComputerCard");
+  assert.deepEqual(cards.map(c => c.props.machine.id), ["m-host", "m-laptop"]);
+  assert.deepEqual([...cards[1].props.projects.map(p => p.id)], ["p-1"]);
+  const text = textOf(tree);
+  assert.ok(text.includes("Other folders"));
+  assert.ok(!text.includes("/srv/old"), "folder locations stay hidden by default");
+  assert.ok(!text.includes("No computers yet"));
+});
+
+test("ComputersSettings shows the empty state with Add folder when there are no computers or folders", () => {
+  const { default: ComputersSettings } = loadComputersSettings();
+  const added = [];
+  const tree = ComputersSettings({
+    machines: [],
+    projects: [],
+    desktopComputer: null,
+    busy: false,
+    ...computerHandlers,
+    onAddFolder: async () => { added.push(true); },
+  });
+  const empty = elements(tree).find(n => n.type === "EmptyState");
+  assert.equal(textOf(empty), "No computers yet. Open Kadan on a computer to add it.Add folder");
+  empty.props.action.props.onClick();
+  assert.deepEqual(added, [true]);
+});
+
+test("ComputerCard shows name and one status, coding tools summary, folder names, and the background choice", () => {
+  const { ComputerCard } = loadComputersSettings();
+  const toggled = [];
+  const tree = ComputerCard({
+    machine: { ...computerMachines[1], online: true },
+    projects: [{ id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" }],
+    isThisComputer: true,
+    desktopComputer: { machine_id: "m-laptop", role: "remote", keep_available_in_background: true, auth_revoked: false },
+    busy: false,
+    onRename: async () => {},
+    onDisconnect() {},
+    onRemove() {},
+    onAddFolder() {},
+    onRemoveFolder() {},
     onToggleBackground: async val => { toggled.push(val); },
   });
-  const fullText = textOf(tree);
-  assert.ok(fullText.includes("Omarchy Desktop"));
-  assert.ok(fullText.includes("Work Laptop"));
-  assert.ok(fullText.includes("Keep this computer available for Work in the background"));
-  assert.ok(fullText.includes("Not installed"));
-  assert.ok(fullText.includes("Not signed in"));
-  assert.ok(fullText.includes("Disconnect"));
+  const pills = elements(tree).filter(n => n.type === "StatusPill").map(textOf);
+  assert.deepEqual(pills, ["Online", "This computer"]);
+  const text = textOf(tree);
+  assert.ok(text.includes("Work Laptop"));
+  assert.ok(text.includes("No coding tools ready"));
+  assert.ok(!text.includes("Not installed"), "coding tool details stay collapsed");
+  assert.ok(!text.includes("Windows"), "the system stays collapsed");
+  assert.ok(text.includes("Keep this computer available when the window is closed"));
+  assert.ok(text.includes("Add folder"));
+
+  const list = elements(tree).find(n => typeof n.type === "function" && n.type.name === "FolderList");
+  assert.equal(list.props.showLocations, false);
 
   const checkbox = elements(tree).find(n => n.type === "input" && n.props?.type === "checkbox");
-  assert.ok(checkbox);
   assert.equal(checkbox.props.checked, true);
   checkbox.props.onChange({ target: { checked: false } });
   assert.deepEqual(toggled, [false]);
 });
 
-test("FolderPickerDialog displays remote computer title, Windows drive roots, and git badges", () => {
+test("ComputerCard details list each coding tool, the system, and folder locations", () => {
+  const { ComputerCard, FolderList } = loadComputersSettings(initial => [initial === false ? true : initial, () => {}]);
+  const tree = ComputerCard({
+    machine: computerMachines[1],
+    projects: [{ id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" }],
+    isThisComputer: false,
+    desktopComputer: null,
+    busy: false,
+    onRename: async () => {},
+    onDisconnect() {},
+    onRemove() {},
+    onAddFolder() {},
+    onRemoveFolder() {},
+    onToggleBackground: async () => {},
+  });
+  const text = textOf(tree);
+  assert.ok(text.includes("Connected · Windows"));
+  assert.ok(text.includes("Not installed"));
+  assert.ok(text.includes("Sign in needed"));
+  assert.ok(!text.includes("Add folder"), "offline computers cannot add folders");
+  const list = elements(tree).find(n => typeof n.type === "function" && n.type.name === "FolderList");
+  assert.equal(list.props.showLocations, true);
+  assert.ok(textOf(FolderList(list.props)).includes("C:\\Kadan"));
+});
+
+test("ComputerMenu puts Rename, Disconnect, and Remove in one menu", () => {
+  const { ComputerMenu } = loadComputersSettings(initial => [initial === false ? true : initial, () => {}]);
+  const calls = [];
+  const menuFor = machine => ComputerMenu({
+    machine,
+    busy: false,
+    onRename: () => calls.push("rename"),
+    onDisconnect: () => calls.push("disconnect"),
+    onRemove: () => calls.push("remove"),
+  });
+  const items = tree => elements(tree).filter(n => n.props?.role === "menuitem");
+
+  const offlineRemote = items(menuFor(computerMachines[1]));
+  assert.deepEqual(offlineRemote.map(textOf), ["Rename", "Disconnect", "Remove"]);
+  offlineRemote.forEach(item => item.props.onClick());
+  assert.deepEqual(calls, ["rename", "disconnect", "remove"]);
+
+  const onlineHost = items(menuFor(computerMachines[0]));
+  assert.deepEqual(onlineHost.map(textOf), ["Rename"]);
+});
+
+test("FolderPickerDialog shows a breadcrumb, no git badge, selects on click, and uses the chosen folder", () => {
   const jsx = (type, props) => ({ type, props });
   const selected = [];
   const browser = {
@@ -1433,41 +1763,58 @@ test("FolderPickerDialog displays remote computer title, Windows drive roots, an
       { name: "Notes", path: "C:\\Users\\Andrew\\Notes", is_git_repo: false },
     ],
   };
-  const states = ["m-laptop", browser, false, ""];
-  let idx = 0;
-  const FolderPickerDialog = loadTs("./FolderPickerDialog.tsx", {
-    react: {
-      useCallback: fn => fn,
-      useEffect() {},
-      useMemo: fn => fn(),
-      useRef: current => ({ current }),
-      useState: () => [states[idx++], () => {}],
-    },
-    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
-    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
-    "./ProblemMessage": { default: "ProblemMessage" },
-    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
-    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
-    "./work": work,
-  }).default;
+  const render = selectedPath => {
+    const states = ["m-laptop", browser, false, "", selectedPath];
+    let idx = 0;
+    const setters = [];
+    const FolderPickerDialog = loadTs("./FolderPickerDialog.tsx", {
+      react: {
+        useCallback: fn => fn,
+        useEffect() {},
+        useMemo: fn => fn(),
+        useRef: current => ({ current }),
+        useState: () => {
+          const i = idx++;
+          return [states[i], value => setters.push([i, value])];
+        },
+      },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+      "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+      "./ProblemMessage": { default: "ProblemMessage" },
+      "./computers": loadTs("./computers.ts", { "./work": work }),
+      "./work": work,
+    }).default;
+    const tree = FolderPickerDialog({
+      machineId: "m-laptop",
+      machineName: "Work Laptop",
+      onSelect: (path, machineId) => selected.push({ path, machineId }),
+      onClose() {},
+    });
+    return { tree, setters };
+  };
 
-  const tree = FolderPickerDialog({
-    machineId: "m-laptop",
-    machineName: "Work Laptop",
-    onSelect: (path, machineId) => selected.push({ path, machineId }),
-    onClose() {},
-  });
-  const fullText = textOf(tree);
-  assert.ok(fullText.includes("Choose folder on Work Laptop"));
-  assert.ok(fullText.includes("C:\\"));
-  assert.ok(fullText.includes("D:\\"));
-  assert.ok(fullText.includes("git"));
-  const selectBtn = elements(tree).find(
-    n => n.type === "button" && n.props?.className === "primary",
-  );
-  selectBtn.props.onClick();
-  assert.deepEqual(selected, [{ path: "C:\\Users\\Andrew", machineId: "m-laptop" }]);
+  const { tree, setters } = render("");
+  const text = textOf(tree);
+  assert.ok(text.includes("Choose folder on Work Laptop"));
+  assert.ok(text.includes("D:\\"));
+  assert.ok(!text.includes("git"));
+  assert.ok(!text.includes("C:\\Users\\Andrew"), "no full location is shown");
+  const crumbs = elements(tree).find(n => n.type === "nav");
+  assert.equal(textOf(crumbs), "C:UsersAndrew");
+  assert.ok(!elements(tree).some(n => n.props?.title?.includes?.("\\")), "no location in tooltips");
+
+  const entry = elements(tree).find(n => n.type === "button" && n.props?.className === "work-folder-entry" && textOf(n) === "Kadan");
+  entry.props.onClick();
+  assert.deepEqual(setters.at(-1), [4, "C:\\Users\\Andrew\\Kadan"]);
+
+  const useButton = tree => elements(tree).find(n => n.type === "button" && n.props?.className === "primary");
+  assert.equal(textOf(useButton(tree)), "Use this folder");
+  useButton(tree).props.onClick();
+  useButton(render("C:\\Users\\Andrew\\Kadan").tree).props.onClick();
+  assert.deepEqual(selected, [
+    { path: "C:\\Users\\Andrew", machineId: "m-laptop" },
+    { path: "C:\\Users\\Andrew\\Kadan", machineId: "m-laptop" },
+  ]);
 });
 
 test("a Work message that fails to send moves to the didn't-send banner and frees the box", async () => {
@@ -1499,6 +1846,7 @@ test("a Work message that fails to send moves to the didn't-send banner and free
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1516,4 +1864,163 @@ test("a Work message that fails to send moves to the didn't-send banner and free
   assert.ok(values.some(value => value?.text === "Fix the login redirect" && value.mode === "send" && Array.isArray(value.images)));
   assert.ok(values.some(value => value instanceof Error && value.message === "offline"));
   assert.ok(updates.some(([i, value]) => i === 8 && value === ""), "the draft is cleared for the banner");
+});
+
+function loadWorkView(stateByIndex, organizeCalls = []) {
+  const jsx = (type, props) => ({ type, props });
+  let idx = 0;
+  return loadTs("./WorkThreadView.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useRef: current => ({ current }),
+      useState: initial => {
+        const i = idx++;
+        const val = i in stateByIndex ? stateByIndex[i] : (typeof initial === "function" ? initial() : initial);
+        return [val, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+    "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
+    "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
+    "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+    "./work": {
+      ...work,
+      organizeWorkThread: async (id, body) => { organizeCalls.push(body); return {}; },
+      getWorkThreadDetail: async () => stateByIndex[0],
+    },
+  }).default;
+}
+
+const slimDetail = (bucket = "default", snoozedUntil = null) => ({
+  thread: {
+    id: "thr-slim",
+    project_id: "proj-1",
+    machine_id: "m-laptop",
+    machine_name: "Work Laptop",
+    title: "Tidy the docs",
+    harness: "codex",
+    model: "gpt-5.3-codex",
+    run_status: "completed",
+    bucket,
+    snoozed_until: snoozedUntil,
+    pending_requests: [],
+    version: 1,
+  },
+  project: { id: "proj-1", title: "Kadan", root_path: "/home/someone/Kadan", machine_id: "m-laptop", version: 1 },
+  runs: [],
+  activity: [],
+});
+const slimHarnesses = [
+  { id: "codex", display_name: "Codex", installed: true, supports_steer: true, supports_images: false, default_model: "gpt-5.3-codex", models: [{ id: "gpt-5.3-codex", label: "GPT-5.3 Codex" }], auth: { status: "ready", login_method: "device_code" } },
+];
+const twoMachines = [
+  { id: "m-host", display_name: "Desk PC", role: "host", online: true, harnesses: [] },
+  { id: "m-laptop", display_name: "Work Laptop", role: "remote", online: true, harnesses: [] },
+];
+
+test("Work composer shows only the text box, Send and the folder until there is a second computer", () => {
+  const oneComputer = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 18: [twoMachines[1]] })({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const composer = elements(oneComputer).find(n => n.type === "ChatComposer");
+  assert.equal(composer.props.attach, undefined);
+  assert.equal(composer.props.placeholder, "Ask a question or request a change…");
+  assert.deepEqual(plain(composer.props.more.map(item => item.label)), ["Ask me before making changes", "Change AI model…"]);
+  const footerText = textOf(composer.props.footer);
+  assert.equal(footerText, "Kadan");
+  assert.ok(!textOf(oneComputer).includes("Work Laptop"));
+
+  const twoComputers = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 18: twoMachines })({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const footer = elements(twoComputers).find(n => n.type === "ChatComposer").props.footer;
+  assert.ok(textOf(footer).includes("On Work Laptop"));
+  assert.ok(!JSON.stringify(plain(twoComputers)).includes("/home/someone"));
+});
+
+test("Work task menu offers Move to Later, Mark done and Delete, with presets and Pick a time", async () => {
+  const organizeCalls = [];
+  const main = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 9: true }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const menu = elements(main).find(n => n.props?.role === "menu");
+  assert.deepEqual(elements(menu).filter(n => n.type === "button").map(textOf), ["Move to Later…", "Mark done", "Delete…"]);
+
+  const later = loadWorkView({ 0: slimDetail("snoozed", new Date(Date.now() + 3600000).toISOString()), 1: slimHarnesses, 5: false, 9: true }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const laterMenu = elements(later).find(n => n.props?.role === "menu");
+  assert.deepEqual(elements(laterMenu).filter(n => n.type === "button").map(textOf), ["Move to Later…", "Bring back now", "Mark done", "Delete…"]);
+  assert.ok(textOf(elements(later).find(n => n.type === "header")).includes("Later until"));
+
+  const done = loadWorkView({ 0: slimDetail("settled"), 1: slimHarnesses, 5: false, 9: true }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  assert.ok(elements(elements(done).find(n => n.props?.role === "menu")).some(n => n.type === "button" && textOf(n) === "Reopen"));
+
+  const presets = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 9: true, 23: "later" }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const presetButtons = elements(elements(presets).find(n => n.props?.role === "menu")).filter(n => n.props?.role === "menuitem");
+  assert.deepEqual(presetButtons.map(textOf), ["In 30 minutes", "In 2 hours", "Tomorrow morning", "Pick a time…"]);
+  presetButtons[1].props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(plain(organizeCalls.at(-1)), { action: "snooze", snooze_minutes: 120 });
+
+  const pick = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 9: true, 10: "2000-01-01T09:00", 23: "pick" }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const pickNodes = elements(elements(pick).find(n => n.props?.role === "menu"));
+  assert.ok(pickNodes.some(n => n.type === "input" && n.props.type === "date"));
+  assert.ok(pickNodes.some(n => n.type === "input" && n.props.type === "time"));
+  assert.ok(textOf(elements(pick).find(n => n.props?.role === "menu")).includes("Pick a later time."));
+  assert.equal(pickNodes.find(n => n.type === "Button").props.disabled, true);
+});
+
+test("Move to Later helpers pick tomorrow morning and reject past times", () => {
+  const now = new Date(2026, 10, 30, 15, 0);
+  assert.deepEqual(plain(work.defaultPickedTime(now)), { date: "2026-12-01", time: "09:00" });
+  assert.equal(work.pickedTimeIso("2026-11-30", "14:00", now), null);
+  assert.equal(work.pickedTimeIso("", "14:00", now), null);
+  assert.equal(work.pickedTimeIso("2026-12-01", "09:00", now), new Date(2026, 11, 1, 9, 0).toISOString());
+  const presets = work.laterPresets(now);
+  assert.deepEqual(plain(presets.map(p => p.label)), ["In 30 minutes", "In 2 hours", "Tomorrow morning"]);
+  assert.equal(presets[2].snoozed_until, new Date(2026, 11, 1, 9, 0).toISOString());
+  assert.equal(work.laterUntilLabel(null, now), "Later");
+  assert.equal(work.laterUntilLabel(new Date(2026, 10, 30, 14, 0).toISOString(), now), "Later");
+  assert.match(work.laterUntilLabel(new Date(2026, 10, 30, 17, 30).toISOString(), now), /^Later until 5:30/);
+  assert.match(work.laterUntilLabel(new Date(2026, 11, 1, 9, 0).toISOString(), now), /^Later until 9:00 AM tomorrow$/);
+  assert.match(work.laterUntilLabel(new Date(2026, 11, 5, 9, 0).toISOString(), now), /^Later until Dec 5/);
+});
+
+test("runsOnLabel names the computer only when there is more than one", () => {
+  const cloud = { auth: { login_method: "device_code" } };
+  const local = { auth: { login_method: "local" } };
+  assert.equal(work.runsOnLabel([twoMachines[0]], cloud, "Desk PC"), null);
+  assert.equal(work.runsOnLabel(twoMachines, null, "Work Laptop"), null);
+  assert.equal(work.runsOnLabel(twoMachines, cloud, "Work Laptop"), "On Work Laptop");
+  assert.equal(work.runsOnLabel(twoMachines, cloud, null), "On this computer");
+  assert.equal(work.runsOnLabel(twoMachines, local, "Work Laptop"), "On Desk PC");
+});
+
+test("ModelPicker opens to a short list naming the current choice, with everything else under More choices", () => {
+  // State order: open, rail, query, highlight, favorites, indicatorTop, showAll
+  const changes = [];
+  const tree = loadModelPicker([false, "codex", "", 0, new Set(["inkling::inkling-2-mini-iq4-nl"]), null, false]).default({
+    harnesses: pickerHarnesses,
+    harnessId: "codex",
+    modelId: "gpt-5.3-codex",
+    options: { effort: "high" },
+    open: true,
+    onOpenChange() {},
+    onChange: (...args) => changes.push(args),
+    onOpenSettings() {},
+  });
+  const nodes = elements(tree);
+  assert.equal(nodes.find(n => n.props?.className?.startsWith?.("model-picker-trigger")), undefined);
+  assert.ok(textOf(nodes.find(n => n.props?.className === "model-picker-current")).includes("Using Codex · GPT-5.3 Codex · High"));
+  const options = nodes.filter(n => n.props?.role === "option");
+  assert.deepEqual(options.map(n => textOf(n.props.children[1])), ["Inkling 2 Mini", "GPT-5.3 Codex", "o3"]);
+  assert.equal(nodes.filter(n => n.props?.className?.startsWith?.("model-picker-rail-btn")).length, 0);
+  assert.ok(!textOf(tree).includes("Thinking"));
+  assert.ok(nodes.some(n => n.type === "button" && textOf(n) === "Show all choices"));
+  options[1].props.onClick();
+  assert.equal(JSON.stringify(changes.at(-1)), JSON.stringify(["codex", "gpt-5.3-codex", { effort: "high" }]));
 });

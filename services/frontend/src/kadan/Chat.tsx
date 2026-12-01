@@ -4,6 +4,7 @@ import Markdown from "./Markdown";
 import Composer, { readiness } from "./Composer";
 import Pet, { useMood } from "./Pet.tsx";
 import AgentCard from "./AgentCard";
+import type { AgentSettingsView } from "./agentSettings";
 import ChatMenu from "./ChatMenu";
 import ChatWelcome from "./ChatWelcome";
 import { activeLabel } from "./presence";
@@ -33,9 +34,8 @@ interface Props {
   onChange: (value: Resource) => void;
   onBusy: (value: boolean) => void;
   onEditPet: () => void;
-  onEditPersona: () => void;
-  onRename: () => void;
-  onDeleteAgent: () => void;
+  /** Opens Settings › Your agent, or one part of it such as memories. */
+  onOpenAgentSettings: (view?: AgentSettingsView) => void;
   onAgentName?: (name: string) => void;
   heartbeatPulsing?: boolean;
   onHeartbeatPulsing?: (pulsing: boolean) => void;
@@ -111,9 +111,7 @@ export default function Chat({
   onChange,
   onBusy,
   onEditPet,
-  onEditPersona,
-  onRename,
-  onDeleteAgent,
+  onOpenAgentSettings,
   onAgentName,
   heartbeatPulsing,
   onHeartbeatPulsing,
@@ -559,23 +557,17 @@ export default function Chat({
       mood={mood}
       presence={working && statusLine ? statusLine.text : activeLabel(saved)}
       onClose={closeCard}
-      personaDisabled={!ready.storage || blocked}
-      onEditPersona={() => {
+      onOpenSettings={() => {
         setCard(false);
-        onEditPersona();
+        onOpenAgentSettings();
+      }}
+      onSeeMemories={() => {
+        setCard(false);
+        onOpenAgentSettings("memories");
       }}
       onEditPet={() => {
         setCard(false);
         onEditPet();
-      }}
-      agentDisabled={!ready.storage || blocked}
-      onRename={() => {
-        setCard(false);
-        onRename();
-      }}
-      onDelete={() => {
-        setCard(false);
-        onDeleteAgent();
       }}
     />
   );

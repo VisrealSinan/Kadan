@@ -584,7 +584,6 @@ export default function DirectChat({
       presence={cardPresence}
       onClose={closeCard}
       onEditPet={canEditPet ? openPetEditor : undefined}
-      showCall={false}
       note={
         directAgent?.description ||
         `Private chat with ${displayName}. Only you and ${displayName} can see these messages.`

@@ -8,11 +8,12 @@ const source = ts.transpileModule(
   readFileSync(new URL("./PersonaEditor.tsx", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
 ).outputText;
+const plain = value => JSON.parse(JSON.stringify(value));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function openEditor(responses = []) {
+async function openEditor(routes) {
   const slots = [], effects = [], requests = [];
-  let cursor = 0, tree, closed = 0;
+  let cursor = 0, tree;
   const react = {
     useState(initial) {
       const index = cursor++;
@@ -28,134 +29,138 @@ async function openEditor(responses = []) {
     useEffect(effect, dependencies) {
       const index = cursor++;
       const previous = slots[index];
-      if (!previous || dependencies.some((value, i) => value !== previous.dependencies[i])) {
+      if (!dependencies || !previous || dependencies.some((value, i) => value !== previous.dependencies[i])) {
         const slot = slots[index] = { dependencies };
         effects.push(() => { previous?.cleanup?.(); slot.cleanup = effect(); });
       }
     },
   };
+  // useAction from the server pages, kept to its contract: one run at a time, errors kept.
+  const action = { busy: false, error: "" };
+  const respond = (method, path, body) => {
+    requests.push({ method, path, body });
+    const next = routes[`${method} ${path}`]?.shift();
+    if (next instanceof Error) return Promise.reject(next);
+    return Promise.resolve(next);
+  };
   const jsx = (type, props) => ({ type, props });
   const modules = {
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
-    "lucide-react": { Check: "Check", Eye: "Eye", Pencil: "Pencil", X: "X" },
     "./Markdown": { default: "Markdown" },
-    "./ConfirmDialog": { default: "ConfirmDialog" },
     "./ProblemMessage": { default: "ProblemMessage" },
-    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
-    "./api": {
-      agentPath: key => `/agents/${key}`,
-      async api(path, body, method) {
-        requests.push({ path, body, method });
-        const next = responses.shift();
-        if (next instanceof Error) throw next;
-        return next;
-      },
+    "./ui": { Notice: "Notice", Loading: "Loading", Button: "Button" },
+    "../server/api": {
+      kadanPath: key => `/kadan/${key}`,
+      storagePath: key => `/tsuchi/${key}`,
+      formatWhen: () => "today",
+      getJson: path => respond("GET", path),
+      sendJson: (path, method, body) => respond(method, path, body),
+      useAction: () => ({
+        ...action,
+        setError: value => { action.error = value; },
+        async run(work) {
+          action.busy = true;
+          action.error = "";
+          try { return await work(); } catch (error) { action.error = error; } finally { action.busy = false; }
+        },
+      }),
     },
   };
   const exports = {};
   runInNewContext(source, {
-    exports,
+    exports, AbortController,
     require: name => { assert.ok(name in modules, name); return modules[name]; },
   });
-  function render() {
-    cursor = 0;
-    tree = exports.default({ agentKey: "mi", agentName: "Mi", onClose: () => closed++ });
-    effects.splice(0).forEach(effect => effect());
+  async function render() {
+    for (let i = 0; i < 3; i++) {
+      cursor = 0;
+      tree = exports.default({ agentKey: "mi", agentName: "Mi" });
+      effects.splice(0).forEach(effect => effect());
+      await settle();
+    }
   }
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
-  render();
-  await settle();
-  render();
+  await render();
   return {
-    render, requests, elements,
-    closed: () => closed,
+    render, requests, elements, action,
     find: predicate => elements().find(predicate),
+    button: label => elements().find(node => node.type === "Button" && [node.props.children].flat().includes(label)),
+    textarea: () => elements().find(node => node.type === "textarea"),
   };
 }
 
-test("loads the agent's single persona, switches between Write and Preview, and saves via PUT", async () => {
-  const initial = { id: "p1", title: "Mi", markdown: "# Mi\nCalm and brief.", version: 2 };
-  const saved = { ...initial, markdown: "# Mi\nDirect and warm.", version: 3 };
-  const view = await openEditor([initial, saved]);
+const persona = (version, markdown) => ({ id: "p1", title: "Mi", markdown, version });
+const versions = (...rows) => rows.map(([version, markdown]) => ({ version, created_at: "", snapshot: persona(version, markdown) }));
 
-  assert.deepEqual(view.requests[0], { path: "/agents/mi/persona", body: undefined, method: undefined });
-  const textarea = view.find(node => node.type === "textarea");
-  assert.equal(textarea.props.value, "# Mi\nCalm and brief.");
-
-  textarea.props.onChange({ target: { value: "# Mi\nDirect and warm." } });
-  view.render();
-
-  const previewBtn = view.find(node => node.type === "button" && Array.isArray(node.props.children) && node.props.children.includes("Preview"));
-  previewBtn.props.onClick();
-  view.render();
-  assert.equal(view.find(node => node.type === "Markdown").props.children, "# Mi\nDirect and warm.");
-
-  const form = view.find(node => node.type === "form");
-  await form.props.onSubmit({ preventDefault() {} });
-  view.render();
-  assert.deepEqual(JSON.parse(JSON.stringify(view.requests[1])), {
-    path: "/agents/mi/persona",
-    body: { markdown: "# Mi\nDirect and warm.", expected_version: 2 },
-    method: "PUT",
+test("shows Personality with its hint, a plain text box and Save, with no Write, Preview or counter", async () => {
+  const view = await openEditor({
+    "GET /kadan/mi/persona": [persona(2, "Calm and brief.")],
+    "GET /tsuchi/mi/resources/p1/versions": [versions([2, "Calm and brief."])],
   });
-  assert.equal(view.find(node => node.props?.role === "status").props.children, "Saved");
+  const label = view.find(node => node.props?.className === "persona-label");
+  assert.equal(label.props.children[0], "Personality");
+  assert.deepEqual(plain(label.props.children[1].props.children), ["How ", "Mi", " acts and talks."]);
+  assert.equal(view.textarea().props.value, "Calm and brief.");
+  assert.equal(view.button("Save").props.disabled, true);
+  assert.equal(view.elements().some(node => ["Write", "Preview"].some(word => [node.props?.children].flat().includes(word))), false);
+  assert.equal(view.find(node => node.type === "details"), undefined);
 });
 
-test("conflict reload shows the latest saved version without discarding the draft", async () => {
-  const initial = { id: "p1", title: "Mi", markdown: "Original", version: 1 };
-  const remote = { id: "p1", title: "Mi", markdown: "Updated elsewhere", version: 2 };
-  const view = await openEditor([initial, new Error("Version conflict"), remote]);
-
-  view.find(node => node.type === "textarea").props.onChange({ target: { value: "My draft" } });
-  view.render();
-  await view.find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
-  view.render();
-
-  const problem = view.find(node => node.props?.className === "persona-problem");
-  assert.equal(view.elements(problem).find(node => node.type === "ProblemMessage").props.error.cause.message, "Version conflict");
-  const reloadBtn = view.elements(problem).find(node => node.type === "button");
-  reloadBtn.props.onClick();
-  await settle();
-  view.render();
-
-  assert.equal(view.find(node => node.type === "textarea").props.value, "My draft");
-  assert.equal(view.find(node => node.type === "Markdown").props.children, "Updated elsewhere");
+test("saving sends the text with the loaded version and says Saved.", async () => {
+  const view = await openEditor({
+    "GET /kadan/mi/persona": [persona(2, "Calm."), persona(3, "Warm.")],
+    "GET /tsuchi/mi/resources/p1/versions": [versions([2, "Calm."]), versions([3, "Warm."], [2, "Calm."])],
+    "PUT /kadan/mi/persona": [persona(3, "Warm.")],
+  });
+  view.textarea().props.onChange({ target: { value: "Warm." } });
+  await view.render();
+  assert.equal(view.button("Undo changes").type, "Button");
+  await view.button("Save").props.onClick();
+  await view.render();
+  assert.deepEqual(plain(view.requests.find(request => request.method === "PUT").body), { markdown: "Warm.", expected_version: 2 });
+  assert.equal(view.find(node => node.type === "Notice").props.children, "Saved.");
+  assert.equal(view.textarea().props.value, "Warm.");
+  assert.equal(view.button("Undo changes"), undefined);
 });
 
-test("closing with unsaved edits asks with the confirmation dialog before discarding", async () => {
-  const initial = { id: "p1", title: "Mi", markdown: "Original", version: 1 };
-  const view = await openEditor([initial]);
-  const dialog = () => view.find(node => node.type === "ConfirmDialog");
-  const closeButton = () => view.find(node => node.type === "button" && node.props["aria-label"] === "Close persona editor");
-
-  view.find(node => node.type === "textarea").props.onChange({ target: { value: "Edited" } });
-  view.render();
-  closeButton().props.onClick();
-  view.render();
-  assert.equal(view.closed(), 0);
-  assert.equal(dialog().props.title, "Discard changes to Mi's personality?");
-  assert.equal(dialog().props.message, "Your changes won't be saved.");
-  assert.equal(dialog().props.confirm, "Discard");
-
-  dialog().props.onClose();
-  view.render();
-  assert.equal(dialog(), undefined);
-  assert.equal(view.closed(), 0);
-
-  closeButton().props.onClick();
-  view.render();
-  await dialog().props.onConfirm();
-  assert.equal(view.closed(), 1);
+test("a save that loses to a change made elsewhere reloads quietly, keeps the draft, and Try again saves on top", async () => {
+  const view = await openEditor({
+    "GET /kadan/mi/persona": [persona(1, "Original"), persona(2, "Changed elsewhere"), persona(3, "My draft")],
+    "GET /tsuchi/mi/resources/p1/versions": [versions([1, "Original"]), versions([2, "b"], [1, "a"]), versions([3, "c"])],
+    "PUT /kadan/mi/persona": [new Error("Version conflict"), persona(3, "My draft")],
+  });
+  view.textarea().props.onChange({ target: { value: "My draft" } });
+  await view.render();
+  await view.button("Save").props.onClick();
+  await view.render();
+  assert.equal(view.textarea().props.value, "My draft");
+  const problem = view.elements().filter(node => node.type === "ProblemMessage").map(node => node.props.error).find(Boolean);
+  assert.equal(problem.cause.message, "Version conflict");
+  assert.equal(view.elements().some(node => [node.props?.children].flat().includes("Load latest for comparison")), false);
+  await problem.retry();
+  const puts = view.requests.filter(request => request.method === "PUT");
+  assert.deepEqual(plain(puts.at(-1).body), { markdown: "My draft", expected_version: 2 });
 });
 
-test("closing without edits closes right away", async () => {
-  const view = await openEditor([{ id: "p1", title: "Mi", markdown: "Original", version: 1 }]);
-  view.find(node => node.type === "button" && node.props["aria-label"] === "Close persona editor").props.onClick();
-  assert.equal(view.closed(), 1);
+test("earlier versions sit in a collapsed list and Restore brings one back", async () => {
+  const view = await openEditor({
+    "GET /kadan/mi/persona": [persona(3, "Now"), persona(4, "Before")],
+    "GET /tsuchi/mi/resources/p1/versions": [versions([2, "Before"], [3, "Now"]), versions([4, "Before"])],
+    "POST /tsuchi/mi/resources/p1/versions/2/restore": [{}],
+  });
+  const details = view.find(node => node.type === "details");
+  assert.equal(details.props.open, undefined);
+  assert.equal(view.elements(details).find(node => node.type === "summary").props.children, "Earlier versions");
+  const restore = view.elements(details).filter(node => node.type === "Button" && node.props.children === "Restore");
+  assert.equal(restore.length, 1);
+  await restore[0].props.onClick();
+  await view.render();
+  assert.deepEqual(plain(view.requests.find(request => request.method === "POST").body), { expected_version: 3 });
+  assert.equal(view.find(node => node.type === "Notice").props.children, "Restored version 2.");
+  assert.equal(view.textarea().props.value, "Before");
 });

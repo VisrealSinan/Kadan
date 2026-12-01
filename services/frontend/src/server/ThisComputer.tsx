@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { FolderOpen, Play, RefreshCw, Square } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { ChevronRight, FolderOpen } from "lucide-react";
 import {
   getHostLogs,
   getHostStatus,
@@ -13,26 +13,72 @@ import {
   type HostSettings,
   type HostStatus,
 } from "../kadan/desktop";
+import ConfirmDialog from "../kadan/ConfirmDialog";
 import { retryable } from "../kadan/problem";
 import ProblemMessage, { ProblemDetails } from "../kadan/ProblemMessage";
-import { Loading, StatusPill, type StatusTone } from "../kadan/ui";
+import { Button, Choice, Loading, Notice, StatusPill, type StatusTone } from "../kadan/ui";
+
+/** Plain names for the parts of Kadan, by the id the desktop app reports. */
+export const PART_NAME: Record<HostService["id"], string> = {
+  api: "Main service",
+  runner: "AI agent",
+  worker: "AI models",
+};
 
 const PHASE: Record<HostService["phase"], { tone: StatusTone; label: string }> = {
   running: { tone: "ok", label: "Running" },
-  starting: { tone: "busy", label: "Starting" },
+  starting: { tone: "busy", label: "Starting…" },
   stopped: { tone: "muted", label: "Stopped" },
-  error: { tone: "problem", label: "Problem" },
+  error: { tone: "problem", label: "Not working" },
 };
 
 /** One line for the whole computer: running, starting, stopped or in trouble. */
 export function hostSummary(status: HostStatus["status"]): { tone: StatusTone; label: string } {
   const phases = status.services.map((service) => service.phase);
-  if (phases.includes("error")) return { tone: "problem", label: "Something needs attention" };
-  if (phases.includes("starting")) return { tone: "busy", label: "Starting…" };
-  if (status.running && phases.every((phase) => phase === "running")) return { tone: "ok", label: "Running on this computer" };
-  if (!status.running) return { tone: "muted", label: "Stopped" };
-  return { tone: "busy", label: "Starting…" };
+  if (phases.includes("error")) return { tone: "problem", label: "Part of Kadan isn't working" };
+  if (!status.running) return { tone: "muted", label: "Kadan is stopped" };
+  if (phases.every((phase) => phase === "running")) return { tone: "ok", label: "Kadan is running on this computer" };
+  return { tone: "busy", label: "Kadan is starting…" };
 }
+
+/** The last part of a folder path, for showing a folder by name. */
+export function folderName(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
+  const name = trimmed.split(/[\\/]/).pop() ?? "";
+  return name || path.trim();
+}
+
+/**
+ * A collapsed area whose contents only load once it is opened, so closed areas don't
+ * keep checking Kadan in the background.
+ */
+export function Collapsible({ title, hint, className, children }: {
+  title: string;
+  hint?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className={`advanced-collapsible ${className ?? ""}`} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        <ChevronRight size={16} aria-hidden="true" className="advanced-chevron" />
+        <span className="settings-setting-text">
+          <strong>{title}</strong>
+          {hint && <span className="field-hint">{hint}</span>}
+        </span>
+      </summary>
+      {open && <div className="advanced-collapsible-body">{children}</div>}
+    </details>
+  );
+}
+
+const LOG_SOURCES = [
+  { value: "", label: "Everything" },
+  { value: "api", label: PART_NAME.api },
+  { value: "runner", label: PART_NAME.runner },
+  { value: "worker", label: PART_NAME.worker },
+];
 
 function Logs() {
   const [service, setService] = useState("");
@@ -47,115 +93,214 @@ function Logs() {
     return () => clearInterval(timer);
   }, [load]);
   return (
-    <details className="srv-card srv-advanced">
-      <summary>
-        <span>
-          <strong>Logs</strong>
-          <small>What Kadan’s services have printed recently. Useful when something goes wrong.</small>
-        </span>
-      </summary>
-      <div className="srv-advanced-body">
-        <div className="choice" role="group" aria-label="Show logs from">
-          {[["", "Everything"], ["api", "Main service"], ["runner", "Agent"], ["worker", "AI models"]].map(([value, label]) => (
-            <button key={value} className={service === value ? "selected" : ""} aria-pressed={service === value}
-              onClick={() => setService(value)}>{label}</button>
-          ))}
-        </div>
-        <ProblemMessage error={error} onRetry={load} />
-        <pre className="srv-logs" aria-live="off">
-          {logs?.length ? logs.slice(-300).map((entry) => `${entry.service}: ${entry.line}`).join("\n") : "Nothing yet."}
-        </pre>
-      </div>
-    </details>
+    <>
+      <Choice label="Show logs from" value={service} options={LOG_SOURCES} onChange={setService} />
+      <ProblemMessage error={error} onRetry={load} />
+      <pre className="advanced-logs" aria-live="off">
+        {logs?.length ? logs.slice(-300).map((entry) => `${entry.service}: ${entry.line}`).join("\n") : "No logs to show."}
+      </pre>
+    </>
   );
 }
 
-function SettingsForm({ settings, running, onSaved }: { settings: HostSettings; running: boolean; onSaved: () => void }) {
-  const [draft, setDraft] = useState(settings);
-  const [busy, setBusy] = useState(false);
+/** The two start-up choices most people care about. Each one saves as soon as it changes. */
+function StartupChoices({ settings, onSaved }: { settings: HostSettings; onSaved: () => void }) {
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>("");
-  const [notice, setNotice] = useState("");
-  const changed = JSON.stringify(draft) !== JSON.stringify(settings);
-  const needsRestart = draft.server_port !== settings.server_port
-    || draft.bind_all_interfaces !== settings.bind_all_interfaces
-    || draft.data_dir !== settings.data_dir;
 
-  async function save() {
-    setBusy(true);
+  async function save(change: Partial<HostSettings>) {
+    setSaving(true);
     setError("");
-    setNotice("");
     try {
-      await saveHostSettings(draft, running && needsRestart);
-      setNotice(running && needsRestart ? "Saved. Kadan restarted with the new settings." : "Saved.");
+      await saveHostSettings({ ...settings, ...change }, false);
       onSaved();
     } catch (failure) {
-      setError(failure);
+      setError(retryable(failure, () => void save(change)));
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   }
 
   return (
-    <section className="srv-card srv-editor">
-      <header className="srv-card-head">
-        <h2>Server settings</h2>
-        <p>How Kadan runs on this computer.</p>
-      </header>
-      <label className="srv-check">
-        <input type="checkbox" checked={draft.bind_all_interfaces} disabled={busy}
-          onChange={(event) => setDraft({ ...draft, bind_all_interfaces: event.target.checked })} />
-        Let other devices on my network use Kadan on this computer
+    <div className="advanced-choices">
+      <label className="switch-row">
+        <span>Open Kadan when I sign in to this computer</span>
+        <input type="checkbox" role="switch" checked={settings.launch_at_login} disabled={saving}
+          onChange={(event) => void save({ launch_at_login: event.target.checked })} />
       </label>
-      <label className="srv-check">
-        <input type="checkbox" checked={draft.auto_start_server} disabled={busy}
-          onChange={(event) => setDraft({ ...draft, auto_start_server: event.target.checked })} />
-        Start Kadan’s services when the app opens
+      <label className="switch-row">
+        <span>Start Kadan when I open the app</span>
+        <input type="checkbox" role="switch" checked={settings.auto_start_server} disabled={saving}
+          onChange={(event) => void save({ auto_start_server: event.target.checked })} />
       </label>
-      <label className="srv-check">
-        <input type="checkbox" checked={draft.launch_at_login} disabled={busy}
-          onChange={(event) => setDraft({ ...draft, launch_at_login: event.target.checked })} />
-        Open Kadan when I sign in to this computer
-      </label>
-      <label>
-        Where Kadan keeps its data and AI models
-        <div className="srv-folder">
-          <input value={draft.data_dir} disabled={busy} onChange={(event) => setDraft({ ...draft, data_dir: event.target.value })} />
-          <button type="button" className="button" disabled={busy} onClick={() => {
-            void pickDesktopFolder().then((picked) => picked.path && setDraft({ ...draft, data_dir: picked.path }));
-          }}>
-            <FolderOpen size={14} />
-            Choose…
-          </button>
+      <ProblemMessage error={error} onDismiss={() => setError("")} />
+    </div>
+  );
+}
+
+type MoreFields = Pick<HostSettings, "data_dir" | "bind_all_interfaces" | "server_port">;
+
+/** Data folder, network access and port. Changing any of them restarts Kadan. */
+function MoreOptions({ settings, running, onSaved }: { settings: HostSettings; running: boolean; onSaved: () => void }) {
+  const saved: MoreFields = {
+    data_dir: settings.data_dir,
+    bind_all_interfaces: settings.bind_all_interfaces,
+    server_port: settings.server_port,
+  };
+  const [draft, setDraft] = useState<MoreFields>(saved);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<unknown>("");
+  const [notice, setNotice] = useState("");
+  const [pickError, setPickError] = useState<unknown>("");
+  const changed = draft.data_dir !== saved.data_dir
+    || draft.bind_all_interfaces !== saved.bind_all_interfaces
+    || draft.server_port !== saved.server_port;
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await saveHostSettings({ ...settings, ...draft }, running);
+      setNotice(running ? "Saved. Kadan restarted." : "Saved.");
+      onSaved();
+    } catch (failure) {
+      setError(retryable(failure, () => void save()));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function choose() {
+    setPickError("");
+    try {
+      const picked = await pickDesktopFolder();
+      if (picked.path) setDraft((current) => ({ ...current, data_dir: picked.path as string }));
+    } catch (failure) {
+      setPickError(failure);
+    }
+  }
+
+  return (
+    <div className="advanced-more">
+      <div className="settings-row advanced-option">
+        <div className="settings-setting-text">
+          <strong>Where Kadan keeps its data and AI models</strong>
+          <span className="field-hint advanced-folder" title={draft.data_dir}>
+            <FolderOpen size={14} aria-hidden="true" />
+            {folderName(draft.data_dir)}
+          </span>
         </div>
+        <button type="button" className="button" disabled={saving} onClick={() => void choose()}>Choose folder</button>
+      </div>
+      <ProblemMessage error={pickError} onDismiss={() => setPickError("")} />
+      <label className="switch-row">
+        <span>Let other devices on my network use Kadan</span>
+        <input type="checkbox" role="switch" checked={draft.bind_all_interfaces} disabled={saving}
+          onChange={(event) => setDraft({ ...draft, bind_all_interfaces: event.target.checked })} />
       </label>
-      <label>
-        Port
-        <input type="number" min={1} max={65535} value={draft.server_port} disabled={busy}
+      <label className="settings-row advanced-option">
+        <span className="settings-setting-text"><strong>Port</strong></span>
+        <input className="advanced-port" type="number" min={1} max={65535} value={draft.server_port} disabled={saving}
           onChange={(event) => setDraft({ ...draft, server_port: Number(event.target.value) || 8000 })} />
       </label>
-      <p className="field-hint">
-        Changing the port, the folder or network access restarts Kadan’s services. Moving the folder doesn’t move what’s
-        already saved.
+      <p className="field-hint settings-row-note">
+        Saving restarts Kadan if it's running. Files already saved stay in the old folder.
       </p>
-      <ProblemMessage error={error} onRetry={() => void save()} retrying={busy} />
-      {notice && <p className="field-hint" role="status">{notice}</p>}
-      <div className="form-actions srv-editor-actions">
-        <span className="srv-spacer" />
-        <button disabled={busy || !changed} onClick={() => setDraft(settings)}>Undo changes</button>
-        <button className="primary" disabled={busy || !changed || !draft.data_dir.trim()} onClick={() => void save()}>
-          {busy ? "Saving…" : running && needsRestart ? "Save and restart" : "Save"}
-        </button>
+      <ProblemMessage error={error} retrying={saving} />
+      {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
+      <div className="form-actions">
+        <button type="button" disabled={saving || !changed} onClick={() => setDraft(saved)}>Undo changes</button>
+        <Button variant="primary" busy={saving} disabled={!changed || !draft.data_dir.trim()} onClick={() => void save()}>
+          {running ? "Save and restart" : "Save"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Each part of Kadan with its own restart, plus Stop or Start for all of it. */
+function Parts({ host, busy, act, onStop }: {
+  host: HostStatus;
+  busy: boolean;
+  act: (work: () => Promise<unknown>, which?: string) => Promise<void>;
+  onStop: () => void;
+}) {
+  const running = host.status.running;
+  return (
+    <section className="advanced-group" aria-labelledby="advanced-parts">
+      <h4 id="advanced-parts">Parts of Kadan</h4>
+      <ul className="settings-list">
+        {host.status.services.map((service) => {
+          const name = PART_NAME[service.id] ?? service.label;
+          return (
+            <li key={service.id} className="settings-list-item">
+              <div className="settings-row">
+                <div className="settings-setting-text">
+                  <strong>{name}</strong>
+                  <ProblemDetails detail={service.message} />
+                </div>
+                <div className="settings-row-actions">
+                  <StatusPill tone={PHASE[service.phase].tone}>{PHASE[service.phase].label}</StatusPill>
+                  <Button aria-label={`Restart ${name}`} disabled={busy || !running}
+                    onClick={() => void act(() => restartHostService(service.id))}>
+                    Restart
+                  </Button>
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="form-actions advanced-parts-actions">
+        {running
+          ? <Button variant="danger" disabled={busy} onClick={onStop}>Stop Kadan</Button>
+          : <Button disabled={busy} onClick={() => void act(startHost)}>Start Kadan</Button>}
       </div>
     </section>
   );
 }
 
-/** Kadan's services on this computer, when the Kadan app hosts them. */
-export default function ThisComputer() {
+function Hardware({ hardware }: { hardware: HostStatus["hardware"] }) {
+  const gpus = hardware.gpus.map((card) => card.name).join(", ");
+  return (
+    <section className="advanced-group" aria-labelledby="advanced-hardware">
+      <h4 id="advanced-hardware">This computer</h4>
+      <dl className="advanced-facts">
+        <div><dt>Name</dt><dd>{hardware.hostname}</dd></div>
+        <div>
+          <dt>Graphics card</dt>
+          <dd>{gpus || "No graphics card found. AI models may run slowly or fail to run."}</dd>
+        </div>
+      </dl>
+    </section>
+  );
+}
+
+/** The collapsed Troubleshooting area. */
+export function Troubleshooting({ children }: { children: ReactNode }) {
+  return (
+    <section className="page-card settings-card advanced-troubleshooting">
+      <Collapsible title="Troubleshooting" hint="Restart parts of Kadan or see what the AI models did.">
+        {children}
+      </Collapsible>
+    </section>
+  );
+}
+
+/**
+ * Kadan on this computer, as the Kadan app runs it: one status line with Restart, the
+ * start-up choices, More options, and Troubleshooting (which also shows `troubleshooting`).
+ */
+export default function ThisComputer({ onOpenServerSettings, troubleshooting }: {
+  onOpenServerSettings?: () => void;
+  troubleshooting: ReactNode;
+}) {
   const [host, setHost] = useState<HostStatus | null>(null);
   const [error, setError] = useState<unknown>("");
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [confirmStop, setConfirmStop] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -168,95 +313,88 @@ export default function ThisComputer() {
     return () => { alive = false; clearInterval(timer); };
   }, [refresh]);
 
-  async function act(work: () => Promise<unknown>) {
-    setBusy(true);
+  const reload = () => setRefresh((value) => value + 1);
+
+  async function act(work: () => Promise<unknown>, which = "part") {
+    setBusyAction(which);
     setError("");
     try {
       await work();
     } catch (failure) {
-      setError(retryable(failure, () => void act(work)));
+      setError(retryable(failure, () => void act(work, which)));
     } finally {
-      setBusy(false);
-      setRefresh((value) => value + 1);
+      setBusyAction("");
+      reload();
     }
   }
+  const busy = busyAction !== "";
 
   if (!host) {
-    return error
-      ? <ProblemMessage error={error} onRetry={() => setRefresh((value) => value + 1)} />
-      : <Loading>Checking this computer…</Loading>;
+    return (
+      <>
+        {error
+          ? <ProblemMessage error={error} onRetry={reload} />
+          : <Loading>Checking this computer…</Loading>}
+        <Troubleshooting>{troubleshooting}</Troubleshooting>
+      </>
+    );
   }
 
   if (host.mode === "connect") {
     return (
-      <section className="srv-card">
-        <header className="srv-card-head">
-          <h2>This computer</h2>
-          <p>
-            Kadan on this computer uses another computer’s services, so nothing heavy runs here. To run Kadan here
-            instead, open <strong>Settings</strong> in Kadan and choose <strong>This computer</strong> under Kadan Server.
-          </p>
-        </header>
-      </section>
+      <>
+        <section className="page-card settings-card">
+          <div className="settings-row advanced-status">
+            <p className="settings-elsewhere-text">Kadan is running on another computer.</p>
+            {onOpenServerSettings && <Button onClick={onOpenServerSettings}>Change where Kadan runs</Button>}
+          </div>
+        </section>
+        <Troubleshooting>{troubleshooting}</Troubleshooting>
+      </>
     );
   }
 
   const summary = hostSummary(host.status);
-  const gpu = host.hardware.gpus.map((card) => card.name).join(", ");
+  const running = host.status.running;
+  const { data_dir, bind_all_interfaces, server_port } = host.settings;
   return (
     <>
-      <section className="srv-card">
-        <header className="srv-card-head srv-card-head-row">
-          <div>
-            <h2>This computer</h2>
-            <p>{host.hardware.hostname}{gpu ? ` · ${gpu}` : " · no graphics card found, so AI models run slowly or not at all"}</p>
-          </div>
-          <StatusPill tone={summary.tone}>{summary.label}</StatusPill>
-        </header>
+      <section className="page-card settings-card" aria-labelledby="advanced-status">
+        <div className="settings-row advanced-status">
+          <h3 id="advanced-status" className="advanced-status-title" aria-live="polite">
+            <StatusPill tone={summary.tone}>{summary.label}</StatusPill>
+          </h3>
+          <Button variant="primary" busy={busyAction === "main"} disabled={busy} onClick={() => void act(startHost, "main")}>
+            {running ? "Restart" : "Start"}
+          </Button>
+        </div>
         {!host.status.python_runtime_found && (
-          <p className="error" role="alert">Part of Kadan is missing from this installation, so it can’t run here. Reinstall Kadan.</p>
+          <ProblemMessage error="Part of Kadan is missing. Reinstall Kadan." />
         )}
         <ProblemMessage error={error} onDismiss={() => setError("")} />
-        <ul className="srv-model-list">
-          {host.status.services.map((service) => (
-            <li key={service.id} className="srv-model">
-              <div className="srv-model-text">
-                <strong>{service.label}</strong>
-                <ProblemDetails detail={service.message} />
-              </div>
-              <div className="srv-model-side srv-row-actions">
-                <StatusPill tone={PHASE[service.phase].tone}>{PHASE[service.phase].label}</StatusPill>
-                <button className="button" aria-label={`Restart ${service.label}`} title="Restart"
-                  disabled={busy || !host.status.running} onClick={() => void act(() => restartHostService(service.id))}>
-                  <RefreshCw size={14} />
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-        <div className="form-actions srv-editor-actions">
-          {host.status.running ? (
-            <button className="button danger" disabled={busy} onClick={() => void act(stopHost)}>
-              <Square size={14} />
-              Stop Kadan’s services
-            </button>
-          ) : (
-            <button className="primary" disabled={busy} onClick={() => void act(startHost)}>
-              <Play size={14} />
-              Start Kadan’s services
-            </button>
-          )}
-          {host.status.running && (
-            <button disabled={busy} onClick={() => void act(startHost)}>
-              <RefreshCw size={14} />
-              Restart everything
-            </button>
-          )}
-        </div>
+        <StartupChoices settings={host.settings} onSaved={reload} />
+        <Collapsible title="More options" className="advanced-more-options">
+          <MoreOptions key={`${data_dir}|${bind_all_interfaces}|${server_port}`} settings={host.settings} running={running}
+            onSaved={reload} />
+        </Collapsible>
       </section>
-      <SettingsForm key={JSON.stringify(host.settings)} settings={host.settings} running={host.status.running}
-        onSaved={() => setRefresh((value) => value + 1)} />
-      <Logs />
+      <Troubleshooting>
+        <Parts host={host} busy={busy} act={act} onStop={() => setConfirmStop(true)} />
+        <Collapsible title="Logs" hint="Recent messages from Kadan.">
+          <Logs />
+        </Collapsible>
+        <Hardware hardware={host.hardware} />
+        {troubleshooting}
+      </Troubleshooting>
+      {confirmStop && (
+        <ConfirmDialog
+          title="Stop Kadan?"
+          message="Chat and tasks stop working until you start Kadan again."
+          confirm="Stop"
+          onConfirm={async () => { try { await stopHost(); } finally { reload(); } }}
+          onClose={() => setConfirmStop(false)}
+        />
+      )}
     </>
   );
 }

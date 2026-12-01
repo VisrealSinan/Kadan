@@ -9,6 +9,7 @@ import {
   CornerUpLeft,
   Copy,
   KeyRound,
+  MoreHorizontal,
   Palette,
   Pause,
   Pencil,
@@ -17,6 +18,7 @@ import {
   RefreshCw,
   Settings,
   ShieldOff,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -32,8 +34,11 @@ import {
   isAwaitingReply,
   isParticipantActive,
   messageSnippet,
+  participantProblem,
   participantStatusBadge,
   pluginReadinessSummary,
+  replyHint,
+  replyTargets,
   resolveTaggedParticipantIds,
   turnCapNotice,
   TURN_PAUSED,
@@ -51,6 +56,8 @@ import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import { retryable } from "./problem";
 import { Notice, StatusPill } from "./ui";
 import ChatComposer, { useUndoDiscard } from "./ChatComposer";
+import { busyLabel } from "./confirmLabels";
+import { usePopover } from "./popover";
 import Pet, { useMood } from "./Pet.tsx";
 import { ParticipantAvatar, UserAvatar } from "./PetAvatar";
 import { useAgentPet, usePetRefJob } from "./PetContext";
@@ -65,7 +72,7 @@ interface Props {
   agentName: string;
   status: Status | null;
   profile: UserProfile;
-  /** Open the Participants & Connections drawer immediately (e.g. returning from Remote access setup). */
+  /** Open the People & agents drawer immediately (e.g. returning from Remote access setup). */
   initialDrawerOpen?: boolean;
   /** Every snapshot shown here; the sidebar uses it for members and unread state. */
   heartbeat?: AgentHeartbeatView | null;
@@ -138,7 +145,6 @@ function formatFullTime(value: string): string {
 
 export default function GroupChat({
   agentKey,
-  agentName,
   status,
   profile,
   initialDrawerOpen = false,
@@ -206,6 +212,11 @@ export default function GroupChat({
   const [checkingReadiness, setCheckingReadiness] = useState(false);
   const [confirmNewCode, setConfirmNewCode] = useState<GroupChatParticipant | null>(null);
   const discardedMessage = useUndoDiscard<PendingGroupChatMessage>(restorePending);
+  // Set when the person chose to send without asking anyone to reply.
+  const [noReply, setNoReply] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const [confirmCloseCode, setConfirmCloseCode] = useState(false);
 
   const activeRef = useRef(true);
   const storageReady = status?.tsuchi.state !== "unavailable";
@@ -215,6 +226,7 @@ export default function GroupChat({
   const messagesById = new Map(messages.map((item) => [item.id, item]));
   const mentionHandles = new Set(participants.map((item) => item.handle.toLowerCase()));
   const directAgent = direct ? participantsById.get(directParticipantId) ?? null : null;
+  const editingParticipant = editingId ? participantsById.get(editingId) ?? null : null;
   // In a private chat the agent always replies; in the room only Kadan's agent is tracked.
   const replier = direct
     ? directAgent && isParticipantActive(directAgent) ? directAgent : undefined
@@ -248,9 +260,12 @@ export default function GroupChat({
   const safeMentionIndex =
     mentionCandidates.length > 0 ? mentionIndex % mentionCandidates.length : 0;
 
+  const taggedIds = direct ? [] : resolveTaggedParticipantIds(draft, selectedTags, participants);
+  // With nobody tagged, the main agent replies unless the person turned that off.
   const effectiveTags = direct
     ? [directParticipantId]
-    : resolveTaggedParticipantIds(draft, selectedTags, participants);
+    : replyTargets(taggedIds, replier?.id ?? null, noReply);
+  const typedTags = !direct && resolveTaggedParticipantIds(draft, [], participants).length > 0;
   const capBanner = snapshot ? turnCapNotice(snapshot.room) : null;
 
   const scrollToLatest = useCallback(() => {
@@ -377,6 +392,10 @@ export default function GroupChat({
   }
 
   function toggleParticipantChip(participant: GroupChatParticipant) {
+    if (!taggedIds.includes(participant.id) && effectiveTags.includes(participant.id)) {
+      setNoReply(true);
+      return;
+    }
     setSelectedTags((prev) =>
       prev.includes(participant.id)
         ? prev.filter((id) => id !== participant.id)
@@ -409,6 +428,7 @@ export default function GroupChat({
   function editPending(payload: PendingGroupChatMessage) {
     setDraft(payload.content);
     setSelectedTags(payload.handoff_to_participant_ids);
+    setNoReply(payload.handoff_to_participant_ids.length === 0);
     setReplyTo(
       payload.reply_to_message_id ? messagesById.get(payload.reply_to_message_id) ?? null : null,
     );
@@ -447,6 +467,7 @@ export default function GroupChat({
       setPendingOutbox(null);
       setDraft("");
       setSelectedTags([]);
+      setNoReply(false);
       setReplyTo(null);
       setMention(null);
       setMessages((prev) => {
@@ -504,6 +525,8 @@ export default function GroupChat({
       if (!activeRef.current) return;
       setNewName("");
       setNewDescription("");
+      setAdding(false);
+      setCodeCopied(false);
       setCredential({
         participantName: created.participant.display_name,
         handle: created.participant.handle,
@@ -511,13 +534,24 @@ export default function GroupChat({
         bearerToken: created.bearer_token,
         rotated: false,
       });
-      setNotice(`Added ${created.participant.display_name}. Copy its connection key now. It won't be shown again.`);
       await refresh(true);
     } catch (e) {
       if (activeRef.current) setError(e);
     } finally {
       if (activeRef.current) setManaging(false);
     }
+  }
+
+  function closeAdding() {
+    if (managing) return;
+    setAdding(false);
+    setError("");
+  }
+
+  function closeCode() {
+    setConfirmCloseCode(false);
+    setCredential(null);
+    setCodeCopied(false);
   }
 
   async function handleUpdateParticipant(
@@ -546,6 +580,7 @@ export default function GroupChat({
       );
       if (!activeRef.current) return;
       if (updated.bearer_token) {
+        setCodeCopied(false);
         setCredential({
           participantName: updated.participant.display_name,
           handle: updated.participant.handle,
@@ -589,6 +624,7 @@ export default function GroupChat({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedField(field);
+      if (field === "token") setCodeCopied(true);
       setTimeout(() => {
         if (activeRef.current) setCopiedField((prev) => (prev === field ? null : prev));
       }, 2000);
@@ -708,7 +744,7 @@ export default function GroupChat({
           onClick={() => setDrawerOpen((open) => !open)}
         >
           <Users size={16} />
-          Participants & Connections
+          People & agents
         </button>
       </header>
       )}
@@ -764,20 +800,17 @@ export default function GroupChat({
             ) : !messages.length ? (
               <div className="group-chat-empty">
                 <Pet sheet={petSheet} state={petMood === "idle" ? "waving" : petMood} size={72} />
-                <h2>Start a shared conversation</h2>
+                <h2>Say hello to the group</h2>
                 <p className="quiet">
-                  Tag {agentName} or an external agent below to ask them to reply. Messages without
-                  a tag stay in the room without waking any agent.
+                  {replier
+                    ? `Your messages ask ${replier.display_name} to reply by default. Type @ to ask another agent.`
+                    : "Type @ to ask an agent to reply."}
                 </p>
               </div>
             ) : (
               groupChatRows(messages).map(({ message: msg, startsBlock, dayLabel }) => {
                 const { isUser, isKadan, avatar, name, seed } = senderOf(msg);
                 const repliedTo = msg.reply_to_message_id ? messagesById.get(msg.reply_to_message_id) : null;
-                const handoffTargets = msg.handoff_to_participant_ids.map((id) => {
-                  const target = participantsById.get(id);
-                  return target ? `@${target.handle}` : "@agent";
-                });
                 return (
                   <div key={msg.id} className="gc-row">
                     {dayLabel && (
@@ -837,7 +870,7 @@ export default function GroupChat({
                             <strong className="gc-name">{name}</strong>
                             {!isUser && (
                               <StatusPill tone={isKadan ? "ok" : "muted"}>
-                                {isKadan ? "Kadan" : "External"}
+                                {isKadan ? "Kadan" : "Outside agent"}
                               </StatusPill>
                             )}
                             <time className="gc-time" dateTime={msg.created_at} title={formatFullTime(msg.created_at)}>
@@ -848,14 +881,8 @@ export default function GroupChat({
                         <div className="gc-message-content">
                           <Markdown mentions={mentionHandles}>{msg.content}</Markdown>
                         </div>
-                        {(handoffTargets.length > 0 || msg.handoff_suppressed) && (
+                        {msg.handoff_suppressed && (
                           <footer className="gc-message-foot">
-                            {handoffTargets.length > 0 && (
-                              <span className="gc-handoff-chip">
-                                {isUser ? "Tagged " : "Handed off to "}
-                                {handoffTargets.join(", ")}
-                              </span>
-                            )}
                             {msg.handoff_suppressed && (
                               <span className="gc-handoff-chip suppressed">
                                 {TURN_PAUSED}
@@ -895,7 +922,7 @@ export default function GroupChat({
               placeholder={
                 direct
                   ? `Message ${directAgent?.display_name ?? "this agent"}`
-                  : "Write a message… use @ to tag an agent or click a chip above"
+                  : "Message the group"
               }
               value={draft}
               onChange={updateDraft}
@@ -933,7 +960,9 @@ export default function GroupChat({
                   setReplyTo(null);
                 }
               }}
-              problem={<ProblemMessage error={error} about={{ item: "chat" }} onDismiss={() => setError("")} />}
+              problem={!adding && !editingId && !credential && (
+                <ProblemMessage error={error} about={{ item: "chat" }} onDismiss={() => setError("")} />
+              )}
               unsent={pendingOutbox && !sending ? {
                 content: pendingOutbox.content,
                 onRetry: () => void submitMessage(pendingOutbox),
@@ -963,14 +992,13 @@ export default function GroupChat({
                         >
                           <ParticipantAvatar participant={participant} size={18} />
                           <span>{participant.display_name}</span>
-                          <small>@{participant.handle}</small>
                         </button>
                       );
                     })}
                   </div>
                 )}
                 {mention && mentionCandidates.length > 0 && (
-                  <ul className="gc-mention-menu" role="listbox" aria-label="Mention a participant">
+                  <ul className="gc-mention-menu" role="listbox" aria-label="Tag an agent">
                     {mentionCandidates.map((candidate, index) => (
                       <li key={candidate.id} role="option" aria-selected={index === safeMentionIndex}>
                         <button
@@ -1021,27 +1049,38 @@ export default function GroupChat({
                           return target ? <ParticipantAvatar key={id} participant={target} size={18} /> : null;
                         })}
                       </span>
-                      {`${effectiveTags
-                        .map((id) => participantsById.get(id)?.display_name || "agent")
-                        .join(", ")} will be asked to reply`}
+                      {replyHint(effectiveTags.map((id) => participantsById.get(id)?.display_name || "agent"))}
                     </>
                   ) : (
-                    "No one tagged. Your message is posted without asking anyone to reply."
+                    replyHint([])
                   )}
                 </span>
               }
+              more={direct ? undefined : effectiveTags.length > 0 ? [
+                {
+                  label: "Don't ask anyone to reply",
+                  onSelect: () => {
+                    setSelectedTags([]);
+                    setNoReply(true);
+                  },
+                  disabled: typedTags,
+                  title: typedTags ? "Remove the @ tags from your message first." : undefined,
+                },
+              ] : replier ? [
+                { label: `Ask ${replier.display_name} to reply`, onSelect: () => setNoReply(false) },
+              ] : undefined}
             />
           </div>
         </div>
 
         {drawerOpen && (
-          <aside className="group-chat-drawer" aria-label="Participants and connections">
+          <aside className="group-chat-drawer" aria-label="People and agents">
             <header className="gc-drawer-head">
-              <h2>Participants & Connections</h2>
+              <h2>People & agents</h2>
               <button
                 type="button"
                 className="icon"
-                aria-label="Close participants panel"
+                aria-label="Close panel"
                 onClick={() => setDrawerOpen(false)}
               >
                 <X size={16} />
@@ -1049,136 +1088,102 @@ export default function GroupChat({
             </header>
 
             <div className="gc-participants-list">
-              <h3>In this room</h3>
+              <div className="gc-participant-card">
+                <div className="gc-participant-top">
+                  <UserAvatar profile={profile} size={36} />
+                  <div className="gc-participant-name">
+                    <strong>{profile.display_name}</strong>
+                  </div>
+                  <StatusPill>You</StatusPill>
+                  <CardMenu
+                    label={`Options for ${profile.display_name}`}
+                    items={[{ label: "Edit profile", icon: <UserRound size={14} />, onSelect: onEditProfile }]}
+                  />
+                </div>
+              </div>
               {participants.map((participant) => {
                 const badge = participantStatusBadge(participant);
                 const isExternal = participant.kind === "external_agent";
                 const isRevoked = participant.revoked_at !== null;
-                const isEditing = editingId === participant.id;
+                const items: CardMenuItem[] = !isExternal
+                  ? [{ label: "Edit pet", icon: <Palette size={14} />, onSelect: onEditAgentPet }]
+                  : isRevoked
+                    ? []
+                    : [
+                        { label: "Edit pet", icon: <Palette size={14} />, onSelect: () => setPetFor(participant) },
+                        {
+                          label: "Rename",
+                          icon: <Pencil size={14} />,
+                          onSelect: () => {
+                            setError("");
+                            setEditingId(participant.id);
+                            setEditName(participant.display_name);
+                            setEditDescription(participant.description);
+                          },
+                        },
+                        {
+                          label: participant.enabled ? "Pause" : "Resume",
+                          icon: participant.enabled ? <Pause size={14} /> : <Play size={14} />,
+                          onSelect: () =>
+                            void handleUpdateParticipant(
+                              participant,
+                              { enabled: !participant.enabled },
+                              participant.enabled
+                                ? `Paused ${participant.display_name}.`
+                                : `Resumed ${participant.display_name}.`,
+                            ),
+                        },
+                        {
+                          label: "Replace connection code",
+                          icon: <KeyRound size={14} />,
+                          onSelect: () => setConfirmNewCode(participant),
+                        },
+                        {
+                          label: "Disconnect",
+                          icon: <ShieldOff size={14} />,
+                          danger: true,
+                          onSelect: () => setConfirmDisconnect(participant),
+                        },
+                      ];
                 return (
                   <div
                     key={participant.id}
                     className={`gc-participant-card ${isRevoked ? "is-revoked" : ""}`}
                   >
-                    {isEditing ? (
-                      <form
-                        className="gc-edit-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleUpdateParticipant(
-                            participant,
-                            {
-                              display_name: editName.trim(),
-                              description: editDescription.trim(),
-                            },
-                            `Updated ${editName.trim()}.`,
-                          );
-                        }}
+                    <div className="gc-participant-top">
+                      <ParticipantAvatar participant={participant} size={36} />
+                      <div className="gc-participant-name">
+                        <strong>{participant.display_name}</strong>
+                      </div>
+                      <StatusPill
+                        tone={badge.tone}
+                        title={isExternal ? formatLastSeen(participant.last_seen_at) : undefined}
                       >
-                        <input
-                          type="text"
-                          value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          maxLength={200}
-                          required
+                        {badge.label}
+                      </StatusPill>
+                      {items.length > 0 && (
+                        <CardMenu
+                          label={`Options for ${participant.display_name}`}
+                          items={items}
+                          disabled={managing}
                         />
-                        <input
-                          type="text"
-                          value={editDescription}
-                          onChange={(e) => setEditDescription(e.target.value)}
-                          placeholder="Short role description"
-                          maxLength={500}
-                        />
-                        <div className="gc-participant-actions">
-                          <button type="submit" className="primary" disabled={!editName.trim() || managing}>
-                            Save
-                          </button>
-                          <button type="button" onClick={() => setEditingId(null)}>
-                            Cancel
-                          </button>
-                        </div>
-                      </form>
-                    ) : (
-                      <>
-                        <div className="gc-participant-top">
-                          <ParticipantAvatar participant={participant} size={36} />
-                          <div className="gc-participant-name">
-                            <strong>{participant.display_name}</strong>{" "}
-                            <span className="quiet">@{participant.handle}</span>
-                          </div>
-                          <StatusPill tone={badge.tone}>{badge.label}</StatusPill>
-                        </div>
-                        {participant.description && (
-                          <p className="quiet">{participant.description}</p>
-                        )}
-                        <ProblemDetails detail={participant.push_status_detail} />
-                        {isExternal && (
-                          <p className="field-hint">
-                            {formatLastSeen(participant.last_seen_at)}
-                          </p>
-                        )}
-                        {!isExternal && (
-                          <div className="gc-participant-actions">
-                            <button type="button" onClick={onEditAgentPet}>
-                              <Palette size={13} />
-                              Edit pet
-                            </button>
-                          </div>
-                        )}
-                        {isExternal && !isRevoked && (
-                          <div className="gc-participant-actions">
-                            <button type="button" disabled={managing} onClick={() => setPetFor(participant)}>
-                              <Palette size={13} />
-                              Edit pet
-                            </button>
-                            <button
-                              type="button"
-                              disabled={managing}
-                              onClick={() => {
-                                setEditingId(participant.id);
-                                setEditName(participant.display_name);
-                                setEditDescription(participant.description);
-                              }}
-                            >
-                              <Pencil size={13} />
-                              Rename
-                            </button>
-                            <button
-                              type="button"
-                              disabled={managing}
-                              onClick={() =>
-                                void handleUpdateParticipant(
-                                  participant,
-                                  { enabled: !participant.enabled },
-                                  participant.enabled
-                                    ? `Paused ${participant.display_name}.`
-                                    : `Resumed ${participant.display_name}.`,
-                                )
-                              }
-                            >
-                              {participant.enabled ? <Pause size={13} /> : <Play size={13} />}
-                              {participant.enabled ? "Pause" : "Resume"}
-                            </button>
-                            <button type="button" disabled={managing} onClick={() => setConfirmNewCode(participant)}>
-                              <KeyRound size={13} />
-                              Replace connection code
-                            </button>
-                            <button
-                              type="button"
-                              className="button danger"
-                              disabled={managing}
-                              onClick={() => setConfirmDisconnect(participant)}
-                            >
-                              <ShieldOff size={13} />
-                              Disconnect
-                            </button>
-                          </div>
-                        )}
-                      </>
-                    )}
+                      )}
+                    </div>
+                    <ProblemDetails detail={participantProblem(participant)} />
                   </div>
                 );
               })}
+              <button
+                type="button"
+                className="primary gc-add-agent"
+                onClick={() => {
+                  setError("");
+                  setAdding(true);
+                }}
+              >
+                <Plus size={15} />
+                Connect an AI agent
+              </button>
             </div>
 
             {snapshot && (
@@ -1326,106 +1331,169 @@ export default function GroupChat({
               </div>
             )}
 
-            {credential && (
-              <div className="gc-credential-card" role="status">
-                <div className="gc-credential-head">
-                  <strong>
-                    {credential.rotated
-                      ? `New token for ${credential.participantName}`
-                      : `Connect ${credential.participantName} (@${credential.handle})`}
-                  </strong>
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label="Dismiss connection key"
-                    onClick={() => setCredential(null)}
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-                <p className="quiet">
-                  Copy this connection key into your external agent now. For safety, it will not be
-                  shown again.
-                </p>
-                <span className="field-hint">Connection key</span>
-                <div className="gc-copy-row">
-                  <code>{credential.bearerToken}</code>
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label="Copy connection key"
-                    onClick={() => void copyText(credential.bearerToken, "token")}
-                  >
-                    {copiedField === "token" ? <Check size={14} /> : <Copy size={14} />}
-                  </button>
-                </div>
-                {(snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl) && (
-                  <>
-                    <span className="field-hint">Group Chat address</span>
-                    <div className="gc-copy-row">
-                      <code>{snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl}</code>
-                      <button
-                        type="button"
-                        className="icon"
-                        aria-label="Copy Group Chat address"
-                        onClick={() =>
-                          void copyText(
-                            snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl,
-                            "url",
-                          )
-                        }
-                      >
-                        {copiedField === "url" ? <Check size={14} /> : <Copy size={14} />}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
-            <form className="gc-add-form" onSubmit={(e) => void handleAddExternalAgent(e)}>
-              <h3>Add external agent</h3>
-              <label>
-                Display name
-                <input
-                  type="text"
-                  placeholder="e.g. Dot"
-                  maxLength={200}
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  required
-                />
-              </label>
-              <label>
-                Short role description (optional)
-                <input
-                  type="text"
-                  placeholder="e.g. Research & coding teammate"
-                  maxLength={500}
-                  value={newDescription}
-                  onChange={(e) => setNewDescription(e.target.value)}
-                />
-              </label>
-              <button type="submit" className="primary" disabled={!newName.trim() || managing}>
-                <Plus size={15} />
-                Create connection key
-              </button>
-            </form>
-
           </aside>
         )}
       </div>
+      {adding && (
+        <FormDialog labelledBy="gc-add-agent-title" onClose={closeAdding}>
+          <form onSubmit={(e) => void handleAddExternalAgent(e)}>
+            <h2 id="gc-add-agent-title">Connect an AI agent</h2>
+            <label>
+              Name
+              <input
+                type="text"
+                autoFocus
+                maxLength={200}
+                value={newName}
+                disabled={managing}
+                onChange={(e) => setNewName(e.target.value)}
+                required
+              />
+            </label>
+            <label>
+              What it helps with (optional)
+              <input
+                type="text"
+                maxLength={500}
+                value={newDescription}
+                disabled={managing}
+                onChange={(e) => setNewDescription(e.target.value)}
+              />
+            </label>
+            <ProblemMessage error={error} onDismiss={() => setError("")} />
+            <div className="form-actions">
+              <button type="button" disabled={managing} onClick={closeAdding}>Cancel</button>
+              <button type="submit" className="primary" disabled={!newName.trim() || managing}>
+                {managing ? busyLabel("Connect") : "Connect"}
+              </button>
+            </div>
+          </form>
+        </FormDialog>
+      )}
+      {editingParticipant && (
+        <FormDialog labelledBy="gc-rename-title" onClose={() => !managing && setEditingId(null)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!editName.trim()) return;
+              void handleUpdateParticipant(
+                editingParticipant,
+                { display_name: editName.trim(), description: editDescription.trim() },
+                `Saved changes for ${editName.trim()}.`,
+              );
+            }}
+          >
+            <h2 id="gc-rename-title">Rename "{editingParticipant.display_name}"</h2>
+            <label>
+              Name
+              <input
+                type="text"
+                autoFocus
+                maxLength={200}
+                value={editName}
+                disabled={managing}
+                onChange={(e) => setEditName(e.target.value)}
+                required
+              />
+            </label>
+            <label>
+              What it helps with (optional)
+              <input
+                type="text"
+                maxLength={500}
+                value={editDescription}
+                disabled={managing}
+                onChange={(e) => setEditDescription(e.target.value)}
+              />
+            </label>
+            <ProblemMessage error={error} onDismiss={() => setError("")} />
+            <div className="form-actions">
+              <button type="button" disabled={managing} onClick={() => setEditingId(null)}>Cancel</button>
+              <button type="submit" className="primary" disabled={!editName.trim() || managing}>
+                {managing ? busyLabel("Save") : "Save"}
+              </button>
+            </div>
+          </form>
+        </FormDialog>
+      )}
+      {credential && (
+        <FormDialog
+          labelledBy="gc-code-title"
+          className="gc-code-dialog"
+          onClose={() => (codeCopied ? closeCode() : setConfirmCloseCode(true))}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (codeCopied) closeCode();
+              else setConfirmCloseCode(true);
+            }}
+          >
+            <h2 id="gc-code-title">
+              {credential.rotated
+                ? `New connection code for "${credential.participantName}"`
+                : `Connect "${credential.participantName}"`}
+            </h2>
+            <p className="field-hint">
+              Paste this code where {credential.participantName} asks for it in the other app. You'll only see it once.
+            </p>
+            <span className="field-hint">Connection code</span>
+            <div className="gc-copy-row">
+              <code>{credential.bearerToken}</code>
+              <button
+                type="button"
+                aria-label="Copy connection code"
+                onClick={() => void copyText(credential.bearerToken, "token")}
+              >
+                {copiedField === "token" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                {copiedField === "token" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            {(snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl) && (
+              <>
+                <span className="field-hint">Group Chat address</span>
+                <div className="gc-copy-row">
+                  <code>{snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl}</code>
+                  <button
+                    type="button"
+                    aria-label="Copy Group Chat address"
+                    onClick={() =>
+                      void copyText(snapshot?.plugin_readiness?.mcp_url || credential.mcpUrl, "url")
+                    }
+                  >
+                    {copiedField === "url" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    {copiedField === "url" ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </>
+            )}
+            <ProblemMessage error={error} onDismiss={() => setError("")} />
+            <div className="form-actions">
+              <button type="submit" className="primary">Done</button>
+            </div>
+          </form>
+          {confirmCloseCode && (
+            <ConfirmDialog
+              title={`Close without copying the connection code for "${credential.participantName}"?`}
+              message="Once you close this, you'll need a new connection code."
+              confirm="Close"
+              onConfirm={closeCode}
+              onClose={() => setConfirmCloseCode(false)}
+            />
+          )}
+        </FormDialog>
+      )}
       {confirmNewCode && (
         <ConfirmDialog
           title={`Replace the connection code for "${confirmNewCode.display_name}"?`}
-          message={`The current code stops working right away, so paste the new one into ${confirmNewCode.display_name}.`}
+          message="The current code stops working as soon as you replace it."
           confirm="Replace"
           tone="primary"
           onConfirm={() =>
             handleUpdateParticipant(
               confirmNewCode,
               { rotate_token: true },
-              `Copy the new connection code for ${confirmNewCode.display_name} now.`,
+              "",
             )
           }
           onClose={() => setConfirmNewCode(null)}
@@ -1434,7 +1502,7 @@ export default function GroupChat({
       {confirmDisconnect && (
         <ConfirmDialog
           title={`Disconnect "${confirmDisconnect.display_name}"?`}
-          message={`${confirmDisconnect.display_name} can no longer read or post in Group Chat. This can't be undone.`}
+          message={`${confirmDisconnect.display_name} will permanently lose this connection to Group Chat.`}
           confirm="Disconnect"
           onConfirm={() =>
             handleUpdateParticipant(
@@ -1457,5 +1525,86 @@ export default function GroupChat({
         />
       )}
     </section>
+  );
+}
+
+/** A modal form dialog that opens on mount; Escape runs `onClose`. */
+function FormDialog({
+  labelledBy,
+  className = "",
+  onClose,
+  children,
+}: {
+  labelledBy: string;
+  className?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className={`form-dialog ${className}`.trim()}
+      aria-labelledby={labelledBy}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+interface CardMenuItem {
+  label: string;
+  icon: React.ReactNode;
+  onSelect: () => void;
+  danger?: boolean;
+}
+
+/** The "…" menu on a people & agents card. */
+function CardMenu({ label, items, disabled = false }: { label: string; items: CardMenuItem[]; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  const placement = usePopover(open, close, root, 220);
+  return (
+    <div className="gc-card-menu" ref={root}>
+      <button
+        type="button"
+        className="icon"
+        aria-label={label}
+        title="More options"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <MoreHorizontal size={16} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className={`menu is-${placement}`} role="menu">
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              className={item.danger ? "danger" : undefined}
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
