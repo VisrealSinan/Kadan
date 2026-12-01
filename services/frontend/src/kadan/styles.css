@@ -2183,7 +2183,7 @@ main > .notice {
 .space-panel-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  min-height: 30px;
   padding: 0 4px 0 10px;
 }
 .space-panel-head h1 {
@@ -2191,13 +2191,6 @@ main > .notice {
   font-size: 18px;
   font-weight: 650;
   letter-spacing: -0.01em;
-}
-.space-panel-head .icon {
-  width: 30px;
-  height: 30px;
-  min-height: 30px;
-  padding: 0;
-  color: var(--muted);
 }
 .space-panel-nav {
   display: flex;
@@ -2324,43 +2317,32 @@ main > .notice {
 .space-search {
   width: min(340px, 100%);
 }
-.space-create {
+.space-new {
   position: relative;
 }
-.space-create .menu {
+.space-new .menu {
   left: auto;
   right: 0;
 }
 .space-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
 }
-.space-tabs {
-  flex-wrap: nowrap;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+.space-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
 }
-.space-tabs button {
-  flex-shrink: 0;
+.space-filter select {
+  width: auto;
+  min-height: 34px;
 }
 .space-layout {
-  display: flex;
-  gap: 2px;
   margin-left: auto;
-}
-.space-layout .icon {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  padding: 0;
-  border-radius: 999px;
-  color: var(--muted);
-}
-.space-layout .icon.active {
-  background: var(--raised);
-  color: var(--text);
 }
 .item-list {
   display: flex;
@@ -2482,7 +2464,7 @@ main > .notice {
   min-height: 34px;
   padding: 0;
   color: var(--muted);
-  opacity: 0;
+  opacity: 0.55;
 }
 .item-row:hover .item-more,
 .item-card:hover .item-more,
@@ -2492,6 +2474,12 @@ main > .notice {
 }
 .item-menu .menu {
   right: 0;
+}
+.item-restore {
+  flex-shrink: 0;
+  min-height: 30px;
+  padding: 4px 12px;
+  font-size: 13px;
 }
 .menu-link {
   display: flex;
@@ -2632,10 +2620,30 @@ main > .notice {
 .page-editor-title:focus {
   box-shadow: none;
 }
+.page-format {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  width: fit-content;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+.page-format .icon {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  color: var(--muted);
+}
+.page-format .icon:hover:not(:disabled) {
+  color: var(--text);
+}
 .page-editor textarea {
   min-height: 55vh;
   padding: 16px;
-  font: 14px / 1.65 var(--mono);
+  font-size: 15px;
+  line-height: 1.7;
 }
 .slides-view {
   display: flex;
