@@ -31,10 +31,12 @@ test("saved computers match however the address was typed", () => {
   assert.equal(settings.findSaved(saved, ""), undefined);
 });
 
-test("the sidebar names the other computer instead of its address", () => {
+test("the sidebar names the other computer, never its address", () => {
   assert.equal(settings.runLocationLabel({ mode: "host", active_host: "http://192.168.1.50:8000", saved_servers: saved }), "This computer");
   assert.equal(settings.runLocationLabel({ mode: "connect", active_host: "192.168.1.50:8000", saved_servers: saved }), "Living room PC");
-  assert.equal(settings.runLocationLabel({ mode: "connect", active_host: "http://10.0.0.2:8000", saved_servers: saved }), "10.0.0.2:8000");
+  assert.equal(settings.runLocationLabel({ mode: "connect", active_host: "http://10.0.0.2:8000", saved_servers: saved }), "Another computer");
+  const unnamed = [{ id: "u", label: "10.0.0.2:8000", host: "http://10.0.0.2:8000" }];
+  assert.equal(settings.runLocationLabel({ mode: "connect", active_host: "http://10.0.0.2:8000", saved_servers: unnamed }), "Another computer");
 });
 
 test("a new computer is remembered once, under its name or its address", () => {
@@ -74,6 +76,6 @@ test("Connect checks the other computer before switching to it", async () => {
 });
 
 test("version and timing appear only in the connection check summary", () => {
-  assert.equal(settings.checkSummary({ ok: true, message: "", version: "1.4.0", latency_ms: 12 }), "Connected · version 1.4.0 · 12 ms");
-  assert.equal(settings.checkSummary({ ok: true, message: "" }), "Connected");
+  assert.equal(settings.checkSummary({ ok: true, message: "", version: "1.4.0", latency_ms: 12 }), "Connection works · version 1.4.0 · 12 ms");
+  assert.equal(settings.checkSummary({ ok: true, message: "" }), "Connection works");
 });

@@ -160,5 +160,6 @@ test("busy labels follow the action verb and never fall back to Working…", () 
   assert.equal(labels.confirmBusyLabel("Sign out"), "Signing out…");
   assert.equal(labels.busyLabel("Save persona"), "Saving persona…");
   assert.equal(labels.busyLabel("Connect"), "Connecting…");
-  assert.equal(labels.busyLabel("Run Kadan here"), "Run Kadan here…");
+  assert.equal(labels.busyLabel("Run Kadan here"), "Running Kadan here…");
+  assert.equal(labels.busyLabel("Turn on"), "Turn on…");
 });

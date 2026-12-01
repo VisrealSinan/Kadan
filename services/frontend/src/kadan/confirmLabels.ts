@@ -13,6 +13,7 @@ const PROGRESSIVE: Record<string, string> = {
   remove: "Removing",
   replace: "Replacing",
   restore: "Restoring",
+  run: "Running",
   save: "Saving",
   send: "Sending",
   sign: "Signing",
@@ -24,7 +25,7 @@ const PROGRESSIVE: Record<string, string> = {
 /**
  * The one busy label for an action, from its leading verb:
  * "Save" → "Saving…", "Remove" → "Removing…", "Move to Trash" → "Moving to Trash…".
- * A verb missing from the map keeps its own words: "Run Kadan here" → "Run Kadan here…".
+ * A verb missing from the map keeps its own words: "Turn on" → "Turn on…".
  * Add new verbs to the map instead of writing busy labels by hand.
  */
 export function busyLabel(action: string): string {

@@ -9,7 +9,7 @@ import type { Problem } from "./problem";
 
 /* Plain helpers for the "Where should Kadan run?" dialog and the sidebar. */
 
-export const CANT_REACH = "Can't connect to that computer. Check the address and that Kadan is open there.";
+export const CANT_REACH = "Can't connect to that computer. Make sure Kadan is open there and check the address.";
 export const NEED_ADDRESS = "Paste the address from the other computer.";
 
 /** Accepts an address pasted with or without `http://` and without a trailing slash. */
@@ -30,12 +30,13 @@ export function findSaved(saved: SavedServer[] | undefined, address: string): Sa
   return wanted ? saved?.find((item) => normalizeAddress(item.host) === wanted) : undefined;
 }
 
-/** What the sidebar shows for where Kadan runs: "This computer" or the other computer's name. */
+/** What the sidebar shows for where Kadan runs: "This computer", the other computer's name, or "Another computer". */
 export function runLocationLabel(
   config: Pick<DesktopServerConfig, "mode" | "active_host"> & { saved_servers?: SavedServer[] },
 ): string {
   if (config.mode !== "connect") return "This computer";
-  return findSaved(config.saved_servers, config.active_host)?.label ?? shortAddress(config.active_host);
+  const saved = findSaved(config.saved_servers, config.active_host);
+  return saved && saved.label !== shortAddress(saved.host) ? saved.label : "Another computer";
 }
 
 /** The saved list after connecting to `address`: a new address is added under `name`. */
@@ -68,7 +69,7 @@ export async function connectToComputer(
 
 /** Version and timing from a connection check, shown only under Details. */
 export function checkSummary(result: ServerTestResult): string {
-  const parts = ["Connected"];
+  const parts = ["Connection works"];
   if (result.version) parts.push(`version ${result.version}`);
   if (typeof result.latency_ms === "number") parts.push(`${result.latency_ms} ms`);
   return parts.join(" · ");

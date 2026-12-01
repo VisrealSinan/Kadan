@@ -134,7 +134,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
             <Laptop size={18} aria-hidden="true" />
             <span>
               <strong>This computer</strong>
-              <small>Kadan and its AI models run here. Best with a strong graphics card.</small>
+              <small>Kadan and its AI models run here. A fast graphics card helps.</small>
             </span>
           </label>
           <label className={mode === "connect" ? "selected" : ""}>
@@ -142,7 +142,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
             <Monitor size={18} aria-hidden="true" />
             <span>
               <strong>Another computer</strong>
-              <small>Use Kadan from a computer you already set up. This one does no heavy work.</small>
+              <small>Use Kadan already running on another computer.</small>
             </span>
           </label>
         </fieldset>
@@ -151,7 +151,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
           <>
             {saved.length > 0 && (
               <div className="saved-servers">
-                <span className="panel-label">Computers you've used</span>
+                <span className="panel-label">Saved computers</span>
                 <ul>
                   {saved.map((item) => {
                     const open = openSaved === item.id;
@@ -208,9 +208,9 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
 
             {!picked && (
               <label>
-                Name for that computer (optional)
+                Computer name (optional)
                 <input
-                  placeholder="Living room PC"
+                  placeholder="Living room computer"
                   value={label}
                   disabled={saving}
                   onChange={(event) => setLabel(event.target.value)}
@@ -244,7 +244,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
       {confirmRemove && (
         <ConfirmDialog
           title={`Remove "${confirmRemove.label}"?`}
-          message="It comes off this list. Kadan on that computer isn't changed."
+          message="It comes off your saved list, and you can still connect with its address."
           confirm="Remove"
           onConfirm={() => removeSaved(confirmRemove.id)}
           onClose={() => setConfirmRemove(null)}
