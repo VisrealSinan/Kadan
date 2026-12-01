@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import ConfirmDialog from "../kadan/ConfirmDialog";
+import { busyLabel } from "../kadan/confirmLabels";
 import ProblemMessage from "../kadan/ProblemMessage";
+import { retryable } from "../kadan/problem";
 import { EmptyState, Loading, Notice } from "../kadan/ui";
 import type { Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
@@ -17,19 +19,33 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
   const [markdown, setMarkdown] = useState(memory.markdown);
   const [base, setBase] = useState(memory);
   const [confirmForget, setConfirmForget] = useState(false);
-  const [stale, setStale] = useState(false);
   const action = useAction();
   const changed = title.trim() !== base.title || markdown !== base.markdown;
 
-  async function reload() {
-    const fresh = await action.run(() => getJson<Resource>(`${kadanPath(agent.key)}/memories/${memory.id}`));
-    if (!fresh) return;
-    setBase(fresh);
-    setStale(false);
+  // **Try again** saves what is typed now on top of the version loaded now.
+  const latest = useRef({ title, markdown, version: base.version });
+  useEffect(() => { latest.current = { title, markdown, version: base.version }; });
+
+  async function save() {
+    const { title, markdown, version } = latest.current;
+    await action.run(async () => {
+      try {
+        const saved = await sendJson<Resource>(`${kadanPath(agent.key)}/memories/${memory.id}`, "PUT", {
+          title: title.trim(), markdown, expected_version: version,
+        });
+        setBase(saved);
+        onSaved(saved);
+      } catch (error) {
+        // Load the version saved elsewhere quietly, so **Try again** saves on top of it.
+        const fresh = await getJson<Resource>(`${kadanPath(agent.key)}/memories/${memory.id}`).catch(() => null);
+        if (fresh) setBase(fresh);
+        throw retryable(error, () => void save());
+      }
+    });
   }
 
   return (
-    <section className="srv-card srv-editor" aria-label={`Memory: ${memory.title}`}>
+    <section className="page-card agent-editor" aria-label={`Memory: ${memory.title}`}>
       <label>
         Title
         <input value={title} maxLength={500} disabled={action.busy} onChange={(event) => setTitle(event.target.value)} />
@@ -39,32 +55,20 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
         <textarea rows={10} value={markdown} disabled={action.busy} onChange={(event) => setMarkdown(event.target.value)} />
       </label>
       <p className="field-hint">Changes take effect on {agent.name}’s next reply. Last saved {formatWhen(base.updated_at)}.</p>
-      <ProblemMessage error={action.error} about={{ item: "memory" }} />
-      {Boolean(action.error) && stale && <p className="field-hint">Your changes are still here.</p>}
-      {stale && <button disabled={action.busy} onClick={() => void reload()}>Load the saved version</button>}
-      <div className="form-actions srv-editor-actions">
-        <button className="button danger" disabled={action.busy} onClick={() => setConfirmForget(true)}>Forget…</button>
-        <span className="srv-spacer" />
+      <ProblemMessage error={action.error} about={{ item: "memory" }} retrying={action.busy}
+        onDismiss={() => action.setError("")} />
+      <div className="agent-editor-actions">
+        <button className="button danger" disabled={action.busy} onClick={() => setConfirmForget(true)}>Move to Trash</button>
+        <span className="agent-spacer" />
         <button disabled={action.busy} onClick={onClose}>Close</button>
-        <button className="primary" disabled={action.busy || stale || !changed || !title.trim()} onClick={() => void action.run(async () => {
-          try {
-            const saved = await sendJson<Resource>(`${kadanPath(agent.key)}/memories/${memory.id}`, "PUT", {
-              title: title.trim(), markdown, expected_version: base.version,
-            });
-            setBase(saved);
-            onSaved(saved);
-          } catch (error) {
-            setStale(true);
-            throw error;
-          }
-        })}>
-          {action.busy ? "Saving…" : "Save"}
+        <button className="primary" disabled={action.busy || !changed || !title.trim()} onClick={() => void save()}>
+          {action.busy ? busyLabel("Save") : "Save"}
         </button>
       </div>
       {confirmForget && (
         <ConfirmDialog
           title={`Move "${base.title}" to Trash?`}
-          message={`${agent.name} forgets it until you restore it from Trash.`}
+          message={`${agent.name} forgets this memory until you restore it.`}
           confirm="Move to Trash"
           onConfirm={() => action.run(async () => {
             await sendJson(`${storagePath(agent.key)}/resources/${memory.id}?expected_version=${base.version}`, "DELETE");
@@ -99,12 +103,11 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
   }, [agent.key, query, refresh]);
 
   return (
-    <div className="srv-stack">
+    <div className="agent-data">
       <p className="field-hint">
-        {agent.name} decides what to remember while you chat. Here you can read those memories, fix anything that’s wrong
-        or have {agent.name} forget something.
+        {agent.name} saves memories as you chat. You can read, edit, or move them to Trash.
       </p>
-      <label className="srv-search">
+      <label className="agent-search">
         <Search size={15} aria-hidden="true" />
         <input type="search" placeholder="Search memories" aria-label="Search memories" value={query}
           onChange={(event) => setQuery(event.target.value)} />
@@ -118,7 +121,7 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
             setMemories((rows) => rows?.map((row) => (row.id === saved.id ? saved : row)) ?? rows);
           }}
           onForgotten={() => {
-            setNotice(`${agent.name} forgot “${open.title}”. It’s in Trash if you change your mind.`);
+            setNotice(`Moved “${open.title}” to Trash. You can restore it there.`);
             setOpen(null);
             setRefresh((value) => value + 1);
           }}
@@ -129,7 +132,7 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
         <EmptyState>{query ? "No memories match that search." : `${agent.name} hasn’t saved any memories yet.`}</EmptyState>
       )}
       {memories && memories.length > 0 && (
-        <ul className="srv-list">
+        <ul className="agent-list">
           {memories.map((memory) => (
             <li key={memory.id}>
               <button className={open?.id === memory.id ? "selected" : ""} onClick={() => setOpen(memory)}>

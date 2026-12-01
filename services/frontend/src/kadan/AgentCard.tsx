@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { Palette, Pencil, Phone, Trash2, UserRound } from "lucide-react";
+import { Palette, Settings } from "lucide-react";
 import Pet from "./Pet.tsx";
 import type { PetSheet, PetState } from "./pet";
 
@@ -12,30 +12,24 @@ interface Props {
   mood: PetState;
   presence: string;
   onClose: () => void;
-  showCall?: boolean;
-  personaDisabled?: boolean;
-  onEditPersona?: () => void;
+  /** Opens Settings › Your agent. */
+  onOpenSettings?: () => void;
+  /** Opens the agent's memories in Settings. */
+  onSeeMemories?: () => void;
   onEditPet?: () => void;
-  agentDisabled?: boolean;
-  onRename?: () => void;
-  onDelete?: () => void;
-  note?: string | null;
+  note?: string;
 }
 
-/** The agent's contact card, opened from its pet: presence, calling, renaming, persona and pet editing, and deletion. */
+/** The agent's contact card, opened from its pet: presence and the way to its settings. */
 export default function AgentCard({
   agentName,
   sheet,
   mood,
   presence,
   onClose,
-  showCall = true,
-  personaDisabled = false,
-  onEditPersona,
+  onOpenSettings,
+  onSeeMemories,
   onEditPet,
-  agentDisabled = false,
-  onRename,
-  onDelete,
   note,
 }: Props) {
   const card = useRef<HTMLDivElement>(null);
@@ -79,53 +73,29 @@ export default function AgentCard({
           <p>{presence}</p>
         </div>
       </header>
-      <div className="agent-card-actions">
-        {[
-          showCall ? (
-            <span key="call" className="agent-card-coming-soon" title="Coming soon" data-tooltip="Coming soon">
-              <button type="button" disabled aria-label="Call (Coming soon)">
-                <Phone size={18} />
-                Call
-              </button>
-            </span>
-          ) : null,
-          onRename ? (
-            <button key="rename" disabled={agentDisabled} title={`Rename ${agentName}`} onClick={() => onRename()}>
-              <Pencil size={18} />
-              Rename
+      {(onOpenSettings || onEditPet) && (
+        <div className="agent-card-actions">
+          {onOpenSettings && (
+            <button type="button" onClick={() => onOpenSettings()}>
+              <Settings size={18} />
+              Agent settings
             </button>
-          ) : null,
-          onEditPersona ? (
-            <button
-              key="persona"
-              disabled={personaDisabled}
-              title={`Edit ${agentName}’s persona`}
-              onClick={() => onEditPersona()}
-            >
-              <UserRound size={18} />
-              Persona
-            </button>
-          ) : null,
-          onEditPet ? (
-            <button key="pet" title={`Edit ${agentName}’s pet`} onClick={() => onEditPet()}>
+          )}
+          {onEditPet && (
+            <button type="button" title={`Change ${agentName}’s pet`} onClick={() => onEditPet()}>
               <Palette size={18} />
-              Edit pet
+              Change pet
             </button>
-          ) : null,
-          onDelete ? <hr key="divider" className="agent-card-divider" /> : null,
-          onDelete ? (
-            <button key="delete" className="button danger" disabled={agentDisabled} title={`Delete ${agentName}`} onClick={() => onDelete()}>
-              <Trash2 size={18} />
-              Delete agent
-            </button>
-          ) : null,
-        ].filter(Boolean)}
-      </div>
-      {note !== null && (
-        <p className="agent-card-note">
-          {note ?? `To see what ${agentName} remembers, open Memories in Kadan Server.`}
-        </p>
+          )}
+        </div>
       )}
+      {note ? (
+        <p className="agent-card-note">{note}</p>
+      ) : onSeeMemories ? (
+        <p className="agent-card-note">
+          <button type="button" className="text-link" onClick={() => onSeeMemories()}>See memories</button>
+        </p>
+      ) : null}
     </div>
   );
 }

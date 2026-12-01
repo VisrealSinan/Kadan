@@ -186,7 +186,7 @@ test("DirectChat renders lookout pet, Kadan message bubbles, timestamp breaks, r
   const card = all.find((node) => node.type === "AgentCard");
   assert.ok(card);
   assert.equal(card.props.agentName, "Dot");
-  assert.equal(card.props.showCall, false);
+  assert.equal(card.props.onOpenSettings, undefined);
   assert.equal(typeof card.props.onEditPet, "function");
   assert.equal(card.props.onDelete, undefined);
 });
