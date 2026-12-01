@@ -38,9 +38,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // Exercise Chat's poll, send, Stop and AgentCard handlers with in-memory hooks and API boundaries.
 async function chat(initialRuns, initialConversation = chain, storedPending = null, callOptions = {}) {
   const slots = [], effects = [], timers = [], requests = [], agentNames = [], reactions = [];
-  let personaEdits = 0;
-  let renames = 0;
-  let deletes = 0;
+  const settingsOpened = [];
   const storage = callOptions.storage ?? new Map();
   if (storedPending) storage.set(outbox.chatStorageKeys("guide", initialConversation.id).pending, JSON.stringify(storedPending));
   const attachments = { ready: true, entries: [], start() {}, stop() {},
@@ -149,7 +147,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     tree = exports.default({
       agentKey: "guide", agentName: "Guide", chain: selectedChain, status: currentStatus,
       entrance: "idle", onChange(value) { selectedChain = value; }, onBusy() {}, onEditPet() {},
-      onEditPersona() { personaEdits++; }, onRename() { renames++; }, onDeleteAgent() { deletes++; }, onAgentName(name) { agentNames.push(name); },
+      onOpenAgentSettings(view) { settingsOpened.push(view ?? null); }, onAgentName(name) { agentNames.push(name); },
       blocked: false, refreshStatus: async () => {},
     });
     effects.splice(0).forEach(effect => effect());
@@ -163,9 +161,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
   render();
   return {
     render, requests, storage, attachments, timerDelays, agentNames,
-    personaEdits: () => personaEdits,
-    renames: () => renames,
-    deletes: () => deletes,
+    settingsOpened,
     streamingMessages: () => elements()
       .filter(node => node.type === "article" && typeof node.props?.className === "string" && node.props.className.includes("streaming"))
       .map(node => elements(node).find(child => child.type === "Markdown")?.props?.children ?? ""),
@@ -486,25 +482,16 @@ test("only saved assistant replies with text offer saving in the current agent a
   assert.equal(controls[0].message, reply);
 });
 
-test("agent card offers Rename, Persona and Delete agent actions with no Activity panel", async () => {
+test("agent card links to Settings and to memories, with no Activity panel or other actions", async () => {
   const view = await chat([], chain, null, { ready: { storage: true, chat: false } });
   const card = view.card();
-  assert.equal(card.personaDisabled, false);
   assert.equal("activity" in card, false);
-  card.onEditPersona();
-  assert.equal(view.personaEdits(), 1);
-  assert.equal(card.agentDisabled, false);
-  card.onRename();
-  assert.equal(view.renames(), 1);
-  card.onDelete();
-  assert.equal(view.deletes(), 1);
-});
-
-test("Persona, Rename and Delete agent need Tsuchi storage", async () => {
-  const view = await chat([], chain, null, { ready: { storage: false, chat: false } });
-  const card = view.card();
-  assert.equal(card.personaDisabled, true);
-  assert.equal(card.agentDisabled, true);
+  assert.equal(card.onRename, undefined);
+  assert.equal(card.onEditPersona, undefined);
+  assert.equal(card.onDelete, undefined);
+  card.onOpenSettings();
+  card.onSeeMemories();
+  assert.deepEqual(view.settingsOpened, [null, "memories"]);
 });
 
 test("live streaming drafts render before completion and clear once the final reply is saved", async () => {

@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
 import ts from "typescript";
 
-// Exercise handlers with local hooks and a mocked API, without mounting a UI.
+// Exercise handlers with local hooks and a mocked save, without mounting a UI.
 const hooksUrl = `data:text/javascript,${encodeURIComponent(`
   export const slots = [];
   export const cleanups = [];
@@ -14,38 +14,36 @@ const hooksUrl = `data:text/javascript,${encodeURIComponent(`
   export function useState(initial) {
     const slot = index++;
     if (!(slot in slots)) slots[slot] = initial;
-    return [slots[slot], value => { slots[slot] = value; }];
+    return [slots[slot], value => { slots[slot] = typeof value === 'function' ? value(slots[slot]) : value; }];
   }
   export function useRef(current) {
     const slot = index++;
     if (!(slot in slots)) slots[slot] = { current };
     return slots[slot];
   }
-  export function useEffect(effect) {
+  export function useEffect(effect, deps) {
     const slot = index++;
-    if (!(slot in slots)) { slots[slot] = true; cleanups.push(effect()); }
+    const previous = slots[slot];
+    if (!previous || deps.some((value, i) => value !== previous[i])) { slots[slot] = deps; cleanups.push(effect()); }
   }
 `)}`;
-const apiUrl = `data:text/javascript,${encodeURIComponent(`
+const saveUrl = `data:text/javascript,${encodeURIComponent(`
   export const calls = [];
   export const replies = [];
-  export const agentPath = key => '/agents/' + encodeURIComponent(key);
-  export const api = (...args) => { calls.push(args); return replies.shift()(); };
+  export const saveAgentName = (...args) => { calls.push(args); return replies.shift()(); };
 `)}`;
-const problemUrl = `data:text/javascript,${encodeURIComponent("export default function ProblemMessage() { return null; }")}`;
-const labelsUrl = `data:text/javascript,${encodeURIComponent(ts.transpileModule(
-  readFileSync(new URL("./confirmLabels.ts", import.meta.url), "utf8"),
-  { compilerOptions: { module: ts.ModuleKind.ESNext } },
-).outputText)}`;
+const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 const componentUrl = new URL("./RenameAgent.tsx", import.meta.url).href;
+const mocks = {
+  react: hooksUrl,
+  "./agentSettings": saveUrl,
+  "./ProblemMessage": stub("export default 'ProblemMessage';"),
+  "./problem": stub("export const retryable = (cause, retry) => ({ cause, retry });"),
+  "./ui": stub("export const Button = 'Button';"),
+};
 const loader = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL === componentUrl) {
-      if (specifier === "react") return { url: hooksUrl, shortCircuit: true };
-      if (specifier === "./api") return { url: apiUrl, shortCircuit: true };
-      if (specifier === "./ProblemMessage") return { url: problemUrl, shortCircuit: true };
-      if (specifier === "./confirmLabels") return { url: labelsUrl, shortCircuit: true };
-    }
+    if (context.parentURL === componentUrl && mocks[specifier]) return { url: mocks[specifier], shortCircuit: true };
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
@@ -57,108 +55,98 @@ const loader = registerHooks({
   },
 });
 const hooks = await import(hooksUrl);
-const { calls, replies } = await import(apiUrl);
+const { calls, replies } = await import(saveUrl);
 const { default: RenameAgent } = await import(componentUrl);
 loader.deregister();
 
-const agent = { key: "ember", name: "Old", created_at: "2026-01-01T00:00:00Z" };
+let agent;
 let updates;
-let closed;
 function render() {
   hooks.render();
-  return RenameAgent({ agent, onUpdated: saved => updates.push(saved), onClose: () => closed++ });
+  return RenameAgent({ agent, onUpdated: saved => { updates.push(saved); agent = saved; } });
 }
 function nodes(node, type) {
   if (!node || typeof node !== "object") return [];
-  return [ ...(node.type === type ? [node] : []),
-    ...[node.props?.children].flat(Infinity).flatMap(child => nodes(child, type)) ];
+  return [...(node.type === type ? [node] : []),
+    ...[node.props?.children].flat(Infinity).flatMap(child => nodes(child, type))];
 }
-function draft(name) {
-  nodes(render(), "input")[0].props.onChange({ target: { value: name } });
-}
+// Effects run inside a render here, so read the field after a second one.
+const input = () => { render(); return nodes(render(), "input")[0]; };
+const button = () => nodes(render(), "Button")[0];
+const problem = () => nodes(render(), "ProblemMessage")[0];
+function draft(name) { input().props.onChange({ target: { value: name } }); }
 function save() { return nodes(render(), "form")[0].props.onSubmit({ preventDefault() {} }); }
-function reload() { return nodes(render(), "button").find(node => node.props.children === "Reload current name").props.onClick(); }
-async function settle() { await new Promise(resolve => setImmediate(resolve)); }
-beforeEach(() => { hooks.reset(); calls.length = replies.length = 0; updates = []; closed = 0; });
+beforeEach(() => {
+  hooks.reset();
+  calls.length = replies.length = 0;
+  agent = { key: "ember", name: "Old", created_at: "2026-01-01T00:00:00Z" };
+  updates = [];
+});
 
-test("save sends trimmed display name with exact prior name and returns saved agent", async () => {
+test("shows one Name field and Save, with no permanent key", () => {
+  const tree = render();
+  assert.equal(nodes(tree, "input").length, 1);
+  assert.equal(nodes(tree, "label")[0].props.children[0], "Name");
+  assert.equal(button().props.children, "Save");
+  assert.equal(button().props.disabled, true);
+});
+
+test("save sends the trimmed name and hands back the saved agent", async () => {
   draft("  Ember  ");
+  assert.equal(button().props.disabled, false);
   const saved = { ...agent, name: "Ember" };
-  replies.push(() => Promise.resolve(saved));
-  await save();
-  assert.deepEqual(calls, [["/agents/ember", { name: "Ember", expected_name: "Old" }, "PUT"]]);
-  assert.deepEqual(updates, [saved]);
-  assert.equal(closed, 1);
-});
-
-test("cancel leaves the stored name alone", () => {
-  draft("Ember");
-  nodes(render(), "button").find(node => node.props.children === "Cancel").props.onClick();
-  assert.equal(closed, 1);
-  assert.deepEqual(calls, []);
-});
-
-test("blank draft cannot be submitted", async () => {
-  draft("   ");
-  await save();
-  assert.deepEqual(calls, []);
-  assert.equal(nodes(render(), "button").at(-1).props.disabled, true);
-});
-
-test("failed save retains draft and requires a reload before retrying against a concurrent name", async () => {
-  draft("My choice");
-  replies.push(() => Promise.reject(new Error("Agent name changed")));
-  await save();
-  assert.equal(nodes(render(), "input")[0].props.value, "My choice");
-  assert.equal(closed, 0);
+  replies.push(() => Promise.resolve({ agent: saved }));
   await save();
   assert.equal(calls.length, 1);
-  replies.push(() => Promise.resolve({ ...agent, name: "Concurrent choice" }));
-  reload();
-  await settle();
-  assert.equal(nodes(render(), "input")[0].props.value, "My choice");
-  assert.equal(nodes(render(), "p")[0].props.children.join(""), "Saved name: Concurrent choice");
-  replies.push(() => Promise.resolve({ ...agent, name: "My choice" }));
-  await save();
-  assert.deepEqual(calls.at(-1), ["/agents/ember", { name: "My choice", expected_name: "Concurrent choice" }, "PUT"]);
+  assert.equal(calls[0][0].name, "Old");
+  assert.equal(calls[0][1], "Ember");
+  assert.deepEqual(updates, [saved]);
+  assert.equal(problem().props.error, "");
 });
 
-test("uncertain save reloads its committed name without discarding the draft", async () => {
-  draft("Ember");
-  replies.push(() => Promise.reject(new Error("Connection lost")));
+test("a blank or unchanged name cannot be saved", async () => {
+  draft("   ");
   await save();
-  replies.push(() => Promise.resolve({ ...agent, name: "Ember" }));
-  reload();
-  await settle();
-  assert.equal(nodes(render(), "input")[0].props.value, "Ember");
-  assert.deepEqual(updates, [{ ...agent, name: "Ember" }]);
-  assert.equal(nodes(render(), "button").at(-1).props.disabled, false);
+  draft("Old");
+  await save();
+  assert.deepEqual(calls, []);
+  assert.equal(button().props.disabled, true);
 });
 
-test("failed reload keeps save blocked and draft available", async () => {
-  draft("Ember");
-  replies.push(() => Promise.reject(new Error("Connection lost")));
+test("a name changed elsewhere loads quietly and keeps what was typed, ready to try again", async () => {
+  draft("My choice");
+  const failure = new Error("Agent name changed");
+  replies.push(() => Promise.resolve({ agent: { ...agent, name: "Concurrent choice" }, error: failure }));
   await save();
-  replies.push(() => Promise.reject(new Error("Still unavailable")));
-  reload();
-  await settle();
-  assert.equal(nodes(render(), "input")[0].props.value, "Ember");
-  assert.equal(nodes(render(), "button").at(-1).props.disabled, true);
-  assert.deepEqual(updates, []);
+  assert.equal(input().props.value, "My choice");
+  assert.equal(problem().props.error.cause, failure);
+  assert.equal(button().props.disabled, false);
+  replies.push(() => Promise.resolve({ agent: { ...agent, name: "My choice" } }));
+  await problem().props.error.retry();
+  assert.equal(calls.at(-1)[0].name, "Concurrent choice");
+  assert.equal(calls.at(-1)[1], "My choice");
+  assert.equal(agent.name, "My choice");
 });
 
-test("in-flight save cannot submit twice or be cancelled and ignores completion after unmount", async () => {
+test("a new saved name replaces the field only while nothing was typed", () => {
+  render();
+  agent = { ...agent, name: "Renamed by chat" };
+  assert.equal(input().props.value, "Renamed by chat");
+  draft("Typed");
+  agent = { ...agent, name: "Again" };
+  assert.equal(input().props.value, "Typed");
+});
+
+test("an in-flight save cannot submit twice and ignores completion after unmount", async () => {
   draft("Ember");
   let finish;
   replies.push(() => new Promise(resolve => { finish = resolve; }));
   const saving = save();
   await save();
-  nodes(render(), "button").find(node => node.props.children === "Cancel").props.onClick();
-  assert.equal(closed, 0);
   assert.equal(calls.length, 1);
+  assert.equal(button().props.busy, true);
   for (const cleanup of hooks.cleanups) cleanup?.();
-  finish({ ...agent, name: "Ember" });
+  finish({ agent: { ...agent, name: "Ember" } });
   await saving;
   assert.deepEqual(updates, []);
-  assert.equal(closed, 0);
 });

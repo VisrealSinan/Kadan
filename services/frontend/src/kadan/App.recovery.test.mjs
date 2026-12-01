@@ -47,7 +47,8 @@ const mocks = {
   "./profile": moduleUrl("export const saveProfile = async () => ({});"),
   "./work": moduleUrl("export const listWorkMachines = async () => []; export const listWorkThreads = async () => []; export const organizeWorkThread = async () => null; export const parseWorkHash = () => null;"),
   "./routines": moduleUrl("export const EMPTY_SETTLED_RUNS = { items: [], total: 0, hasMore: false, nextCursor: null, loadedExtraPages: false }; export const mergeSettledRunsRefresh = (prev, page) => ({ items: page.items, total: page.total, hasMore: page.has_more, nextCursor: page.next_cursor, loadedExtraPages: false }); export const appendSettledRunsPage = (prev, page) => ({ items: [...prev.items, ...page.items], total: page.total, hasMore: page.has_more, nextCursor: page.next_cursor, loadedExtraPages: true }); export const listRoutines = async () => ({ host_timezone: 'UTC', items: [] }); export const listRoutineRuns = async () => ({ items: [], total: 0, has_more: false, next_cursor: null, unread_failed_count: 0 }); export const getHeartbeatState = async () => ({ agent_key: 'agent', pulsing: false });"),
-  ...Object.fromEntries(["Chat", "DirectChat", "PetEditor", "PersonaEditor", "RenameAgent", "DeleteAgent", "Plugins", "Sidebar", "SpaceLibrary", "ConfirmDialog", "SettingsPage", "WorkThreadView", "NewRoutineView", "RoutineDetailView", "RoutineRunView", "ProfileDialog"].map(name => [`./${name}`, moduleUrl(`export default '${name}';`)])),
+  ...Object.fromEntries(["Chat", "DirectChat", "PetEditor", "Plugins", "Sidebar", "SpaceLibrary", "ConfirmDialog", "SettingsPage", "WorkThreadView", "NewRoutineView", "RoutineDetailView", "RoutineRunView", "ProfileDialog"].map(name => [`./${name}`, moduleUrl(`export default '${name}';`)])),
+  "./agentSettings": moduleUrl("export const AgentSettingsContext = { Provider: 'AgentSettingsProvider' };"),
   "./ProblemMessage": moduleUrl("export default 'ProblemMessage'; export const ProblemDetails = 'ProblemDetails';"),
   "./ui": moduleUrl("export const Notice = 'Notice'; export const StatusPill = 'StatusPill'; export const EmptyState = 'EmptyState'; export const Loading = 'Loading'; export const Button = 'Button'; export const Choice = 'Choice';"),
   "./ServerSettings": moduleUrl("export default 'ServerSettings'; export const runLocationLabel = (config) => config.mode === 'connect' ? config.active_host : 'This computer';"),
@@ -75,8 +76,8 @@ loader.deregister();
 
 const originals = new Map(["matchMedia", "document"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 // Slots follow App's useState calls; refs and effects do not consume these slots.
-const AGENT = 0, EDITING_PERSONA = 3, RENAMING = 4, SELECTION = 5,
-  CHAIN = 6, PAGE = 7, LOADING = 12, BUSY = 13, RESOURCE_OWNER = 17;
+const AGENT = 0, SELECTION = 3,
+  CHAIN = 4, PAGE = 5, LOADING = 10, BUSY = 11, RESOURCE_OWNER = 15;
 const original = { id: "original", agent_key: "agent", title: "New chat", version: 3, messages: [] };
 const replacement = { ...original, id: "replacement", version: 1 };
 const select = (conversation) => {
@@ -137,13 +138,10 @@ test("the selected chat accepts newer messages and rejects late older snapshots"
   assert.equal(state[CHAIN], newer);
 });
 
-test("renaming updates the agent's name without replacing the conversation", () => {
+test("renaming in Settings updates the agent's name without replacing the conversation", () => {
   state[AGENT] = { key: "agent", name: "Agent", selected_pet_id: "pet" };
-  state[RENAMING] = true;
   const previousChat = chat();
-  const rename = elements.find(element => element.type === "RenameAgent");
-  assert.ok(rename);
-  rename.props.onUpdated({ key: "agent", name: "Renamed" });
+  find("AgentSettingsProvider").props.value.onAgentUpdated({ key: "agent", name: "Renamed" });
   assert.deepEqual(state[AGENT], { key: "agent", name: "Renamed", selected_pet_id: "pet" });
   assert.equal(state[CHAIN], original);
   const updatedChat = chat();
@@ -183,27 +181,58 @@ test("Space opens the library for the current agent and returning keeps the chat
   assert.equal(chat().key, previous.key);
 });
 
-test("chat opens the single persona editor modal, which closes again", () => {
+test("the chat agent card opens Settings at Your agent, or straight at its memories", () => {
   state[LOADING] = false;
-  chat().props.onEditPersona();
+  chat().props.onOpenAgentSettings();
   render();
-  const editor = find("PersonaEditor");
-  assert.equal(editor.props.agentKey, "agent");
-  assert.equal(editor.props.agentName, "Agent");
-  editor.props.onClose();
-  assert.equal(state[EDITING_PERSONA], false);
+  assert.deepEqual(state[PAGE], { name: "settings", section: "your-agent", linked: true });
+  assert.equal(find("SettingsPage").props.section, "your-agent");
+  assert.equal(find("AgentSettingsProvider").props.value.view, null);
+  find("Sidebar").props.onPage("chat");
   render();
-  assert.equal(find("PersonaEditor"), undefined);
+  chat().props.onOpenAgentSettings("memories");
+  render();
+  const settings = () => find("AgentSettingsProvider").props.value;
+  assert.equal(settings().view, "memories");
+  settings().onViewShown();
+  render();
+  assert.equal(settings().view, null);
 });
 
-test("the chat agent card opens the delete-agent confirmation dialog, which closes again", () => {
+test("deleting the agent in Settings clears its chat and returns to chat", () => {
   state[LOADING] = false;
-  chat().props.onDeleteAgent();
+  chat();
+  find("Sidebar").props.onOpenSettings("your-agent");
   render();
-  const dialog = find("DeleteAgent");
-  assert.equal(dialog.props.agent.key, "agent");
-  dialog.props.onClose();
+  find("AgentSettingsProvider").props.value.onAgentDeleted();
+  assert.equal(state[AGENT], null);
+  assert.equal(state[CHAIN], null);
+  assert.deepEqual(state[PAGE], { name: "chat" });
+});
+
+test("the person's pet editor opens on its own from the profile, then the profile comes back", () => {
   render();
-  assert.equal(find("DeleteAgent"), undefined);
+  find("Sidebar").props.onProfile();
+  render();
+  find("ProfileDialog").props.onEditPet();
+  render();
+  assert.equal(find("ProfileDialog"), undefined);
+  const editor = elements.filter(element => element.type === "PetEditor").at(-1);
+  assert.equal(editor.props.title, "Your pet");
+  editor.props.onClose();
+  render();
+  assert.ok(find("ProfileDialog"));
+  assert.equal(elements.some(element => element.type === "PetEditor" && element.props.title === "Your pet"), false);
+});
+
+test("Settings opens the person's pet editor without the profile dialog", () => {
+  render();
+  find("AgentSettingsProvider").props.value.onEditUserPet();
+  render();
+  const editor = elements.filter(element => element.type === "PetEditor").at(-1);
+  assert.equal(editor.props.title, "Your pet");
+  editor.props.onClose();
+  render();
+  assert.equal(find("ProfileDialog"), undefined);
 });
 

@@ -185,7 +185,7 @@ test("AgentHistory asks with the confirmation dialog before deleting and updates
   tree = render();
   const dialog = dialogOf(tree);
   assert.equal(dialog.props.title, "Delete this message?");
-  assert.equal(dialog.props.message, "It's deleted from your chat with Mi. This can't be undone.");
+  assert.equal(dialog.props.message, "This deletes it from your chat with Mi. This can't be undone.");
   assert.equal(dialog.props.confirm, "Delete");
   dialog.props.onClose();
   tree = render();
@@ -215,7 +215,7 @@ test("AgentHistory asks with the confirmation dialog before deleting and updates
     },
   });
   tree = render();
-  assert.match(textContent(tree), /1 message\./);
+  assert.match(textContent(tree), /1 message with Mi\./);
 
   // Deleting the last remaining visible message shows the empty chat state.
   findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message")[0].props.onClick();
