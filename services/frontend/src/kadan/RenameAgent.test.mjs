@@ -33,6 +33,10 @@ const apiUrl = `data:text/javascript,${encodeURIComponent(`
   export const api = (...args) => { calls.push(args); return replies.shift()(); };
 `)}`;
 const problemUrl = `data:text/javascript,${encodeURIComponent("export default function ProblemMessage() { return null; }")}`;
+const labelsUrl = `data:text/javascript,${encodeURIComponent(ts.transpileModule(
+  readFileSync(new URL("./confirmLabels.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.ESNext } },
+).outputText)}`;
 const componentUrl = new URL("./RenameAgent.tsx", import.meta.url).href;
 const loader = registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -40,6 +44,7 @@ const loader = registerHooks({
       if (specifier === "react") return { url: hooksUrl, shortCircuit: true };
       if (specifier === "./api") return { url: apiUrl, shortCircuit: true };
       if (specifier === "./ProblemMessage") return { url: problemUrl, shortCircuit: true };
+      if (specifier === "./confirmLabels") return { url: labelsUrl, shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },

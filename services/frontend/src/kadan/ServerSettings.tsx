@@ -140,7 +140,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
   return (
     <dialog
       ref={dialog}
-      className="rename-agent server-settings"
+      className="form-dialog server-settings"
       aria-labelledby="server-settings-title"
       onCancel={(event) => {
         event.preventDefault();

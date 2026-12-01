@@ -3,6 +3,7 @@ import { Trash2 } from "lucide-react";
 import ConfirmDialog from "../kadan/ConfirmDialog";
 import Markdown from "../kadan/Markdown";
 import ProblemMessage from "../kadan/ProblemMessage";
+import { EmptyState, Loading } from "../kadan/ui";
 import type { ConversationSummary, Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
 import { buildDeleteMessagePayload } from "./history";
@@ -49,10 +50,10 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
   if (error) {
     return <ProblemMessage className="srv-history-error" error={error} about={{ item: "chat" }} onRetry={reload} />;
   }
-  if (chat === undefined) return <p className="srv-loading">Loading chat history…</p>;
-  if (!chat) return <p className="srv-empty">You and {agent.name} haven’t chatted yet.</p>;
+  if (chat === undefined) return <Loading>Loading chat history…</Loading>;
+  if (!chat) return <EmptyState>You and {agent.name} haven’t chatted yet.</EmptyState>;
   const visible = chat.messages.filter((message) => message.role === "user" || message.role === "assistant");
-  if (!visible.length) return <p className="srv-empty">No messages in this chat.</p>;
+  if (!visible.length) return <EmptyState>No messages in this chat.</EmptyState>;
 
   const deleteMessage = async (messageId: string) => {
     if (action.busy) return;

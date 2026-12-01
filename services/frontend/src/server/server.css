@@ -78,18 +78,6 @@
   gap: 8px;
   flex-shrink: 0;
 }
-:root .srv-app .srv-loading,
-:root .srv-app .srv-empty {
-  margin: 0;
-  padding: 24px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--r);
-  color: var(--muted);
-  text-align: center;
-}
-:root .srv-app .srv-banner {
-  border-radius: var(--r);
-}
 :root .srv-app .srv-stack {
   display: flex;
   flex-direction: column;
@@ -131,32 +119,7 @@
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 18px;
 }
-
 /* Status */
-:root .srv-app .srv-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--raised);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-:root .srv-app .srv-pill i {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-}
-:root .srv-app .srv-pill.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
-:root .srv-app .srv-pill.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
-:root .srv-app .srv-pill.error { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
-:root .srv-app .srv-pill.busy { color: var(--accent); background: var(--accent-soft); }
-:root .srv-app .srv-pill.busy i { animation: srv-pulse 1.4s ease-in-out infinite; }
 @keyframes srv-pulse {
   50% { opacity: 0.3; }
 }
@@ -477,30 +440,6 @@
 :root .srv-app .srv-agent-head p {
   margin: 4px 0 0;
   color: var(--muted);
-}
-:root .srv-app .srv-tabs,
-:root .srv-app .srv-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding-bottom: 2px;
-  border-bottom: 1px solid var(--line);
-}
-:root .srv-app .srv-tabs button,
-:root .srv-app .srv-filters button {
-  min-height: 34px;
-  padding: 6px 12px;
-  border: 0;
-  border-radius: var(--r-sm) var(--r-sm) 0 0;
-  background: none;
-  color: var(--muted);
-  font-weight: 500;
-  box-shadow: inset 0 -2px 0 transparent;
-}
-:root .srv-app .srv-tabs button.selected,
-:root .srv-app .srv-filters button.selected {
-  color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
 }
 :root .srv-app .srv-search {
   display: flex;

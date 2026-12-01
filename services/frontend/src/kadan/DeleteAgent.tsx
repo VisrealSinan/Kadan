@@ -100,7 +100,7 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
         <ProblemMessage error={error} />
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={close}>Cancel</button>
-          <button className="danger-primary" disabled={busy || !matched}>
+          <button className="button danger" disabled={busy || !matched}>
             <Trash2 size={15} />
             {busy ? "Deleting…" : "Delete agent"}
           </button>

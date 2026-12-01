@@ -13,15 +13,6 @@ export function PageHeader({ title, description, actions }: { title: string; des
   );
 }
 
-export function StatusPill({ tone, children }: { tone: "ok" | "warn" | "busy" | "error" | "muted"; children: ReactNode }) {
-  return (
-    <span className={`srv-pill ${tone}`}>
-      <i aria-hidden="true" />
-      {children}
-    </span>
-  );
-}
-
 export function CopyField({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);

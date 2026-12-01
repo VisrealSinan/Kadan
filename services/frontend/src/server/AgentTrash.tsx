@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import ProblemMessage from "../kadan/ProblemMessage";
+import { EmptyState, Loading, Notice } from "../kadan/ui";
 import type { Resource } from "../kadan/types";
 import { formatBytes, formatWhen, getJson, sendJson, storagePath, useAction, type Agent } from "./api";
 
@@ -70,9 +71,9 @@ export default function AgentTrash({ agent }: { agent: Agent }) {
       </p>
       <ProblemMessage error={loadError} onRetry={() => setRefresh((value) => value + 1)} />
       <ProblemMessage error={action.error} onDismiss={() => action.setError("")} />
-      {notice && <div className="banner srv-banner" role="status"><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
-      {!items && !loadError && <p className="srv-loading">Loading trash…</p>}
-      {items && items.length === 0 && <p className="srv-empty">Trash is empty.</p>}
+      {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
+      {!items && !loadError && <Loading>Loading trash…</Loading>}
+      {items && items.length === 0 && <EmptyState>Trash is empty.</EmptyState>}
       {items && items.length > 0 && (
         <ul className="srv-list">
           {items.map((item) => (

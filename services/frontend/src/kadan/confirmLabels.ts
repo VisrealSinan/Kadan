@@ -1,18 +1,36 @@
 const PROGRESSIVE: Record<string, string> = {
+  connect: "Connecting",
+  create: "Creating",
   delete: "Deleting",
   disconnect: "Disconnecting",
   discard: "Discarding",
+  download: "Downloading",
+  finish: "Finishing",
+  forget: "Forgetting",
+  import: "Importing",
   move: "Moving",
   remove: "Removing",
   replace: "Replacing",
+  restore: "Restoring",
+  save: "Saving",
+  send: "Sending",
+  sign: "Signing",
+  start: "Starting",
+  stop: "Stopping",
+  update: "Updating",
 };
 
 /**
- * The busy label for a confirm button, from its leading verb:
- * "Remove" → "Removing…", "Move to Trash" → "Moving to Trash…". Unknown verbs show "Working…".
+ * The one busy label for an action, from its leading verb:
+ * "Save" → "Saving…", "Remove" → "Removing…", "Move to Trash" → "Moving to Trash…".
+ * A verb missing from the map keeps its own words: "Run Kadan here" → "Run Kadan here…".
+ * Add new verbs to the map instead of writing busy labels by hand.
  */
-export function confirmBusyLabel(confirm: string): string {
-  const [verb = "", ...rest] = confirm.trim().split(/\s+/);
+export function busyLabel(action: string): string {
+  const [verb = "", ...rest] = action.trim().split(/\s+/);
   const progressive = PROGRESSIVE[verb.toLowerCase()];
-  return progressive ? `${[progressive, ...rest].join(" ")}…` : "Working…";
+  return `${progressive ? [progressive, ...rest].join(" ") : action.trim()}…`;
 }
+
+/** The busy label for a confirm button. Same as `busyLabel`. */
+export const confirmBusyLabel = busyLabel;

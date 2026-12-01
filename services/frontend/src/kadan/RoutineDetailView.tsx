@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  AlertCircle,
   CalendarClock,
   ChevronRight,
   Clock,
@@ -12,6 +11,8 @@ import {
 import { ApiError } from "./api";
 import { cantFind, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
+import { EmptyState, Loading, Notice, StatusPill } from "./ui";
+import { runStatusTone } from "./work";
 import ConfirmDialog from "./ConfirmDialog";
 import RoutineForm, { type RoutineFormSubmitPayload } from "./RoutineForm";
 import {
@@ -134,20 +135,13 @@ export default function RoutineDetailView({
 
   if (loading) {
     return (
-      <div className="center-empty" role="status">
-        <span className="sr-only">Loading routine</span>
-        <span className="loader" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-      </div>
+      <Loading fill>Loading routine…</Loading>
     );
   }
 
   if (!detail) {
     return (
-      <div className="center-empty">
+      <div className="center-stage">
         <h2>Can't open this routine</h2>
         <ProblemMessage error={error || cantFind("routine")} about={{ item: "routine" }}
           onRetry={triggerReload} />
@@ -166,19 +160,19 @@ export default function RoutineDetailView({
       <header className="work-thread-header routine-header">
         <div className="work-thread-heading">
           <h2 title={routine.title}>{routine.title}</h2>
-          <span className="work-status-badge">
+          <StatusPill>
             {recurring ? <Repeat size={12} aria-hidden="true" /> : <Clock size={12} aria-hidden="true" />}
             {fuzzy ? `~${nextRunLabel}` : nextRunLabel}
-          </span>
+          </StatusPill>
           {routine.only_when_idle && (
-            <span className="work-status-badge">Only when idle</span>
+            <StatusPill>Only when idle</StatusPill>
           )}
         </div>
         <div className="work-thread-controls">
           {!editing && (
             <button
               type="button"
-              className="work-header-pill"
+              className="button"
               onClick={() => {
                 setSaveError("");
                 setConflict(false);
@@ -191,7 +185,7 @@ export default function RoutineDetailView({
           )}
           <button
             type="button"
-            className="work-header-pill is-danger"
+            className="button danger"
             disabled={saving}
             onClick={() => setConfirmCancel(true)}
           >
@@ -206,19 +200,21 @@ export default function RoutineDetailView({
           <ProblemMessage error={error} about={{ item: "routine" }} onRetry={triggerReload} retrying={saving} />
 
           {conflict && (
-            <div className="banner inline" role="alert">
-              <span>
-                This routine changed somewhere else.
-              </span>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={triggerReload}
-              >
-                <RotateCw size={14} aria-hidden="true" />
-                Reload routine
-              </button>
-            </div>
+            <Notice
+              tone="warning"
+              actions={
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={triggerReload}
+                >
+                  <RotateCw size={14} aria-hidden="true" />
+                  Reload routine
+                </button>
+              }
+            >
+              This routine changed somewhere else.
+            </Notice>
           )}
 
           {editing ? (
@@ -275,7 +271,7 @@ export default function RoutineDetailView({
               <section className="routine-card">
                 <h3>Recent runs</h3>
                 {recentRuns.length === 0 ? (
-                  <p className="routine-empty">No past runs yet.</p>
+                  <EmptyState>No past runs yet.</EmptyState>
                 ) : (
                   <div className="routine-history-list">
                     {recentRuns.map((run) => {
@@ -291,10 +287,9 @@ export default function RoutineDetailView({
                           onClick={() => onOpenRun(run.id)}
                         >
                           <div className="routine-history-main">
-                            <span className={`routine-status-pill status-${run.status}`}>
-                              {run.status === "failed" && <AlertCircle size={12} aria-hidden="true" />}
+                            <StatusPill tone={runStatusTone(run.status)}>
                               {routineRunStatusLabel(run.status)}
-                            </span>
+                            </StatusPill>
                             <span className="routine-history-time">{stamp}</span>
                             {run.posted_to_primary_chat && (
                               <span className="routine-meta-tag">Sent to chat</span>

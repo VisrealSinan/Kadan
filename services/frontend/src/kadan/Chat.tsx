@@ -18,6 +18,7 @@ import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPend
 import { resolveChatPetRestingMood } from "./routines";
 import SaveChatResult from "./SaveChatResult";
 import ProblemMessage from "./ProblemMessage";
+import { Notice, StatusPill } from "./ui";
 
 interface Props {
   agentKey: string;
@@ -82,14 +83,14 @@ function Attachment({ agentKey, id }: { agentKey: string; id: string }) {
     }).catch(() => { if (!closed) setFailed(true); });
     return () => { closed = true; };
   }, [path, attempt]);
-  if (failed) return <button className="tag" onClick={() => setAttempt(attempt + 1)}>Reload attachment</button>;
-  if (!asset) return <span className="tag">Loading attachment…</span>;
+  if (failed) return <button className="attachment-link" onClick={() => setAttempt(attempt + 1)}>Reload attachment</button>;
+  if (!asset) return <span className="attachment-link">Loading attachment…</span>;
   const content = `/kadan/api${path}/content`;
   return isImageAsset(asset) ? (
     <a className="message-image" href={content} target="_blank" rel="noreferrer">
       <img src={content} alt={asset.title || asset.filename} loading="lazy" onError={() => setFailed(true)} />
     </a>
-  ) : <a className="tag" href={`${content}?download=true`}>{asset.title || asset.filename}<ArrowUpRight size={12} /></a>;
+  ) : <a className="attachment-link" href={`${content}?download=true`}>{asset.title || asset.filename}<ArrowUpRight size={12} /></a>;
 }
 
 export default function Chat({
@@ -647,14 +648,14 @@ export default function Chat({
                   {(tags || sources) && (
                     <footer>
                       {message.resource_ids.map((id) => (
-                        <span className="tag" key={id}>
+                        <StatusPill key={id}>
                           {`Resource ${id.slice(0, 8)}`}
-                        </span>
+                        </StatusPill>
                       ))}
                       {message.sources?.length > 0 &&
-                        <span className="tag">
+                        <StatusPill>
                           Attachments saved on server
-                        </span>}
+                        </StatusPill>}
                     </footer>
                   )}
                 </article>
@@ -681,15 +682,15 @@ export default function Chat({
             </div>
           )}
           {progress && (
-            <p className="notice" role="status">
+            <p className="chat-status-line" role="status">
               {progress}
             </p>
           )}
-          {outcome && <p className="notice" role="status">
+          {outcome && <p className="chat-status-line" role="status">
             Response stopped
           </p>}
           {visibleImageJobs(chain, images).map((job) => (
-            <div className="image-job notice" key={job.id} role="status">
+            <div className="image-job chat-status-line" key={job.id} role="status">
               <span>{imageStatus(job)}</span>
               {cancellableImage(job) && <button disabled={stopping} onClick={() => void cancelImage(job)}>Stop image</button>}
             </div>
@@ -702,24 +703,18 @@ export default function Chat({
       <ProblemMessage error={error || pollError} about={{ item: "chat" }}
         onRetry={isRetryable(error) ? undefined : reload} retrying={sending || blocked} />
       {recovery && !sending && (
-        <div className="banner inline" role="status">
-          <div>
-            <strong>Unsent message</strong>
-            <p>{recovery.content}</p>
-            {recovery.attachment_ids?.map(id => <Attachment key={id} agentKey={agentKey} id={id} />)}
-          </div>
+        <Notice tone="warning" className="chat-inline-notice" actions={<>
           <button disabled={blocked || !ready.storage || (recovery.generate && !ready.chat)}
-            onClick={() => void send(recovery.generate, recovery)}>Retry</button>
+            onClick={() => void send(recovery.generate, recovery)}>Try again</button>
           <button disabled={blocked} onClick={() => savePending(null)}>Discard</button>
-        </div>
+        </>}>
+          <strong>This message didn't send.</strong>
+          <p>{recovery.content}</p>
+          {recovery.attachment_ids?.map(id => <Attachment key={id} agentKey={agentKey} id={id} />)}
+        </Notice>
       )}
       {unassigned && (
-        <div className="banner inline" role="status">
-          <div>
-            <strong>Earlier unsent message</strong>
-            <p>{unassigned.content}</p>
-            <p>Its original conversation wasn't saved. Check your history before copying it to the draft. It will send as a new message.</p>
-          </div>
+        <Notice tone="warning" className="chat-inline-notice" actions={<>
           <button disabled={blocked || sending || dictating} onClick={() => {
             try { setDraft(copyPendingToDraft(draft, unassigned)); }
             catch (error) { setError(error); }
@@ -728,7 +723,11 @@ export default function Chat({
             discardUnassignedPending(sessionStorage, agentKey);
             setUnassigned(null);
           }}>Discard</button>
-        </div>
+        </>}>
+          <strong>Earlier unsent message</strong>
+          <p>{unassigned.content}</p>
+          <p>Its chat wasn't saved. Copy it to your draft to send it as a new message.</p>
+        </Notice>
       )}
       <Composer
         agentName={agentName}

@@ -71,6 +71,8 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     react,
     "./problem": problem,
     "./ProblemMessage": { default: ProblemMessage, ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-dom": { flushSync: callback => callback() },
     "lucide-react": {},

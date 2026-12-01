@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Search, Settings, Star } from "lucide-react";
 import { ProblemDetails } from "./ProblemMessage";
+import { Notice } from "./ui";
 import ProviderIcon from "./ProviderIcon";
 import { usePopover } from "./popover";
 import {
@@ -334,15 +335,10 @@ export default function ModelPicker({
               </label>
               <div className="model-picker-list" role="listbox" aria-label="Models">
                 {!searching && railHarness && railHarness.auth.status !== "ready" && (
-                  <div className="model-picker-notice">
-                    <span>
-                      {machineName
-                        ? (describeHarnessUnavailableOnMachine(railHarness, machineName) ??
-                          `${railHarness.display_name} isn't ready yet.`)
-                        : `${railHarness.display_name} isn't ready yet. ${harnessAuthLabel(railHarness.auth, railHarness.installed)}`}
-                    </span>
-                    <ProblemDetails detail={railHarness.auth.message} />
-                    {onOpenSettings && (
+                  <Notice
+                    tone="warning"
+                    className="model-picker-note"
+                    actions={onOpenSettings && (
                       <button
                         type="button"
                         className="model-picker-link"
@@ -354,7 +350,15 @@ export default function ModelPicker({
                         Open settings
                       </button>
                     )}
-                  </div>
+                  >
+                    <span>
+                      {machineName
+                        ? (describeHarnessUnavailableOnMachine(railHarness, machineName) ??
+                          `${railHarness.display_name} isn't ready yet.`)
+                        : `${railHarness.display_name} isn't ready yet. ${harnessAuthLabel(railHarness.auth, railHarness.installed)}`}
+                    </span>
+                    <ProblemDetails detail={railHarness.auth.message} />
+                  </Notice>
                 )}
                 {items.length === 0 ? (
                   !searching && railHarness && railHarness.auth.status !== "ready" ? null : (

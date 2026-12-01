@@ -6,12 +6,13 @@ import {
   Laptop,
   Monitor,
   Pencil,
-  ShieldAlert,
   Trash2,
   Unlink,
   X,
 } from "lucide-react";
 import ConfirmDialog from "./ConfirmDialog";
+import ProblemMessage from "./ProblemMessage";
+import { StatusPill } from "./ui";
 import ProviderIcon from "./ProviderIcon";
 import type { DesktopWorkComputer } from "./desktop";
 import {
@@ -112,12 +113,7 @@ export default function ComputersSettings({
       </header>
 
       {desktopComputer?.auth_revoked && (
-        <div className="banner" role="alert">
-          <ShieldAlert size={15} aria-hidden="true" />
-          <span>
-            This computer’s access was revoked. Sign in again to reconnect it for Work.
-          </span>
-        </div>
+        <ProblemMessage error="This computer’s access was revoked. Sign in again to reconnect it for Work." />
       )}
 
       {sortedMachines.length === 0 ? (
@@ -184,14 +180,14 @@ export default function ComputersSettings({
                     ) : (
                       <>
                         <strong>{machine.display_name}</strong>
-                        <span className={`work-pill ${machine.online ? "ok" : ""}`}>
+                        <StatusPill tone={machine.online ? "ok" : "muted"}>
                           {machine.online ? "Online" : "Offline"}
-                        </span>
-                        <span className="work-pill">
+                        </StatusPill>
+                        <StatusPill>
                           {machine.role === "host" ? "Host" : "Connected"}
-                        </span>
+                        </StatusPill>
                         <span className="field-hint">{formatMachineOs(machine.os)}</span>
-                        {isThisComputer && <span className="work-pill">This computer</span>}
+                        {isThisComputer && <StatusPill>This computer</StatusPill>}
                       </>
                     )}
                   </div>

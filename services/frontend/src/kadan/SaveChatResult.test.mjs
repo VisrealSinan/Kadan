@@ -25,6 +25,8 @@ function editor(disabled = false) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": problem,
     "./api": {
       agentPath: key => `/agents/${key}`,

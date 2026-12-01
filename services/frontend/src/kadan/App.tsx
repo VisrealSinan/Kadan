@@ -51,6 +51,7 @@ import {
 import { PetContext, usePetRefJob } from "./PetContext";
 import ProfileDialog from "./ProfileDialog";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
+import { Loading, Notice } from "./ui";
 import { describeProblem, hasProblem } from "./problem";
 import { useChatUnread, useDirectChats, useGroupChatSummary, useNavPreviews, useProfile } from "./community";
 import { saveProfile } from "./profile";
@@ -508,12 +509,12 @@ export default function App() {
   const hue = key ? agentHue(key) : 252;
   const creationMode = page.name === "work-new" ? (page.mode ?? "work") : "work";
   const creationModeToggle = (
-    <div className="new-mode-toggle" role="tablist" aria-label="Create work thread or routine">
+    <div className="choice new-mode-choice" role="tablist" aria-label="Create work thread or routine">
       <button
         type="button"
         role="tab"
         aria-selected={creationMode === "work"}
-        className={`new-mode-btn ${creationMode === "work" ? "selected" : ""}`}
+        className={creationMode === "work" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "work" })}
       >
         Work thread
@@ -522,7 +523,7 @@ export default function App() {
         type="button"
         role="tab"
         aria-selected={creationMode === "routine"}
-        className={`new-mode-btn ${creationMode === "routine" ? "selected" : ""}`}
+        className={creationMode === "routine" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "routine" })}
       >
         Routine
@@ -685,9 +686,7 @@ export default function App() {
           <Menu size={20} />
         </button>
         {updateNotice && (
-          <div className="banner" role="status">
-            {updateNotice}
-          </div>
+          <Notice>{updateNotice}</Notice>
         )}
         {key && (
           <ProblemMessage error={error} onRetry={() => void refreshAgent()} retrying={disabled}
@@ -698,16 +697,9 @@ export default function App() {
             onRetry={() => setPetRetry((revision) => revision + 1)} />
         )}
         {loading && !key ? (
-          <div className="center-empty" role="status">
-            <span className="sr-only">Loading agent</span>
-            <span className="loader" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </div>
+          <Loading fill>Loading agent…</Loading>
         ) : !key ? (
-          <div className="center-empty">
+          <div className="center-stage">
             <Pet sheet={agentPet("kadan")} state="waiting" size={144} look grounded className="hero-pet" />
             <h2>{hasProblem(error) ? describeProblem(error).message : "Setting up your agent"}</h2>
             {!hasProblem(error) && <p className="center-hint">Connecting…</p>}
@@ -855,14 +847,7 @@ export default function App() {
             refreshStatus={refreshStatus}
           />
         ) : (
-          <div className="center-empty" role="status">
-            <span className="sr-only">Loading messages</span>
-            <span className="loader" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </div>
+          <Loading fill>Loading messages…</Loading>
         )}
       </main>
       {renaming && agent && <RenameAgent

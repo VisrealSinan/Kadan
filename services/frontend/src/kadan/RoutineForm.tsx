@@ -177,7 +177,7 @@ export default function RoutineForm({
       <fieldset className="routine-schedule-box" disabled={busy}>
         <legend>When should it run?</legend>
 
-        <div className="routine-segment" role="group" aria-label="Once or repeating">
+        <div className="choice" role="group" aria-label="Once or repeating">
           <button
             type="button"
             className={isOnce ? "selected" : ""}
@@ -204,7 +204,7 @@ export default function RoutineForm({
 
         {isOnce ? (
           <div className="routine-schedule-body">
-            <div className="routine-subsegment" role="group" aria-label="One-time timing type">
+            <div className="choice" role="group" aria-label="One-time timing type">
               <button
                 type="button"
                 className={schedule.mode === "once_exact" ? "selected" : ""}
@@ -272,7 +272,7 @@ export default function RoutineForm({
                     </div>
                   </label>
                 </div>
-                <div className="routine-chip-row" aria-label="Quick timers">
+                <div className="choice" aria-label="Quick timers">
                   {TIMER_PRESETS.map((preset) => {
                     const active =
                       schedule.timerAmount === preset.amount && schedule.timerUnit === preset.unit;
@@ -280,7 +280,7 @@ export default function RoutineForm({
                       <button
                         key={preset.label}
                         type="button"
-                        className={`routine-chip ${active ? "selected" : ""}`}
+                        className={active ? "selected" : ""}
                         onClick={() => {
                           setNumericValue("timerAmount", preset.amount);
                           patchSchedule({ timerUnit: preset.unit });
@@ -296,12 +296,12 @@ export default function RoutineForm({
           </div>
         ) : (
           <div className="routine-schedule-body">
-            <div className="routine-chip-row" role="group" aria-label="Repeat frequency">
+            <div className="choice" role="group" aria-label="Repeat frequency">
               {CADENCE_OPTIONS.map((option) => (
                 <button
                   key={option.value}
                   type="button"
-                  className={`routine-chip ${schedule.cadence === option.value ? "selected" : ""}`}
+                  className={schedule.cadence === option.value ? "selected" : ""}
                   aria-pressed={schedule.cadence === option.value}
                   onClick={() => patchSchedule({ cadence: option.value })}
                 >
@@ -374,14 +374,14 @@ export default function RoutineForm({
                 {schedule.cadence === "weekly" && (
                   <div className="routine-weekday-group">
                     <span className="routine-sublabel">Days of the week</span>
-                    <div className="routine-chip-row" role="group" aria-label="Days of the week">
+                    <div className="choice" role="group" aria-label="Days of the week">
                       {WEEKDAY_CHIPS.map((chip) => {
                         const selected = schedule.weekdays.includes(chip.day);
                         return (
                           <button
                             key={chip.day}
                             type="button"
-                            className={`routine-chip day-chip ${selected ? "selected" : ""}`}
+                            className={selected ? "selected" : ""}
                             aria-pressed={selected}
                             aria-label={chip.label}
                             onClick={() => toggleWeekday(chip.day)}

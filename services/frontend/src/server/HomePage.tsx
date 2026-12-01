@@ -8,7 +8,8 @@ import ProblemMessage from "../kadan/ProblemMessage";
 import { overallStatus, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
 import { useServerAddress } from "./address";
 import { formatBytes, storagePath, usePoll, type Agent, type Status } from "./api";
-import { CopyField, Meter, PageHeader, StatusPill } from "./common";
+import { CopyField, Meter, PageHeader } from "./common";
+import { StatusPill } from "../kadan/ui";
 import { useModels } from "./useModels";
 
 interface Stats {

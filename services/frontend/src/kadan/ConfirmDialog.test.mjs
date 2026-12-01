@@ -48,6 +48,7 @@ function openDialog(props = {}) {
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "./confirmLabels": labels,
     "./ProblemMessage": { default: function ProblemMessage() {} },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
   });
   const allProps = {
     title: 'Remove "Kadan"?',
@@ -65,7 +66,7 @@ function openDialog(props = {}) {
   }
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
   render();
   return {
@@ -91,7 +92,7 @@ test("shows the title, one sentence, and Cancel next to the verb", () => {
   assert.equal(cancel.props.children, "Cancel");
   assert.equal(cancel.props.autoFocus, true);
   assert.equal(confirm.props.children, "Remove");
-  assert.equal(confirm.props.className, "primary danger");
+  assert.equal(confirm.props.className, "button danger");
 });
 
 test("tone primary drops the danger style", () => {
@@ -149,12 +150,15 @@ test("a failed action keeps the dialog open with the problem", async () => {
   assert.equal(view.buttons()[1].props.children, "Remove");
 });
 
-test("busy labels follow the confirm verb", () => {
+test("busy labels follow the action verb and never fall back to Working…", () => {
   assert.equal(labels.confirmBusyLabel("Delete"), "Deleting…");
   assert.equal(labels.confirmBusyLabel("Remove"), "Removing…");
   assert.equal(labels.confirmBusyLabel("Disconnect"), "Disconnecting…");
   assert.equal(labels.confirmBusyLabel("Discard"), "Discarding…");
   assert.equal(labels.confirmBusyLabel("Replace"), "Replacing…");
   assert.equal(labels.confirmBusyLabel("Move to Trash"), "Moving to Trash…");
-  assert.equal(labels.confirmBusyLabel("Sign out"), "Working…");
+  assert.equal(labels.confirmBusyLabel("Sign out"), "Signing out…");
+  assert.equal(labels.busyLabel("Save persona"), "Saving persona…");
+  assert.equal(labels.busyLabel("Connect"), "Connecting…");
+  assert.equal(labels.busyLabel("Run Kadan here"), "Run Kadan here…");
 });

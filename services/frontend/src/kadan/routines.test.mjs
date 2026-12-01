@@ -61,14 +61,14 @@ function createApiRecorder() {
 function elements(node) {
   if (!node || typeof node !== "object") return [];
   if (typeof node.type === "function") return elements(node.type(node.props ?? {}));
-  return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
   if (typeof node.type === "function") return textOf(node.type(node.props ?? {}));
-  return [node.props?.children].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
 }
 
 const recorder = createApiRecorder();
@@ -82,6 +82,12 @@ const problemMocks = {
     "lucide-react": { X: "X" },
     "./problem": problem,
   }),
+  "./ui": loadTs("./ui.tsx", {
+    "react/jsx-runtime": { jsx: problemJsx, jsxs: problemJsx },
+    "lucide-react": { X: "X" },
+    "./confirmLabels": loadTs("./confirmLabels.ts", {}),
+  }),
+  "./work": loadTs("./work.ts", { "./api": recorder.module }),
 };
 
 // ── Schedule Payload Construction & Round-trips ──────────────────────────────

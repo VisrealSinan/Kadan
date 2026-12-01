@@ -16,6 +16,8 @@ function picker(disabled = false) {
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": { X: "X" },
     "./ProblemMessage": { default: function ProblemMessage() {}, ProblemDetails: function ProblemDetails() {} },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
   };
   const exports = {};
   runInNewContext(source, { exports, require: name => modules[name] });
@@ -34,7 +36,7 @@ function picker(disabled = false) {
   const tree = exports.default({ attachments, disabled });
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
   return { calls, errors, elements: elements() };
 }

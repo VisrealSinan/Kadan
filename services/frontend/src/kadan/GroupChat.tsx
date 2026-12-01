@@ -1,7 +1,6 @@
 import type { AgentHeartbeatView } from "./routines";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
   AtSign,
@@ -50,6 +49,7 @@ import {
 import Markdown from "./Markdown";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import { retryable } from "./problem";
+import { Notice, StatusPill } from "./ui";
 import Pet, { useMood } from "./Pet.tsx";
 import { ParticipantAvatar, UserAvatar } from "./PetAvatar";
 import { useAgentPet, usePetRefJob } from "./PetContext";
@@ -689,48 +689,47 @@ export default function GroupChat({
       <ProblemMessage error={error} about={{ item: "chat" }} onDismiss={() => setError("")} />
 
       {notice && (
-        <div className="banner group-chat-notice" role="status">
-          {notice}
-          <button type="button" onClick={() => setNotice("")}>
-            Dismiss
-          </button>
-        </div>
+        <Notice tone="success" className="group-chat-notice" onDismiss={() => setNotice("")}>{notice}</Notice>
       )}
 
       {capBanner && (
-        <div className="group-chat-cap-banner" role="status">
-          <AlertTriangle size={16} aria-hidden="true" />
-          <span>{capBanner}</span>
-        </div>
+        <Notice tone="warning" className="group-chat-notice">{capBanner}</Notice>
       )}
 
       {pendingOutbox && !sending && (
-        <div className="banner" role="alert">
-          <span>Your last message may not have been sent.</span>
-          <button type="button" onClick={() => void submitMessage(pendingOutbox)}>
-            Retry sending
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDraft(pendingOutbox.content);
-              setSelectedTags(pendingOutbox.handoff_to_participant_ids);
-              setReplyTo(
-                pendingOutbox.reply_to_message_id
-                  ? messagesById.get(pendingOutbox.reply_to_message_id) ?? null
-                  : null,
-              );
-              setPendingOutbox(null);
-              try {
-                sessionStorage.removeItem(outboxKey);
-              } catch {
-                // Ignore storage error.
-              }
-            }}
-          >
-            Restore to draft
-          </button>
-        </div>
+        <Notice
+          tone="warning"
+          className="group-chat-notice"
+          actions={
+            <>
+              <button type="button" onClick={() => void submitMessage(pendingOutbox)}>
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(pendingOutbox.content);
+                  setSelectedTags(pendingOutbox.handoff_to_participant_ids);
+                  setReplyTo(
+                    pendingOutbox.reply_to_message_id
+                      ? messagesById.get(pendingOutbox.reply_to_message_id) ?? null
+                      : null,
+                  );
+                  setPendingOutbox(null);
+                  try {
+                    sessionStorage.removeItem(outboxKey);
+                  } catch {
+                    // Ignore storage error.
+                  }
+                }}
+              >
+                Edit
+              </button>
+            </>
+          }
+        >
+          Your last message may not have been sent.
+        </Notice>
       )}
 
       <div className={`group-chat-body ${drawerOpen ? "with-drawer" : ""}`}>
@@ -848,9 +847,9 @@ export default function GroupChat({
                           <header className="gc-message-head">
                             <strong className="gc-name">{name}</strong>
                             {!isUser && (
-                              <span className={`gc-role-badge ${isKadan ? "kadan" : "external"}`}>
+                              <StatusPill tone={isKadan ? "ok" : "muted"}>
                                 {isKadan ? "Kadan" : "External"}
-                              </span>
+                              </StatusPill>
                             )}
                             <time className="gc-time" dateTime={msg.created_at} title={formatFullTime(msg.created_at)}>
                               {formatMessageTime(msg.created_at)}
@@ -1129,7 +1128,7 @@ export default function GroupChat({
                             <strong>{participant.display_name}</strong>{" "}
                             <span className="quiet">@{participant.handle}</span>
                           </div>
-                          <span className={`gc-status-pill ${badge.tone}`}>{badge.label}</span>
+                          <StatusPill tone={badge.tone}>{badge.label}</StatusPill>
                         </div>
                         {participant.description && (
                           <p className="quiet">{participant.description}</p>
@@ -1188,7 +1187,7 @@ export default function GroupChat({
                             </button>
                             <button
                               type="button"
-                              className="danger"
+                              className="button danger"
                               disabled={managing}
                               onClick={() => setConfirmDisconnect(participant)}
                             >
@@ -1209,9 +1208,9 @@ export default function GroupChat({
                 <div className="gc-connection-head">
                   <div className="gc-connection-title">
                     <h3>Connect ChatGPT</h3>
-                    <span className={`gc-status-pill ${pluginReadiness.badgeTone}`}>
+                    <StatusPill tone={pluginReadiness.badgeTone}>
                       {pluginReadiness.badgeLabel}
-                    </span>
+                    </StatusPill>
                   </div>
                   <button
                     type="button"

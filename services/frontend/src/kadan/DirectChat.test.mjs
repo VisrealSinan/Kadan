@@ -13,13 +13,13 @@ function transpile(file) {
 
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children].flat(Infinity).flatMap((child) => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap((child) => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  return [node.props?.children].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
 }
 
 const DOT = {
@@ -73,6 +73,8 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
     "./PetContext": { usePetRefJob: () => null, usePetRefSheet: () => ({ url: "/default.png", version: 2, pixelated: true }) },
     "./PetEditor": { default: "PetEditor" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { isRetryable: () => false, PlainError: class extends Error {}, retryable: (cause, retry) => ({ cause, retry }) },
     "./uuid": { randomUuid: () => "00000000-0000-0000-0000-000000000099" },
     "./voiceInput": { microphoneUnavailable: () => null, VoiceInput: class {} },

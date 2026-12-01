@@ -3,6 +3,7 @@ import { ArrowLeft, KeyRound, Laptop, LogOut, ShieldCheck, ShieldOff, Trash2 } f
 import ConfirmDialog from "./ConfirmDialog";
 import ProblemMessage from "./ProblemMessage";
 import { retryable } from "./problem";
+import { Notice, StatusPill } from "./ui";
 import TailscaleSetupSection from "./TailscaleSetupSection";
 import {
   changeOwnerPassword,
@@ -236,9 +237,9 @@ export default function RemoteAccessSettings({
         <div className="remote-access-title-row">
           <h2 id="remote-access-title">Remote access</h2>
           {status && (
-            <span className={`work-pill ${status.configured ? "ok" : "warn"}`}>
+            <StatusPill tone={status.configured ? "ok" : "warn"}>
               {status.configured ? "Protected" : "Not set up"}
-            </span>
+            </StatusPill>
           )}
         </div>
         {onBackToGroupChat && (
@@ -268,9 +269,7 @@ export default function RemoteAccessSettings({
 
       <ProblemMessage error={error} onDismiss={() => setError("")} />
       {notice && (
-        <div className="remote-access-notice" role="status">
-          {notice}
-        </div>
+        <Notice tone="success">{notice}</Notice>
       )}
 
       {loading && !status ? (
@@ -465,7 +464,7 @@ export default function RemoteAccessSettings({
                           <div className="remote-access-device-name">
                             <strong>{session.label}</strong>
                             {session.current && (
-                              <span className="work-pill ok">This device</span>
+                              <StatusPill tone="ok">This device</StatusPill>
                             )}
                           </div>
                           <span className="field-hint">

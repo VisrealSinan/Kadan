@@ -10,7 +10,6 @@ import {
   type FormEvent,
 } from "react";
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
   CornerUpLeft,
@@ -38,6 +37,7 @@ import {
 } from "./groupChat";
 import Markdown from "./Markdown";
 import ProblemMessage from "./ProblemMessage";
+import { Notice, StatusPill } from "./ui";
 import { isRetryable, PlainError, retryable } from "./problem";
 import Pet, { useMood } from "./Pet.tsx";
 import { usePetRefJob, usePetRefSheet } from "./PetContext";
@@ -840,7 +840,7 @@ export default function DirectChat({
                   </div>
                   {msg.handoff_suppressed && (
                     <footer>
-                      <span className="tag warn">Reply paused (turn limit reached)</span>
+                      <StatusPill tone="warn">Reply paused (turn limit reached)</StatusPill>
                     </footer>
                   )}
                 </article>
@@ -860,7 +860,7 @@ export default function DirectChat({
                 <i />
                 <i />
               </div>
-              <p className="notice" role="status">
+              <p className="chat-status-line" role="status">
                 {displayName} is replying…
               </p>
             </>
@@ -879,20 +879,13 @@ export default function DirectChat({
         onRetry={isRetryable(error) ? undefined : () => void refresh(false)} retrying={sending} />
 
       {capBanner && (
-        <div className="banner inline" role="status">
-          <AlertTriangle size={15} aria-hidden="true" />
-          <span>{capBanner}</span>
-        </div>
+        <Notice tone="warning" className="chat-inline-notice">{capBanner}</Notice>
       )}
 
       {pendingOutbox && !sending && (
-        <div className="banner inline" role="status">
-          <div>
-            <strong>Unsent message</strong>
-            <p>{pendingOutbox.content}</p>
-          </div>
+        <Notice tone="warning" className="chat-inline-notice" actions={<>
           <button type="button" disabled={!storageReady} onClick={() => void submitMessage(pendingOutbox)}>
-            Retry
+            Try again
           </button>
           <button
             type="button"
@@ -911,9 +904,12 @@ export default function DirectChat({
               }
             }}
           >
-            Restore to draft
+            Edit
           </button>
-        </div>
+        </>}>
+          <strong>This message didn't send.</strong>
+          <p>{pendingOutbox.content}</p>
+        </Notice>
       )}
 
       <div className="composer-wrap">

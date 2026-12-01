@@ -1,5 +1,6 @@
 import type { CapabilityModel, CheckpointStatus } from "../hikari/api/settings";
 import { downloadState } from "../hikari/api/settings";
+import type { StatusTone } from "../kadan/ui";
 
 /** What each AI model lets Kadan do, in the words a person would use. */
 export const ABILITY_TEXT: Record<string, { name: string; description: string }> = {
@@ -63,13 +64,13 @@ export const STATE_LABEL: Record<AbilityState, string> = {
   not_running: "Not running",
 };
 
-export const STATE_TONE: Record<AbilityState, "ok" | "warn" | "busy" | "error" | "muted"> = {
+export const STATE_TONE: Record<AbilityState, StatusTone> = {
   ready: "ok",
   needs_download: "warn",
   waiting: "busy",
   downloading: "busy",
-  failed: "error",
-  not_running: "error",
+  failed: "problem",
+  not_running: "problem",
 };
 
 /** One sentence about the whole server, for the top of Home. */

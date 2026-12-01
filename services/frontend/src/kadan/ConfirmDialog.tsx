@@ -58,7 +58,7 @@ export default function ConfirmDialog({ title, message, confirm, busyLabel, tone
         <ProblemMessage error={error} />
         <div className="form-actions">
           <button type="button" autoFocus disabled={busy} onClick={onClose}>Cancel</button>
-          <button className={tone === "danger" ? "primary danger" : "primary"} disabled={busy}>
+          <button className={tone === "danger" ? "button danger" : "primary"} disabled={busy}>
             {busy ? busyLabel ?? confirmBusyLabel(confirm) : confirm}
           </button>
         </div>

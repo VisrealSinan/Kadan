@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { agentPath, api } from "./api";
+import { busyLabel } from "./confirmLabels";
 import ProblemMessage from "./ProblemMessage";
 import type { Agent } from "./types";
 
@@ -74,7 +75,7 @@ export default function RenameAgent({ agent, onUpdated, onClose }: Props) {
   }
 
   return (
-    <dialog ref={dialog} className="rename-agent" aria-labelledby="rename-agent-title"
+    <dialog ref={dialog} className="form-dialog" aria-labelledby="rename-agent-title"
       onCancel={(event) => { event.preventDefault(); close(); }}>
       <form onSubmit={save}>
         <h2 id="rename-agent-title">Rename agent</h2>
@@ -95,7 +96,7 @@ export default function RenameAgent({ agent, onUpdated, onClose }: Props) {
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={close}>Cancel</button>
           <button className="primary" disabled={busy || needsReload || !name.trim()}>
-            {busy ? "Waiting…" : "Save"}
+            {busy ? busyLabel("Save") : "Save"}
           </button>
         </div>
       </form>
