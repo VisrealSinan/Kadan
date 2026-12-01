@@ -552,7 +552,7 @@ export default function App() {
   const hue = key ? agentHue(key) : 252;
   const creationMode = page.name === "work-new" ? (page.mode ?? "work") : "work";
   const creationModeToggle = (
-    <div className="choice new-mode-choice" role="tablist" aria-label="Create work thread or routine">
+    <div className="choice new-mode-choice" role="tablist" aria-label="When should it run?">
       <button
         type="button"
         role="tab"
@@ -560,7 +560,7 @@ export default function App() {
         className={creationMode === "work" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "work" })}
       >
-        Work thread
+        Do it now
       </button>
       <button
         type="button"
@@ -569,7 +569,7 @@ export default function App() {
         className={creationMode === "routine" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "routine" })}
       >
-        Routine
+        Schedule it
       </button>
     </div>
   );

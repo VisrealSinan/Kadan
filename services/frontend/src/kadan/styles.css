@@ -411,7 +411,7 @@ svg {
   min-height: 36px;
 }
 .sidebar-search {
-  flex: 1;
+  flex: none;
   min-width: 0;
   flex-direction: row;
   align-items: center;
@@ -448,16 +448,6 @@ svg {
 }
 .sidebar-search input::-webkit-search-cancel-button {
   filter: grayscale(1) opacity(0.6);
-}
-.sidebar-head-btn {
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
-  color: var(--muted);
-}
-.sidebar-head-btn.selected {
-  background: var(--raised);
-  color: var(--text);
 }
 .brand {
   display: flex;
@@ -3781,7 +3771,7 @@ dialog.server-settings {
   letter-spacing: 0.02em;
 }
 .work-row-project {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3794,7 +3784,6 @@ dialog.server-settings {
   font-variant-numeric: tabular-nums;
 }
 .work-row-title {
-  margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3837,32 +3826,40 @@ dialog.server-settings {
   background: currentColor;
   box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 20%, transparent);
 }
-.work-row-provider {
-  margin-left: auto;
-  opacity: 0.85;
+.work-row-sep {
+  flex-shrink: 0;
 }
-.work-thread-row .work-row-action {
+.work-thread-row.has-menu .work-row-title {
+  padding-right: 24px;
+}
+.work-row-menu {
   position: absolute;
-  top: 5px;
+  top: 6px;
   right: 6px;
+}
+.work-row-more {
   width: 24px;
   height: 24px;
-  min-height: 24px;
+  min-height: 24px !important;
   padding: 0;
   border-radius: 6px;
   color: var(--muted);
   opacity: 0;
 }
-.work-row-action:hover:not(:disabled) {
+.work-row-more:hover:not(:disabled) {
   background: var(--line-strong);
   color: var(--text);
 }
-.work-thread-row:hover .work-row-action,
-.work-row-action:focus-visible {
+.work-thread-row:hover .work-row-more,
+.work-thread-row.selected .work-row-more,
+.work-row-more[aria-expanded="true"],
+.work-row-more:focus-visible {
   opacity: 1;
 }
-.work-thread-row:hover .work-row-time {
-  visibility: hidden;
+@media (hover: none) {
+  .work-row-more {
+    opacity: 1;
+  }
 }
 .work-shelves {
   display: flex;
@@ -6525,13 +6522,26 @@ dialog.server-settings {
 
 /* Routines & Heartbeat: sidebar toggle, buckets, creator, detail and audit views */
 .sidebar-mode-bar {
-  padding: 6px 10px 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px 0;
   border-top: 1px solid var(--line);
 }
 .sidebar-mode-choice {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+}
+.sidebar-new-btn {
+  flex-shrink: 0;
+  gap: 5px;
+  white-space: nowrap;
+}
+.sidebar-new-btn.selected {
+  background: var(--raised);
+  color: var(--text);
 }
 .sidebar-mode-choice button {
   justify-content: center;
@@ -6611,7 +6621,7 @@ dialog.server-settings {
   font-weight: 600;
 }
 
-/* New creation toggle (Work thread / Routine) */
+/* New-task toggle (Do it now / Schedule it) */
 .new-mode-choice {
   margin-bottom: 18px;
 }
@@ -6690,8 +6700,7 @@ dialog.server-settings {
   flex-direction: column;
   gap: 6px;
 }
-.routine-field label,
-.routine-sublabel {
+.routine-field label {
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
@@ -6700,7 +6709,8 @@ dialog.server-settings {
 .routine-field input,
 .routine-inline-field input,
 .routine-inline-field select,
-.routine-fuzzy-window input {
+.routine-field select,
+.routine-vary-amount input {
   width: 100%;
   padding: 9px 12px;
   border-radius: var(--r-sm);
@@ -6718,17 +6728,6 @@ dialog.server-settings {
   border-radius: var(--r);
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 55%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.routine-schedule-box legend {
-  padding: 0 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-}
-.routine-schedule-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -6761,18 +6760,6 @@ dialog.server-settings {
   flex: 1;
   min-width: 110px;
 }
-.routine-weekday-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.routine-fuzzy-box {
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 .routine-checkbox {
   display: flex;
   align-items: flex-start;
@@ -6802,20 +6789,34 @@ dialog.server-settings {
   font-size: 12px;
   line-height: 1.4;
 }
-.routine-fuzzy-detail {
+.routine-more summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.routine-more[open] summary {
+  margin-bottom: 12px;
+}
+.routine-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.routine-vary {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-left: 25px;
 }
-.routine-fuzzy-window {
+.routine-vary-amount {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  padding-left: 25px;
   font-size: 13px;
   color: var(--text);
 }
-.routine-fuzzy-window input {
+.routine-vary-amount input {
   width: 72px;
   padding: 5px 8px;
 }
@@ -6906,12 +6907,6 @@ dialog.server-settings {
   color: var(--accent);
   font-size: 11px;
 }
-.routine-history-error {
-  margin: 0;
-  color: var(--error);
-  font-size: 12.5px;
-  line-height: 1.4;
-}
 .routine-history-chevron {
   position: absolute;
   right: 10px;
@@ -6941,11 +6936,6 @@ dialog.server-settings {
   background: var(--accent-soft);
   border-color: var(--accent-line);
 }
-.routine-failure-text {
-  flex-basis: 100%;
-  margin: 0;
-  font-size: 13.5px;
-}
 .routine-run-meta-bar {
   display: flex;
   flex-wrap: wrap;
@@ -6964,38 +6954,64 @@ dialog.server-settings {
 .routine-instructions-disclosure[open] summary {
   margin-bottom: 8px;
 }
-.routine-audit-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.routine-section-heading {
-  margin: 4px 0 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-.routine-audit-list {
+.routine-outcome {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 .routine-audit-message {
-  padding: 14px 16px;
-  border-radius: var(--r);
-  background: var(--surface);
-  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
-.routine-audit-entry-head {
+.routine-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.routine-steps-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.routine-steps-toggle svg {
+  transition: transform 0.15s ease;
+}
+.routine-steps-toggle svg.is-open {
+  transform: rotate(90deg);
+}
+.routine-step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.routine-step {
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+.routine-step-line {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 6px;
-  font-size: 12px;
-  color: var(--muted);
+  gap: 8px;
+  font-size: 13px;
+}
+.routine-step-line svg {
+  color: var(--ok);
+  flex-shrink: 0;
+}
+.routine-step.is-error .routine-step-line svg {
+  color: var(--error);
+}
+.routine-step .problem-details {
+  margin-top: 6px;
 }
 .routine-step-time {
   margin-left: auto;
