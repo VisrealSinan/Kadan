@@ -8,9 +8,9 @@ from kadan.runner.tools.workspace import create_workspace_document
 
 
 def test_every_tool_has_a_unique_name_and_a_description():
-    assert len(ALL_TOOLS) == 37
+    assert len(ALL_TOOLS) == 39
     assert len(TOOLS_BY_NAME) == len(ALL_TOOLS)
-    assert len(CONVERSATION_TOOLS) == 29
+    assert len(CONVERSATION_TOOLS) == 31
     assert "rename_self" in TOOLS_BY_NAME
     assert "check_app_update" in TOOLS_BY_NAME
     assert "install_app_update" in TOOLS_BY_NAME
@@ -33,6 +33,8 @@ def test_every_tool_has_a_unique_name_and_a_description():
         "cancel_routine",
         "list_routine_runs",
         "read_routine_run",
+        "defer_bedtime_tonight",
+        "adjust_sleep_schedule",
     ):
         assert name in TOOLS_BY_NAME
     assert "send_to_primary_chat" not in TOOLS_BY_NAME

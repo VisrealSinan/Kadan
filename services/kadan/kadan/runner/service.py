@@ -22,6 +22,7 @@ from .memory_queue import MemoryQueue
 from .pet_jobs import PetJobs
 from .routine_runs import RoutineRuns
 from .routine_scheduler import RoutineScheduler
+from .sleep_lifecycle import SleepLifecycleManager
 from .t3_events import T3ThreadEvents
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ class RunnerServices(LocalServices):
         self.work_reconciler = WorkCentralReconciler(self)
         self.compactor = IdleCompactor(self)
         self.memory_queue = MemoryQueue(self)
+        self.sleep = SleepLifecycleManager(self)
 
 
 class AgentRunner:
@@ -91,13 +93,29 @@ class AgentRunner:
         self.assigned_keys = tuple(runner.agent_keys)
         values = await self.services.json_request("Tsuchi", "GET", "/api/agent-runs")
         runs = [AgentRun.model_validate(value) for value in values]
-        if self.work or any(run.status in {"queued", "running"} for run in runs):
+        sleep_manager = getattr(self.services, "sleep", None)
+        held_run_ids: set = set()
+        if sleep_manager is not None:
+            for run in runs:
+                if (
+                    run.agent_key in runner.agent_keys
+                    and run.status == "queued"
+                    and await sleep_manager.should_hold_chat_run(run)
+                ):
+                    held_run_ids.add(run.id)
+        if self.work or any(
+            run.status in {"queued", "running"} and run.id not in held_run_ids
+            for run in runs
+        ):
             memory_queue = getattr(self.services, "memory_queue", None)
             if memory_queue is not None:
                 memory_queue.preempt()
             heartbeat = getattr(self.services, "heartbeat", None)
             if heartbeat is not None:
                 heartbeat.preempt()
+            dreaming_runner = getattr(self.services, "dreaming_runner", None)
+            if dreaming_runner is not None and hasattr(dreaming_runner, "preempt"):
+                dreaming_runner.preempt()
         by_id = {run.id: run for run in runs}
         for key, (run, task) in list(self.work.items()):
             current = by_id.get(run.id)
@@ -118,6 +136,8 @@ class AgentRunner:
         for run in sorted(runs, key=lambda item: (item.created_at, str(item.id))):
             if run.agent_key not in runner.agent_keys or run.agent_key in self.work:
                 continue
+            if run.id in held_run_ids:
+                continue
             if run.status == "queued" or (
                 run.status == "running" and run.lease_expires_at <= datetime.now(UTC)
             ):
@@ -125,6 +145,19 @@ class AgentRunner:
                     self.services.runs.process(run), name=f"agent-{run.agent_key}"
                 )
                 self.work[run.agent_key] = (run, task)
+        if sleep_manager is not None:
+            dreaming_runner = getattr(self.services, "dreaming_runner", None)
+            active_dreaming = (
+                set(dreaming_runner.active_agent_keys)
+                if dreaming_runner is not None
+                and hasattr(dreaming_runner, "active_agent_keys")
+                else set()
+            )
+            await sleep_manager.reconcile_agents(
+                self.assigned_keys,
+                active_chat_keys=set(self.work),
+                active_dreaming_keys=active_dreaming,
+            )
 
     async def close(self) -> None:
         for _, task in self.work.values():

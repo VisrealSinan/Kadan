@@ -10,6 +10,7 @@ from ..work.client import WorkClient
 from ..work.command_broker import WorkCommandBroker
 from .config import ServiceError, Settings
 from .conversation_client import DEFAULT_CONVERSATION_TITLE, ConversationClient
+from .dreaming_client import DreamingClient
 from .group_chat_client import GroupChatClient
 from .mcp_client import McpClient
 from .memory_context import CORE_MEMORIES_MAX_CHARS, format_core_memories
@@ -105,6 +106,7 @@ class LocalServices:
         self.work_commands = WorkCommandBroker()
         self.work = WorkClient(self)
         self.routines = RoutinesClient(self)
+        self.dreaming = DreamingClient(self)
         self._bootstrap_lock = asyncio.Lock()
 
     def auth_headers(self, headers: Mapping[str, str] | None = None) -> dict[str, str]:

@@ -90,6 +90,7 @@ from .tools import (
     MEMORY_TOOLS,
     PERSONA_TOOLS,
     ROUTINE_SHARED_TOOLS_BY_NAME,
+    SLEEP_TOOLS_BY_NAME,
     TOOLS_BY_NAME,
 )
 from .tools.conversation import GenerateImageArguments, SendMessageArguments
@@ -1142,6 +1143,13 @@ class AgentRuns(RunClient):
         instructions += "\n\n" + character_persona_section(
             agent.name, owned_persona.markdown if owned_persona else None
         )
+        sleep_manager = getattr(self.services, "sleep", None)
+        if sleep_manager is not None and not is_group_chat_run(run):
+            sleep_cue = await sleep_manager.build_turn_sleep_cue(
+                run.agent_key, run, conversation.messages
+            )
+            if sleep_cue:
+                instructions += "\n\n" + sleep_cue
         base_system = RunMessage(role="system", content=instructions)
         messages = conversation.messages
         # A later queued request may already be saved when this one starts.
@@ -1999,6 +2007,7 @@ class AgentRuns(RunClient):
             excluded = {
                 "send_message",
                 *ROUTINE_SHARED_TOOLS_BY_NAME,
+                *SLEEP_TOOLS_BY_NAME,
                 *GROUP_CHAT_TOOLS_BY_NAME,
             }
             base = [tool for tool in ALL_TOOLS if tool.name not in excluded] + list(

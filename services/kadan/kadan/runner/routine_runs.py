@@ -116,6 +116,8 @@ EXCLUDED_ROUTINE_TOOL_NAMES = frozenset(
         "send_message",
         "read_conversation_history",
         "search_conversation_history",
+        "defer_bedtime_tonight",
+        "adjust_sleep_schedule",
     }
 )
 _UNSET = object()
@@ -862,6 +864,10 @@ class RoutineRuns:
                 if error.status == 409:
                     return
                 raise
+
+        dreaming_runner = getattr(self.services, "dreaming_runner", None)
+        if dreaming_runner is not None and hasattr(dreaming_runner, "preempt"):
+            dreaming_runner.preempt()
 
         work = asyncio.create_task(self.advance(run))
         heartbeat = asyncio.create_task(self.renew_lease(run))
