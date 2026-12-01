@@ -25,6 +25,7 @@ import Sidebar, { type Page, type SidebarMode } from "./Sidebar";
 import SpaceLibrary from "./SpaceLibrary";
 import ServerSettings, { runLocationLabel } from "./ServerSettings";
 import SettingsPage from "./SettingsPage";
+import { parseSettingsHash } from "./settings/sections";
 import WorkThreadView from "./WorkThreadView";
 import NewRoutineView from "./NewRoutineView";
 import RoutineDetailView from "./RoutineDetailView";
@@ -77,8 +78,11 @@ export default function App() {
   const [selection, setSelection] = useState<{ owner: string; id: string } | null>(null);
   const [chain, setChain] = useState<Resource | null>(null);
   const [page, setPage] = useState<Page>(() => {
-    const hashThread = typeof window !== "undefined" ? parseWorkHash(window.location?.hash ?? "") : null;
-    return hashThread ? { name: "work-thread", threadId: hashThread } : { name: "chat" };
+    const hash = typeof window !== "undefined" ? window.location?.hash ?? "" : "";
+    const hashThread = parseWorkHash(hash);
+    if (hashThread) return { name: "work-thread", threadId: hashThread };
+    const settingsLink = parseSettingsHash(hash);
+    return settingsLink ? { name: "settings", section: settingsLink.section, linked: true } : { name: "chat" };
   });
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<unknown>("");
@@ -368,11 +372,24 @@ export default function App() {
     void refreshWorkThreads();
     const statusTimer = setInterval(() => void refreshStatus(), 30000);
     const workTimer = setInterval(() => void refreshWorkThreads(), 5000);
+    // A Settings link is followed once; the address does not keep pointing at it.
+    const clearSettingsHash = () => {
+      if (typeof window !== "undefined" && parseSettingsHash(window.location?.hash ?? "")) {
+        window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
+      }
+    };
+    clearSettingsHash();
     const onHashChange = () => {
-      const hashThread = typeof window !== "undefined" ? parseWorkHash(window.location?.hash ?? "") : null;
+      const hash = typeof window !== "undefined" ? window.location?.hash ?? "" : "";
+      const hashThread = parseWorkHash(hash);
+      const settingsLink = parseSettingsHash(hash);
       if (hashThread) {
         setMenu(false);
         transition(() => setPage({ name: "work-thread", threadId: hashThread }));
+      } else if (settingsLink) {
+        clearSettingsHash();
+        setMenu(false);
+        transition(() => setPage({ name: "settings", section: settingsLink.section, linked: true }));
       }
     };
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -591,15 +608,19 @@ export default function App() {
           }}
           page={page}
           status={status}
-          loading={loading}
-          disabled={disabled}
           closeRef={closeNavigation}
           onClose={() => setMenu(false)}
-          onRefresh={() => {
+          onRetry={() => {
             void refreshAgent();
             void refreshStatus();
             void refreshWorkThreads();
             void refreshRoutines(undefined, true);
+          }}
+          onOpenSettings={(section) => {
+            if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
+              window.history?.replaceState?.(null, "", window.location.pathname + window.location.search);
+            }
+            show({ name: "settings", section, linked: true });
           }}
           onPage={(name) => {
             if (typeof window !== "undefined" && window.location?.hash?.startsWith("#work/")) {
@@ -730,7 +751,7 @@ export default function App() {
             initialDrawerOpen={Boolean(page.openDrawer)}
             onSnapshot={groupChat.onSnapshot} onEditProfile={() => setEditingProfile(true)}
             onEditAgentPet={() => setEditingPet(true)}
-            onOpenRemoteAccess={() => show({ name: "settings", section: "remote-access", returnToGroupChat: true })} />
+            onOpenRemoteAccess={() => show({ name: "settings", section: "remote-access", linked: true, returnToGroupChat: true })} />
         ) : page.name === "routine" ? (
           <RoutineDetailView
             key={page.routineId}
@@ -816,7 +837,9 @@ export default function App() {
             desktopMode={desktopMode}
             desktopHost={desktopHost}
             status={status}
-            focusSection={page.section}
+            section={page.section}
+            linked={page.linked}
+            onSection={(section) => show({ name: "settings", section, returnToGroupChat: page.returnToGroupChat })}
             onBackToGroupChat={page.returnToGroupChat ? () => show({ name: "group-chat", openDrawer: true }) : undefined}
             onOpenServerSettings={desktopMode ? () => setServerSettingsOpen(true) : undefined}
             onChanged={() => void refreshWorkThreads()}

@@ -10,7 +10,6 @@ import {
   MoreHorizontal,
   Plus,
   Puzzle,
-  RefreshCw,
   Repeat,
   RotateCcw,
   Search,
@@ -24,6 +23,7 @@ import { NavTile, SpaceItemTile } from "./NavTile";
 import { ParticipantAvatar, UserAvatar } from "./PetAvatar";
 import PluginIcon from "./PluginIcon";
 import type { UserProfile } from "./profile";
+import { settingsAttention, type SettingsSectionId } from "./settings/sections";
 import { useAgentPet } from "./PetContext";
 import {
   formatPlainScheduleSummary,
@@ -63,7 +63,7 @@ export type Page =
   | { name: "direct"; participantId: string }
   | { name: "space" }
   | { name: "plugins" }
-  | { name: "settings"; section?: "remote-access"; returnToGroupChat?: boolean }
+  | { name: "settings"; section?: SettingsSectionId; linked?: boolean; returnToGroupChat?: boolean }
   | { name: "work-new"; mode?: "work" | "routine" }
   | { name: "work-thread"; threadId: string }
   | { name: "routine"; routineId: string }
@@ -201,11 +201,12 @@ interface Props {
   onOpenDirect: (participantId: string) => void;
   page: Page;
   status: Status | null;
-  loading: boolean;
-  disabled: boolean;
   closeRef: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
-  onRefresh: () => void;
+  /** Opens Settings at a section, from the attention line under the Settings button. */
+  onOpenSettings: (section: SettingsSectionId) => void;
+  /** Reloads Kadan's status and the agent after Kadan could not be reached. */
+  onRetry: () => void;
   onPage: (page: Page["name"]) => void;
   desktopHost?: string;
   onServerSettings?: () => void;
@@ -233,7 +234,7 @@ interface Props {
 }
 
 export default function Sidebar(props: Props) {
-  const { agent, page, status, loading, disabled } = props;
+  const { agent, page, status } = props;
   const sheet = useAgentPet(agent?.key ?? "");
   const key = agent?.key ?? "";
   const { recentSpace, plugins } = props.navPreviews;
@@ -331,29 +332,7 @@ export default function Sidebar(props: Props) {
     });
   }
 
-  const serverDot = !status
-    ? ""
-    : status.tsuchi.state !== "ready" || status.hikari.state === "unavailable"
-      ? "down"
-      : status.hikari.state !== "ready"
-        ? "warn"
-        : "ready";
-  const serverStatusText = !status
-    ? "Checking server…"
-    : status.tsuchi.state !== "ready"
-      ? "Server offline"
-      : status.hikari.state === "ready"
-        ? "Server connected"
-        : status.hikari.state === "model_required"
-          ? "Model setup needed"
-          : "Server attention";
-  const serverTooltip = !status
-    ? "Checking Kadan Server"
-    : status.tsuchi.state !== "ready"
-      ? status.tsuchi.message
-      : status.hikari.state !== "ready"
-        ? status.hikari.message
-        : "Change Kadan Server host";
+  const attention = settingsAttention(status);
 
   const selectedWorkId = page.name === "work-thread" ? page.threadId : null;
   const selectedRoutineId = page.name === "routine" ? page.routineId : null;
@@ -831,30 +810,34 @@ export default function Sidebar(props: Props) {
           <span className="profile-link-name">{props.profile.display_name}</span>
           <span className="agent-link-hint">You</span>
         </button>
-        <div className="sidebar-server-row">
+        <div className="sidebar-settings">
           <button
             className={`server-settings-trigger ${page.name === "settings" ? "selected" : ""}`}
             aria-current={page.name === "settings" ? "page" : undefined}
             onClick={() => props.onPage("settings")}
-            title={serverTooltip}
           >
             <Settings size={15} />
-            <span className="server-settings-nav">
-              <span className="server-settings-label">
-                <span>Settings</span>
-                <span className={`dot ${serverDot}`} aria-hidden="true" />
-              </span>
-              {props.desktopHost ? (
-                <small>{props.desktopHost.replace(/^https?:\/\//, "")}</small>
-              ) : (
-                <small>{serverStatusText}</small>
+            <span>Settings</span>
+          </button>
+          {attention && (
+            <div className="sidebar-attention" role="status">
+              <span>{attention.message}</span>
+              {attention.action && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => props.onOpenSettings(attention.action!.section)}
+                >
+                  {attention.action.label}
+                </button>
               )}
-            </span>
-          </button>
-          <button className="icon services-refresh" aria-label="Refresh server status and agent" title="Refresh"
-            disabled={disabled} onClick={props.onRefresh}>
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-          </button>
+              {attention.retry && (
+                <button type="button" className="button" onClick={props.onRetry}>
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </footer>
     </>

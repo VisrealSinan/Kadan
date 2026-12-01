@@ -55,7 +55,7 @@ const mocks = {
 const loader = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === appUrl) {
-      const url = mocks[specifier] ?? (["./agentRuns", "./conversations", "./problem"].includes(specifier) ? new URL(`${specifier}.ts`, import.meta.url).href : null);
+      const url = mocks[specifier] ?? (["./agentRuns", "./conversations", "./problem", "./settings/sections"].includes(specifier) ? new URL(`${specifier}.ts`, import.meta.url).href : null);
       if (url) return { url, shortCircuit: true };
     }
     return nextResolve(specifier, context);

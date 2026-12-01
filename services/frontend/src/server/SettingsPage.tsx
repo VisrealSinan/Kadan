@@ -1,6 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import { isDesktopApp } from "../kadan/desktop";
-import RemoteAccessSettings from "../kadan/RemoteAccessSettings";
+import { settingsHash } from "../kadan/settings/sections";
 import { useServerAddress } from "./address";
 import ThisComputer from "./ThisComputer";
 import { CopyField, PageHeader } from "./common";
@@ -10,16 +10,14 @@ export default function SettingsPage() {
   return (
     <div className="srv-page">
       <PageHeader title="Settings" />
-      <RemoteAccessSettings variant="server" />
       <section className="srv-card">
         <header className="srv-card-head">
-          <h2>Connect Kadan</h2>
-          <p>
-            To use this Kadan from another computer, open Kadan there, go to <strong>Settings → Kadan Server → Change</strong>,
-            choose <strong>Another computer</strong> and paste this address.
-          </p>
+          <h2>Access from other devices</h2>
+          <p>Use Kadan’s Settings to connect your phone or another computer.</p>
         </header>
-        {address && <CopyField value={address} label="server address" />}
+        <a className="button srv-link-button" href={`/${settingsHash("remote-access")}`}>
+          Open Settings in Kadan
+        </a>
       </section>
       <section className="srv-card">
         <header className="srv-card-head">

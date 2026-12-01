@@ -32,6 +32,14 @@ runInNewContext(routinesSource, {
   },
 });
 
+const sectionsSource = ts.transpileModule(
+  readFileSync(new URL("./settings/sections.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText;
+
+const sectionsExports = {};
+runInNewContext(sectionsSource, { exports: sectionsExports });
+
 const labelsSource = ts.transpileModule(
   readFileSync(new URL("./sidebarLabels.ts", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS } },
@@ -70,6 +78,7 @@ function renderSidebar(overrides = {}, stateOverrides = []) {
     "./ProviderIcon": { default: "ProviderIcon" },
     "./routines": routinesExports,
     "./work": workExports,
+    "./settings/sections": sectionsExports,
     "./sidebarLabels": labelsExports,
     "./ui": { Button: "Button" },
   };
@@ -94,11 +103,10 @@ function renderSidebar(overrides = {}, stateOverrides = []) {
       tsuchi: { state: "ready", message: "Connected" },
       hikari: { state: "ready", message: "Ready", model_id: "inkling-2-mini-iq4-nl" },
     },
-    loading: false,
-    disabled: false,
     closeRef: { current: null },
     onClose() {},
-    onRefresh() {},
+    onOpenSettings() {},
+    onRetry() {},
     onPage() {},
     desktopHost: "http://127.0.0.1:9000",
     onServerSettings() {},
@@ -139,11 +147,77 @@ test("sidebar opens chat from the agent row at the top of navigation, without mu
   assert.equal(footerChildren.some(child => child.props?.className?.includes?.("agent-link")), false);
   assert.equal(footerChildren[0].props.className, "profile-link");
   assert.equal(textOf(footerChildren[0]), "AndrewYou");
-  const serverRow = footerChildren[1];
-  assert.equal(serverRow.props.className, "sidebar-server-row");
-  const rowNodes = elements(serverRow);
-  assert.ok(rowNodes.find(node => typeof node.props?.className === "string" && node.props.className.includes("server-settings-trigger")));
-  assert.ok(rowNodes.some(node => node.type === "small" && node.props.children === "127.0.0.1:9000"));
+  const settingsRow = footerChildren[1];
+  assert.equal(settingsRow.props.className, "sidebar-settings");
+  const rowNodes = elements(settingsRow);
+  const trigger = rowNodes.find(node => typeof node.props?.className === "string" && node.props.className.includes("server-settings-trigger"));
+  assert.equal(textOf(trigger), "Settings");
+  assert.equal(trigger.props.title, undefined);
+  assert.equal(textOf(settingsRow), "Settings");
+  assert.equal(rowNodes.some(node => node.type === "small"), false);
+  assert.equal(rowNodes.some(node => node.props?.["aria-label"]?.includes?.("Refresh")), false);
+  trigger.props.onClick();
+  assert.deepEqual(pages, ["chat", "settings"]);
+});
+
+function settingsRowFor(status, overrides = {}) {
+  const tree = renderSidebar({ status, ...overrides });
+  const footer = elements(tree).find(node => node.type === "footer");
+  return elements(footer).find(node => node.props?.className === "sidebar-settings");
+}
+
+test("the Settings button shows one plain line with the fix only when chat needs setting up", () => {
+  const opened = [];
+  const row = settingsRowFor(
+    {
+      tsuchi: { state: "ready", message: "Connected" },
+      hikari: { state: "model_required", message: "Model needed", model_id: null, download_state: "not_downloaded" },
+    },
+    { onOpenSettings: section => opened.push(section) },
+  );
+  const line = elements(row).find(node => node.props?.className === "sidebar-attention");
+  assert.equal(line.props.role, "status");
+  const button = elements(line).find(node => node.type === "button");
+  assert.equal(textOf(button), "Set up chat");
+  assert.equal(textOf(line), "Chat isn't ready yet.Set up chat");
+  button.props.onClick();
+  assert.deepEqual(opened, ["ai-models"]);
+});
+
+test("the Settings button says chat is getting ready while downloads run, with no button", () => {
+  const row = settingsRowFor({
+    tsuchi: { state: "ready", message: "Connected" },
+    hikari: { state: "model_required", message: "Downloading", model_id: null, download_state: "downloading" },
+  });
+  const line = elements(row).find(node => node.props?.className === "sidebar-attention");
+  assert.equal(textOf(line), "Chat is getting ready…");
+  assert.equal(elements(line).some(node => node.type === "button"), false);
+});
+
+test("the Settings button offers Try again when Kadan can't be reached", () => {
+  let retried = 0;
+  const row = settingsRowFor(
+    {
+      tsuchi: { state: "unavailable", message: "connection refused" },
+      hikari: { state: "unavailable", message: "connection refused", model_id: null },
+    },
+    { onRetry: () => { retried += 1; } },
+  );
+  const line = elements(row).find(node => node.props?.className === "sidebar-attention");
+  assert.equal(textOf(line), "Can't connect to Kadan.Try again");
+  assert.equal(textOf(row).includes("connection refused"), false);
+  elements(line).find(node => node.type === "button").props.onClick();
+  assert.equal(retried, 1);
+});
+
+test("the Settings button shows no line while everything works or status is unknown", () => {
+  for (const status of [null, {
+    tsuchi: { state: "ready", message: "Connected" },
+    hikari: { state: "ready", message: "Ready", model_id: "inkling-2-mini-iq4-nl" },
+  }]) {
+    const row = settingsRowFor(status);
+    assert.equal(elements(row).some(node => node.props?.className === "sidebar-attention"), false);
+  }
 });
 
 const workThreads = [
