@@ -48,7 +48,7 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
   };
 
   if (error) {
-    return <ProblemMessage className="srv-history-error" error={error} about={{ item: "chat" }} onRetry={reload} />;
+    return <ProblemMessage className="agent-history-error" error={error} about={{ item: "chat" }} onRetry={reload} />;
   }
   if (chat === undefined) return <Loading>Loading chat history…</Loading>;
   if (!chat) return <EmptyState>You and {agent.name} haven’t chatted yet.</EmptyState>;
@@ -74,15 +74,15 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
   const hidden = visible.length - messages.length;
   const showInlineError = Boolean(action.error && failedMessageId && messages.some((message) => message.id === failedMessageId));
   return (
-    <div className="srv-stack">
+    <div className="agent-data">
       <p className="field-hint">
-        Your chat with {agent.name}. {visible.length} {visible.length === 1 ? "message" : "messages"}. To keep chatting, open the Kadan app.
+        Your chat with {agent.name}. {visible.length} {visible.length === 1 ? "message" : "messages"}.
       </p>
       {!showInlineError && (
-        <ProblemMessage className="srv-history-error" error={action.error} onRetry={reload} retrying={action.busy} />
+        <ProblemMessage className="agent-history-error" error={action.error} onRetry={reload} retrying={action.busy} />
       )}
-      {hidden > 0 && <button type="button" className="button srv-earlier" onClick={() => setShown((value) => value + PAGE)}>Show {Math.min(PAGE, hidden)} earlier messages</button>}
-      <ol className="srv-history">
+      {hidden > 0 && <button type="button" className="button agent-earlier" onClick={() => setShown((value) => value + PAGE)}>Show {Math.min(PAGE, hidden)} earlier messages</button>}
+      <ol className="agent-history">
         {messages.map((message) => (
           <li key={message.id} className={message.role === "user" ? "from-you" : "from-agent"}>
             <header>
@@ -100,7 +100,7 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
             </header>
             <Markdown>{message.content}</Markdown>
             {failedMessageId === message.id && (
-              <ProblemMessage className="srv-history-error" error={action.error} onRetry={reload} retrying={action.busy} />
+              <ProblemMessage className="agent-history-error" error={action.error} onRetry={reload} retrying={action.busy} />
             )}
           </li>
         ))}

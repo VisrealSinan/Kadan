@@ -20,7 +20,7 @@ type Trashed =
 
 const KIND_LABEL: Record<Resource["kind"], string> = {
   memory: "Memory",
-  persona: "Persona",
+  persona: "Personality",
   space: "Page",
   deck: "Slides",
   conversation: "Chat",
@@ -64,23 +64,22 @@ export default function AgentTrash({ agent }: { agent: Agent }) {
   }, [agent.key, refresh]);
 
   return (
-    <div className="srv-stack">
+    <div className="agent-data">
       <p className="field-hint">
-        Things you or {agent.name} removed stay here, with their files, until you restore them. {agent.name} can’t see
-        items in trash.
+        Things you or {agent.name} moved to Trash stay here until you restore them. {agent.name} can’t see them.
       </p>
       <ProblemMessage error={loadError} onRetry={() => setRefresh((value) => value + 1)} />
       <ProblemMessage error={action.error} onDismiss={() => action.setError("")} />
       {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
-      {!items && !loadError && <Loading>Loading trash…</Loading>}
+      {!items && !loadError && <Loading>Loading Trash…</Loading>}
       {items && items.length === 0 && <EmptyState>Trash is empty.</EmptyState>}
       {items && items.length > 0 && (
-        <ul className="srv-list">
+        <ul className="agent-list">
           {items.map((item) => (
-            <li key={`${item.type}:${item.id}`} className="srv-trash-row">
+            <li key={`${item.type}:${item.id}`} className="agent-trash-row">
               <div>
                 <strong>{item.title}</strong>
-                <span>{item.label}{item.when ? ` · removed ${formatWhen(item.when)}` : ""}</span>
+                <span>{item.label}{item.when ? ` · moved to Trash ${formatWhen(item.when)}` : ""}</span>
               </div>
               <button className="button" disabled={action.busy} onClick={() => void action.run(async () => {
                 const base = storagePath(agent.key);

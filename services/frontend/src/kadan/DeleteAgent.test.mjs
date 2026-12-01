@@ -43,6 +43,7 @@ function openDialog(agent = { key: "mi", name: "Mi" }, apiImpl = async () => und
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": { Trash2: "Trash2" },
+    "./agentSettings": { deleteConfirmed: (typed, name) => typed.trim().toLowerCase() === name.trim().toLowerCase() },
     "./ProblemMessage": { default: function ProblemMessage() {} },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
@@ -82,24 +83,22 @@ function openDialog(agent = { key: "mi", name: "Mi" }, apiImpl = async () => und
   };
 }
 
-test("delete stays disabled until the user types '<agent name> Delete', then sends DELETE and clears local drafts", async () => {
+test("delete stays disabled until the agent's name is typed in any letter case, then sends DELETE and clears local drafts", async () => {
   const view = openDialog({ key: "mi", name: "Mi" });
   const submitBtn = () => view.find(node => node.props?.className === "button danger");
   const input = () => view.find(node => node.type === "input");
 
+  assert.equal(view.find(node => node.type === "h2").props.children.join(""), 'Delete "Mi"?');
   assert.equal(submitBtn().props.disabled, true);
 
-  input().props.onChange({ target: { value: "Mi" } });
+  input().props.onChange({ target: { value: "M" } });
   view.render();
   assert.equal(submitBtn().props.disabled, true);
 
-  input().props.onChange({ target: { value: "Mi delete" } });
-  view.render();
-  assert.equal(submitBtn().props.disabled, true);
-
-  input().props.onChange({ target: { value: "Mi Delete" } });
+  input().props.onChange({ target: { value: " mI " } });
   view.render();
   assert.equal(submitBtn().props.disabled, false);
+  assert.equal(submitBtn().props.children.at(-1), "Delete");
 
   await view.find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
   view.render();
@@ -117,7 +116,7 @@ test("delete stays disabled until the user types '<agent name> Delete', then sen
 test("delete failure surfaces an alert without closing the dialog", async () => {
   const failure = new Error("Server offline");
   const view = openDialog({ key: "mi", name: "Mi" }, async () => { throw failure; });
-  view.find(node => node.type === "input").props.onChange({ target: { value: "Mi Delete" } });
+  view.find(node => node.type === "input").props.onChange({ target: { value: "Mi" } });
   view.render();
   await view.find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
   view.render();

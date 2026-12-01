@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
+import { deleteConfirmed } from "./agentSettings";
 import { agentPath, api } from "./api";
+import { busyLabel } from "./confirmLabels";
 import ProblemMessage from "./ProblemMessage";
 import type { Agent } from "./types";
 
@@ -26,7 +28,7 @@ export function clearAgentStorage(agentKey: string) {
   for (const key of keys) sessionStorage.removeItem(key);
 }
 
-/** Requires typing "<agent name> Delete" before permanently deleting the agent and all its data. */
+/** Asks for the agent's name, in any letter case, before permanently deleting the agent and all its data. */
 export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const active = useRef(true);
@@ -34,8 +36,7 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>("");
-  const expected = `${agent.name} Delete`;
-  const matched = confirmation.trim() === expected;
+  const matched = deleteConfirmed(confirmation, agent.name);
 
   useEffect(() => {
     active.current = true;
@@ -77,21 +78,18 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
       onCancel={(event) => { event.preventDefault(); close(); }}
     >
       <form onSubmit={submit}>
-        <h2 id="delete-agent-title">Delete {agent.name}?</h2>
+        <h2 id="delete-agent-title">Delete "{agent.name}"?</h2>
         <p className="field-hint">
-          This permanently deletes <strong>{agent.name}</strong>, all saved memories, chat history,
-          persona, Space items, and custom pets so you can start completely fresh. This cannot be undone.
+          This deletes {agent.name} and everything {agent.name} saved: memories, chat history,
+          personality, Space pages and pets. This can't be undone.
         </p>
         <label>
-          <span>
-            Type <strong>{expected}</strong> to confirm
-          </span>
+          Type {agent.name} to confirm
           <input
             autoFocus
             required
             autoComplete="off"
             spellCheck={false}
-            placeholder={expected}
             value={confirmation}
             disabled={busy}
             onChange={(event) => setConfirmation(event.target.value)}
@@ -102,7 +100,7 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
           <button type="button" disabled={busy} onClick={close}>Cancel</button>
           <button className="button danger" disabled={busy || !matched}>
             <Trash2 size={15} />
-            {busy ? "Deleting…" : "Delete agent"}
+            {busy ? busyLabel("Delete") : "Delete"}
           </button>
         </div>
       </form>
