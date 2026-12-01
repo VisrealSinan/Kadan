@@ -386,14 +386,14 @@ function isSigningIn(auth: WorkHarnessAuth): boolean {
 /** The one status a coding tool shows, worded as what to do next. */
 export function harnessStatus(auth: WorkHarnessAuth, installed: boolean): HarnessStatus {
   if (auth.login_method === "local") {
-    if (!installed) return { kind: "offline", label: "Can't connect", tone: "problem" };
+    if (!installed) return { kind: "offline", label: "Can't connect to Kadan", tone: "problem" };
     if (auth.status === "ready") return { kind: "ready", label: "Ready", tone: "ok" };
-    if (isSigningIn(auth)) return { kind: "getting_ready", label: "Getting ready…", tone: "busy" };
+    if (isSigningIn(auth)) return { kind: "getting_ready", label: "Downloading AI model…", tone: "busy" };
     if (auth.status === "error") return { kind: "failed", label: "Couldn't get ready", tone: "problem" };
     return { kind: "model_needed", label: "AI model needed", tone: "warn" };
   }
   if (!installed || auth.status === "unavailable") {
-    return { kind: "missing", label: "Not on this computer yet", tone: "muted" };
+    return { kind: "missing", label: "Not installed", tone: "muted" };
   }
   if (auth.status === "ready") return { kind: "ready", label: "Ready", tone: "ok" };
   if (isSigningIn(auth)) return { kind: "signing_in", label: "Signing in…", tone: "busy" };
@@ -477,8 +477,7 @@ export function harnessMachineStatus(
 ): { label: string; tone: "ok" | "warn" | "muted" } {
   const local = harness.auth.login_method === "local" || harness.id === "inkling";
   const status = harnessStatus(local ? { ...harness.auth, login_method: "local" } : harness.auth, harness.installed);
-  if (status.kind === "missing") return { label: "Not installed yet", tone: "muted" };
-  if (status.kind === "offline") return { label: status.label, tone: "muted" };
+    if (status.kind === "offline") return { label: status.label, tone: "muted" };
   return { label: status.label, tone: status.tone === "ok" ? "ok" : "warn" };
 }
 

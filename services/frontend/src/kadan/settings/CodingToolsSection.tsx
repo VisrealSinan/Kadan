@@ -299,7 +299,7 @@ export default function CodingToolsSection({ onChanged, onOpenSection }: Setting
             <span id={`${fieldId}-hint`} className="field-hint">
               {isKey
                 ? `Get a key from ${KEY_SOURCES[harness.id] ?? "the page above"}, then paste it here.`
-                : "After you sign in, copy the code the page shows and paste it here."}
+                : "After you sign in, copy the code from the page and paste it here."}
             </span>
           </form>
         )}
@@ -356,7 +356,7 @@ export default function CodingToolsSection({ onChanged, onOpenSection }: Setting
 
                   {status.kind === "missing" && (
                     <p className="field-hint settings-row-note">
-                      Install {harness.display_name} on this computer. Kadan finds it on its own.
+                      Install {harness.display_name} on this computer, and Kadan will find it.
                     </p>
                   )}
 

@@ -256,16 +256,16 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
 test("harnessStatus words each coding tool state as the next step", () => {
   const label = (auth, installed = true) => work.harnessAuthLabel(auth, installed);
   assert.equal(label({ status: "ready", login_method: "local" }), "Ready");
-  assert.equal(label({ status: "waiting", login_method: "local" }), "Getting ready…");
+  assert.equal(label({ status: "waiting", login_method: "local" }), "Downloading AI model…");
   assert.equal(label({ status: "unavailable", login_method: "local" }), "AI model needed");
   assert.equal(label({ status: "error", login_method: "local" }), "Couldn't get ready");
-  assert.equal(label({ status: "unavailable", login_method: "local" }, false), "Can't connect");
+  assert.equal(label({ status: "unavailable", login_method: "local" }, false), "Can't connect to Kadan");
   assert.equal(label({ status: "ready", login_method: "device_code" }), "Ready");
   assert.equal(label({ status: "sign_in_required", login_method: "device_code" }), "Sign in needed");
   assert.equal(label({ status: "waiting", login_method: "oauth_code" }), "Signing in…");
   assert.equal(label({ status: "error", login_method: "api_key" }), "Couldn't sign in");
-  assert.equal(label({ status: "unavailable", login_method: "device_code" }), "Not on this computer yet");
-  assert.equal(label({ status: "sign_in_required", login_method: "device_code" }, false), "Not on this computer yet");
+  assert.equal(label({ status: "unavailable", login_method: "device_code" }), "Not installed");
+  assert.equal(label({ status: "sign_in_required", login_method: "device_code" }, false), "Not installed");
   assert.equal(work.harnessStatus({ status: "sign_in_required", login_method: "api_key" }, true).kind, "sign_in");
   assert.equal(work.harnessStatus({ status: "ready", login_method: "api_key" }, true).tone, "ok");
 });
@@ -368,7 +368,7 @@ test("the Coding tools section shows one switch and one status and button per to
     ["Inkling", "AI model needed", "Open AI models"],
     ["Codex", "Sign in needed", "Sign in"],
     ["Claude Code", "Ready", "Sign out"],
-    ["Grok", "Not on this computer yet", null],
+    ["Grok", "Not installed", null],
   ]) {
     const row = codingRow(tree, name);
     const pills = elements(row).filter(n => n.type === "StatusPill");
@@ -378,7 +378,7 @@ test("the Coding tools section shows one switch and one status and button per to
     assert.equal(buttons.length, button ? 1 : 0, name);
     if (button) assert.equal(textOf(buttons[0]), button);
   }
-  assert.ok(textOf(codingRow(tree, "Grok")).includes("Install Grok on this computer. Kadan finds it on its own."));
+  assert.ok(textOf(codingRow(tree, "Grok")).includes("Install Grok on this computer, and Kadan will find it."));
 
   elements(codingRow(tree, "Inkling")).find(n => n.type === "Button").props.onClick();
   assert.deepEqual(opened, ["ai-models"]);
@@ -1211,7 +1211,7 @@ test("multi-computer Work helpers format statuses, unavailable notices, and comp
     installed: true,
     auth: { status: "ready", login_method: "local", message: "" },
   };
-  assert.equal(work.harnessMachineStatus(notInstalled).label, "Not installed yet");
+  assert.equal(work.harnessMachineStatus(notInstalled).label, "Not installed");
   assert.equal(work.harnessMachineStatus(notSignedIn).label, "Sign in needed");
   assert.equal(work.harnessMachineStatus(ready).label, "Ready");
   assert.equal(
@@ -1474,7 +1474,7 @@ test("ComputersSettings renders machines, harness readiness, Connect-mode tray t
   assert.ok(fullText.includes("Omarchy Desktop"));
   assert.ok(fullText.includes("Work Laptop"));
   assert.ok(fullText.includes("Keep this computer available for Work in the background"));
-  assert.ok(fullText.includes("Not installed yet"));
+  assert.ok(fullText.includes("Not installed"));
   assert.ok(fullText.includes("Sign in needed"));
   assert.ok(fullText.includes("Disconnect"));
 
