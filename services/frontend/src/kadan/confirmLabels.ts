@@ -1,4 +1,5 @@
 const PROGRESSIVE: Record<string, string> = {
+  check: "Checking",
   connect: "Connecting",
   create: "Creating",
   delete: "Deleting",
