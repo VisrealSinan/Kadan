@@ -1552,6 +1552,18 @@ main:focus {
   top: auto;
   bottom: calc(100% + 4px);
 }
+.composer-menu {
+  max-width: 280px;
+}
+.composer-menu .composer-menu-check {
+  gap: 8px;
+}
+.composer-menu .composer-menu-check svg.is-off {
+  visibility: hidden;
+}
+.composer-menu:has(.composer-menu-check) button:not(.composer-menu-check) {
+  padding-left: 30px;
+}
 .send {
   width: 36px;
   height: 36px;
@@ -3993,6 +4005,54 @@ dialog.server-settings {
   top: calc(100% + 10px);
   transform-origin: top right;
 }
+.model-picker-pop.is-short {
+  width: min(360px, calc(100vw - 24px));
+}
+.model-picker-short {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+}
+.model-picker-current {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 4px 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.model-picker-current span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-picker-short-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.model-picker-short-list .model-picker-item {
+  width: 100%;
+  text-align: left;
+}
+.model-picker-short-list .model-picker-item:hover,
+.model-picker-short-list .model-picker-item:focus-visible {
+  background: var(--hover);
+}
+.model-picker-more {
+  justify-content: flex-start;
+  min-height: 34px;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 13px;
+}
+.model-picker-more:hover {
+  background: var(--hover);
+}
 .model-picker-body {
   display: flex;
   height: 346px;
@@ -4322,29 +4382,54 @@ dialog.server-settings {
 .work-header-btn.is-danger:hover:not(:disabled) {
   color: var(--error);
 }
-.work-snooze-wrap {
+.work-task-menu {
   position: relative;
 }
-.work-snooze-menu {
+.work-task-menu-pop {
   min-width: 220px;
   max-width: 260px;
 }
-.work-snooze-custom {
-  display: flex;
-  gap: 6px;
-  padding: 4px;
+.work-task-menu-pop.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
-.work-snooze-custom input {
-  flex: 1;
+.work-task-menu-pop .work-task-menu-back {
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.work-later-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.work-later-pick label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.work-later-pick input {
   min-height: 32px;
   padding: 4px 8px;
   border-radius: var(--r-sm);
+  font-size: 13px;
+}
+.work-later-hint {
+  margin: 0 8px;
+  color: var(--warn);
   font-size: 12px;
 }
-.work-snooze-custom .primary {
-  min-height: 32px;
-  padding: 4px 12px;
-  font-size: 12px;
+.work-later-pick > button.primary {
+  margin: 0 8px;
+  justify-content: center;
+  color: var(--accent-ink);
+}
+.work-later-pick > button.primary:hover:not(:disabled) {
+  background: hsl(var(--agent-h) 95% 80%);
 }
 .work-activity-feed {
   flex: 1;
@@ -4418,8 +4503,7 @@ dialog.server-settings {
   color: var(--muted);
   font-size: 13px;
 }
-.work-item-step > summary,
-.work-item-file {
+.work-item-step > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4435,9 +4519,6 @@ dialog.server-settings {
 .work-item-step > summary:hover {
   background: var(--hover);
   color: var(--text);
-}
-.work-item-file {
-  cursor: default;
 }
 .work-step-label {
   min-width: 0;
@@ -4495,20 +4576,83 @@ dialog.server-settings {
   color: var(--text);
   font: 12.5px var(--mono);
 }
-.work-item-status {
-  align-self: center;
-  color: var(--faint);
+.work-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.work-progress {
+  color: var(--muted);
+  font-size: 13px;
+}
+.work-progress > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  list-style: none;
+}
+.work-progress > summary::-webkit-details-marker {
+  display: none;
+}
+.work-progress > summary:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.work-progress[open] > summary .work-step-chevron {
+  transform: rotate(90deg);
+}
+.work-progress-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0 12px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+.work-step-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0 8px 31px;
+}
+.work-step-record {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.work-step-tool {
+  color: var(--text);
   font-size: 12px;
 }
-.work-item-error {
+.work-step-file {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--error) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--error) 25%, transparent);
-  color: var(--error);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.work-step-change {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.work-step-details .work-code-block {
+  margin: 0;
+}
+.work-step-message {
+  padding: 4px 10px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.work-step-note {
+  padding: 4px 10px;
+  color: var(--faint);
+  font-size: 12px;
 }
 .work-working-row {
   display: flex;
@@ -4582,44 +4726,6 @@ dialog.server-settings {
 }
 
 /* Work: composer */
-.work-access-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1;
-  transition: background 140ms, border-color 140ms, color 140ms;
-}
-.work-access-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-.work-access-btn.is-full-access {
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-}
-.work-access-btn.is-full-access:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-}
-.work-access-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.work-text-btn {
-  min-height: 32px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  color: var(--text);
-  font-size: 13px;
-}
 .work-composer-meta {
   display: flex;
   align-items: center;
@@ -4646,26 +4752,6 @@ dialog.server-settings {
 }
 .work-meta-item.is-danger {
   color: var(--danger);
-}
-.work-context-meter {
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  gap: 5px;
-}
-.work-context-ring {
-  flex-shrink: 0;
-}
-.work-context-ring-track,
-.work-context-ring-fill {
-  fill: none;
-  stroke-width: 2;
-}
-.work-context-ring-track {
-  stroke: var(--line-strong);
-}
-.work-context-ring-fill {
-  stroke: currentColor;
-  stroke-linecap: round;
 }
 .work-meta-btn {
   min-height: 30px;

@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, Search, Settings, Star } from "lucide-react";
+import { ArrowLeft, Check, Search, Settings, Star } from "lucide-react";
 import { ProblemDetails } from "./ProblemMessage";
 import { Notice } from "./ui";
 import ProviderIcon from "./ProviderIcon";
@@ -13,13 +13,15 @@ import {
 
 const FAVORITES_KEY = "kadan:work:favoriteModels";
 const FAVORITES_RAIL = "favorites";
+/** How many choices the short list shows before More choices. */
+const SHORT_LIST_SIZE = 6;
 
 const EFFORT_LABELS: Record<string, string> = {
   minimal: "Minimal",
   low: "Low",
   medium: "Medium",
   high: "High",
-  xhigh: "Extra High",
+  xhigh: "Extra high",
   max: "Max",
   ultra: "Ultra",
 };
@@ -81,6 +83,32 @@ interface Item {
   ready: boolean;
 }
 
+/**
+ * The short list: favorites first, then the current coding tool's models,
+ * then other ready coding tools' usual models. Only choices that can be used.
+ */
+function shortListItems<T extends { key: string; harness: WorkHarness; model: WorkHarnessModel; ready: boolean }>(
+  all: T[],
+  currentHarnessId: string,
+  favorites: Set<string>,
+): T[] {
+  const ready = all.filter((item) => item.ready);
+  const picked: T[] = [];
+  const add = (item: T | undefined) => {
+    if (item && !picked.includes(item) && picked.length < SHORT_LIST_SIZE) picked.push(item);
+  };
+  ready.filter((item) => favorites.has(item.key)).forEach(add);
+  ready.filter((item) => item.harness.id === currentHarnessId).forEach(add);
+  for (const item of ready) {
+    if (picked.some((p) => p.harness.id === item.harness.id)) continue;
+    const usual = ready.find(
+      (i) => i.harness.id === item.harness.id && (i.model.id || null) === (item.harness.default_model ?? null),
+    );
+    add(usual ?? item);
+  }
+  return picked;
+}
+
 interface Props {
   harnesses: WorkHarness[];
   harnessId: string;
@@ -90,6 +118,9 @@ interface Props {
   disabled?: boolean;
   onChange: (harnessId: string, modelId: string | null, options: Record<string, unknown>) => void;
   onOpenSettings?: () => void;
+  /** Opens the picker from somewhere else, such as a menu. Leave unset to use the picker's own button. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export default function ModelPicker({
@@ -101,18 +132,36 @@ export default function ModelPicker({
   disabled,
   onChange,
   onOpenSettings,
+  open: openProp,
+  onOpenChange,
 }: Props) {
-  const [open, setOpen] = useState(false);
+  const [openState, setOpenState] = useState(false);
   const [rail, setRail] = useState(harnessId);
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
   const [favorites, setFavorites] = useState<Set<string>>(() => readFavorites());
   const [indicatorTop, setIndicatorTop] = useState<number | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  // The short list takes focus when it appears so the keyboard can pick from it.
+  const shortRef = useCallback((node: HTMLDivElement | null) => {
+    node?.querySelector<HTMLElement>("button")?.focus();
+  }, []);
 
-  const close = useCallback(() => setOpen(false), []);
+  const controlled = openProp !== undefined;
+  const open = controlled ? openProp : openState;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      // Every time the picker opens it starts on the short list.
+      if (!next) setShowAll(false);
+      if (!controlled) setOpenState(next);
+      onOpenChange?.(next);
+    },
+    [controlled, onOpenChange],
+  );
+  const close = useCallback(() => setOpen(false), [setOpen]);
   const placement = usePopover(open, close, rootRef, 420);
 
   const currentHarness = harnesses.find((h) => h.id === harnessId) ?? null;
@@ -163,21 +212,20 @@ export default function ModelPicker({
     activeItem?.key === currentKey && currentEffort ? currentEffort : activeDefault;
 
   useLayoutEffect(() => {
-    if (!open || !railRef.current) return;
+    if (!open || !showAll || !railRef.current) return;
     const target = railRef.current.querySelector<HTMLElement>(
       `[data-model-picker-provider="${searching ? "" : rail}"]`,
     );
     setIndicatorTop(target ? target.offsetTop + target.offsetHeight / 2 - 10 : null);
-  }, [open, rail, searching, harnesses.length]);
+  }, [open, showAll, rail, searching, harnesses.length]);
 
-  function openPicker() {
-    if (disabled) return;
+  function showAllChoices() {
     const startRail = harnessId || harnesses[0]?.id || FAVORITES_RAIL;
     setRail(startRail);
     setQuery("");
     const startItems = allItems.filter((i) => i.harness.id === startRail);
     setHighlight(Math.max(0, startItems.findIndex((i) => i.key === currentKey)));
-    setOpen(true);
+    setShowAll(true);
     requestAnimationFrame(() => searchRef.current?.focus());
   }
 
@@ -241,7 +289,7 @@ export default function ModelPicker({
 
   if (harnesses.length === 0) return null;
 
-  const triggerName = currentModel?.label ?? currentHarness?.display_name ?? "Choose model";
+  const triggerName = currentModel?.label ?? currentHarness?.display_name ?? "Choose an AI model";
   const triggerEffort = currentEffortKey
     ? effortLabel(
         currentEffort ??
@@ -253,34 +301,90 @@ export default function ModelPicker({
   const statusReady = statusHarness?.auth.status === "ready";
 
   const currentUnavailable = Boolean(currentHarness && currentHarness.auth.status !== "ready");
+  const currentName = currentHarness
+    ? [
+        currentHarness.display_name,
+        currentModel && currentModel.label !== currentHarness.display_name ? currentModel.label : "",
+        currentUnavailable ? "" : triggerEffort,
+      ].filter(Boolean).join(" · ")
+    : "";
+  const shortItems = shortListItems(allItems, harnessId, favorites);
 
   return (
     <div className="model-picker" ref={rootRef}>
-      <button
-        type="button"
-        className={`model-picker-trigger ${open ? "is-open" : ""} ${currentUnavailable ? "is-unavailable" : ""}`}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`Model: ${triggerName}${triggerEffort ? ` ${triggerEffort}` : ""}`}
-        disabled={disabled}
-        onClick={() => (open ? setOpen(false) : openPicker())}
-      >
-        {currentHarness && <ProviderIcon harness={currentHarness.id} size={16} />}
-        <span className="model-picker-trigger-name">{triggerName}</span>
-        {triggerEffort && !currentUnavailable && (
-          <span className="model-picker-trigger-effort">{triggerEffort}</span>
-        )}
-      </button>
+      {!controlled && (
+        <button
+          type="button"
+          className={`model-picker-trigger ${open ? "is-open" : ""} ${currentUnavailable ? "is-unavailable" : ""}`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={`AI model: ${triggerName}${triggerEffort ? ` ${triggerEffort}` : ""}`}
+          disabled={disabled}
+          onClick={() => setOpen(!open && !disabled)}
+        >
+          {currentHarness && <ProviderIcon harness={currentHarness.id} size={16} />}
+          <span className="model-picker-trigger-name">{triggerName}</span>
+          {triggerEffort && !currentUnavailable && (
+            <span className="model-picker-trigger-effort">{triggerEffort}</span>
+          )}
+        </button>
+      )}
 
       {open && (
         <div
-          className={`model-picker-pop is-${placement}`}
+          className={`model-picker-pop is-${placement} ${showAll ? "" : "is-short"}`}
           role="dialog"
-          aria-label="Choose a model"
+          aria-label="Choose an AI model"
           data-model-picker-content="true"
         >
+          {!showAll ? (
+            <div className="model-picker-short" ref={shortRef}>
+              {currentName && (
+                <p className="model-picker-current">
+                  {currentHarness && <ProviderIcon harness={currentHarness.id} size={16} />}
+                  <span>Using {currentName}</span>
+                </p>
+              )}
+              {currentHarness && currentUnavailable && (
+                <Notice tone="warning" className="model-picker-note">
+                  <span>
+                    {describeHarnessUnavailableOnMachine(currentHarness, machineName) ??
+                      `${currentHarness.display_name} isn't ready yet.`}
+                  </span>
+                  <ProblemDetails detail={currentHarness.auth.message} />
+                </Notice>
+              )}
+              {shortItems.length > 0 && (
+                <div className="model-picker-short-list" role="listbox" aria-label="AI models">
+                  {shortItems.map((item) => {
+                    const selected = item.key === currentKey;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className="model-picker-item"
+                        onClick={() => choose(item)}
+                      >
+                        <ProviderIcon harness={item.harness.id} size={16} />
+                        <span className="model-picker-item-name">{item.model.label}</span>
+                        {item.harness.display_name !== item.model.label && (
+                          <span className="model-picker-item-provider">{item.harness.display_name}</span>
+                        )}
+                        {selected && <Check size={14} className="model-picker-check" aria-label="Selected" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <button type="button" className="model-picker-more" onClick={showAllChoices}>
+                Show all choices
+              </button>
+            </div>
+          ) : (
           <div className="model-picker-body">
-            <div className="model-picker-rail" ref={railRef} role="toolbar" aria-orientation="vertical" aria-label="Assistants">
+            <div className="model-picker-rail" ref={railRef} role="toolbar" aria-orientation="vertical" aria-label="Coding tools">
               {indicatorTop !== null && (
                 <span className="model-picker-indicator" style={{ top: indicatorTop }} aria-hidden="true" />
               )}
@@ -323,8 +427,8 @@ export default function ModelPicker({
                 <input
                   ref={searchRef}
                   type="text"
-                  placeholder="Search models..."
-                  aria-label="Search models"
+                  placeholder="Search AI models…"
+                  aria-label="Search AI models"
                   value={query}
                   onChange={(event) => {
                     setQuery(event.target.value);
@@ -333,7 +437,7 @@ export default function ModelPicker({
                   onKeyDown={onSearchKey}
                 />
               </label>
-              <div className="model-picker-list" role="listbox" aria-label="Models">
+              <div className="model-picker-list" role="listbox" aria-label="AI models">
                 {!searching && railHarness && railHarness.auth.status !== "ready" && (
                   <Notice
                     tone="warning"
@@ -363,7 +467,7 @@ export default function ModelPicker({
                 {items.length === 0 ? (
                   !searching && railHarness && railHarness.auth.status !== "ready" ? null : (
                     <p className="model-picker-empty">
-                      {!searching && rail === FAVORITES_RAIL ? "No favorites yet" : "No models found"}
+                      {!searching && rail === FAVORITES_RAIL ? "No favorites yet." : "No AI models found."}
                     </p>
                   )
                 ) : (
@@ -411,11 +515,11 @@ export default function ModelPicker({
 
             <div className="model-picker-effort">
               <div className="model-picker-effort-head">
-                <span>Reasoning</span>
+                <span>Thinking level</span>
                 {activeItem && <span className="model-picker-effort-model">{activeItem.model.label}</span>}
               </div>
               {activeLevels.length === 0 ? (
-                <p className="model-picker-effort-empty">No reasoning options for this model.</p>
+                <p className="model-picker-effort-empty">You can't change this AI model's thinking level.</p>
               ) : (
                 <div className="model-picker-effort-list">
                   {activeLevels.map((level) => (
@@ -436,8 +540,15 @@ export default function ModelPicker({
               )}
             </div>
           </div>
+          )}
 
           <div className="model-picker-foot">
+            {showAll && (
+              <button type="button" className="model-picker-link" onClick={() => setShowAll(false)}>
+                <ArrowLeft size={13} aria-hidden="true" />
+                Show fewer choices
+              </button>
+            )}
             <span className="model-picker-status">
               <span className={`dot ${statusReady ? "ready" : "warn"}`} aria-hidden="true" />
               {statusHarness
@@ -457,7 +568,7 @@ export default function ModelPicker({
                 }}
               >
                 <Settings size={13} />
-                Manage assistants
+                Manage coding tools
               </button>
             )}
           </div>

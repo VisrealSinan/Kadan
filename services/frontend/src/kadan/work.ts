@@ -250,11 +250,11 @@ export function extractContextUsage(items: WorkActivityItem[]): WorkContextUsage
   return null;
 }
 
-export function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
-  return String(Math.round(tokens));
+/** Context use at which a task shows "This task is getting long." */
+export const CONTEXT_NEARLY_FULL_PERCENT = 80;
+
+export function isContextNearlyFull(usage: WorkContextUsage | null): boolean {
+  return Boolean(usage && usage.percent >= CONTEXT_NEARLY_FULL_PERCENT);
 }
 
 /** Merge existing and incoming activity slices by id, ordered by position ascending. */
@@ -321,6 +321,276 @@ export function reasoningPreview(text: string): string {
   return "";
 }
 
+/** The last part of a file path, for either separator. */
+export function fileNameOf(path: unknown): string {
+  if (typeof path !== "string") return "";
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
+type ToolAction = "command" | "read" | "edit" | "search" | "web" | "plan" | "other";
+
+function toolArguments(data: Record<string, unknown> | undefined): Record<string, unknown> {
+  const args = data?.arguments;
+  return args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+}
+
+function toolFilePath(args: Record<string, unknown>): string {
+  for (const key of ["file_path", "path", "notebook_path", "filename"]) {
+    if (typeof args[key] === "string" && args[key]) return args[key] as string;
+  }
+  return "";
+}
+
+function classifyTool(toolName: string, args: Record<string, unknown>): ToolAction {
+  const name = toolName.trim().toLowerCase();
+  const command = args.command;
+  if (typeof command === "string" || Array.isArray(command)) return "command";
+  if (/^(bash|shell|local_shell|run_command|exec|execute|terminal|commandexecution)$/.test(name)) return "command";
+  if (/web|fetch|browse|url/.test(name)) return "web";
+  if (/^(read|view|cat)\b|read_file|view_image|notebookread/.test(name)) return "read";
+  if (/todo|plan/.test(name)) return "plan";
+  if (/edit|write|patch|create_file|str_replace/.test(name)) return "edit";
+  if (/grep|glob|search|find|^ls\b|^list/.test(name)) return "search";
+  return "other";
+}
+
+/** A plain summary of a finished tool step, such as "Ran a command" or "Read app.ts". */
+export function describeToolStep(toolName: string, args: Record<string, unknown> = {}): string {
+  const file = fileNameOf(toolFilePath(args));
+  switch (classifyTool(toolName, args)) {
+    case "command":
+      return "Ran a command";
+    case "read":
+      return file ? `Read ${file}` : "Read a file";
+    case "edit":
+      return file ? `Edited ${file}` : "Edited a file";
+    case "search":
+      return "Searched files";
+    case "web":
+      return "Looked online";
+    case "plan":
+      return "Updated the plan";
+    default:
+      return "Used a tool";
+  }
+}
+
+/** The plain question on an approval card, such as "Allow Codex to run a command?" */
+export function approvalQuestion(
+  request: Pick<WorkPendingRequest, "tool_name" | "arguments">,
+  codingTool?: string | null,
+): string {
+  const who = codingTool?.trim() || "the coding tool";
+  const args = request.arguments ?? {};
+  const file = fileNameOf(toolFilePath(args));
+  const action = (() => {
+    switch (classifyTool(request.tool_name ?? "", args)) {
+      case "command":
+        return "run a command";
+      case "read":
+        return file ? `read ${file}` : "read a file";
+      case "edit":
+        return file ? `edit ${file}` : "edit a file";
+      case "search":
+        return "search your files";
+      case "web":
+        return "look online";
+      default:
+        return "continue";
+    }
+  })();
+  return `Allow ${who} to ${action}?`;
+}
+
+function fileVerb(changeType: unknown): "Created" | "Deleted" | "Edited" {
+  const kind = String(changeType ?? "").toLowerCase();
+  if (/^(add|added|create|created|new)$/.test(kind)) return "Created";
+  if (/^(delete|deleted|remove|removed)$/.test(kind)) return "Deleted";
+  return "Edited";
+}
+
+/** A plain summary of changed files: "Edited app.ts", "Created 2 files", "Changed 3 files". */
+export function describeFileChanges(items: Pick<WorkActivityItem, "data">[]): string {
+  if (items.length === 0) return "Changed files";
+  const verbs = new Set(items.map((item) => fileVerb(item.data?.change_type)));
+  const verb = verbs.size === 1 ? Array.from(verbs)[0] : "Changed";
+  if (items.length === 1) {
+    const name = fileNameOf(items[0].data?.file_path);
+    return name ? `${verb} ${name}` : `${verb} a file`;
+  }
+  return `${verb} ${items.length} files`;
+}
+
+/** "1 step", "3 steps". */
+export function stepCountLabel(count: number): string {
+  return `${count} ${count === 1 ? "step" : "steps"}`;
+}
+
+export type WorkStepKind = "action" | "files" | "thinking" | "message" | "note";
+
+/** One row inside a turn's collapsed progress. */
+export interface WorkStep {
+  id: string;
+  kind: WorkStepKind;
+  /** Plain one-line summary; empty for thinking and messages, which render their own text. */
+  summary: string;
+  /** The original activity rows, shown when the step is opened. */
+  items: WorkActivityItem[];
+  failed: boolean;
+}
+
+/** One request and everything the coding tool did for it. */
+export interface WorkTurn {
+  id: string;
+  runId: string | null;
+  prompt: WorkActivityItem | null;
+  /** Messages sent as live updates while this turn ran. */
+  updates: WorkActivityItem[];
+  steps: WorkStep[];
+  /** Actions and file changes; thinking, notes and in-between messages are not counted. */
+  stepCount: number;
+  /** The coding tool's closing messages, shown below the progress line. */
+  replies: WorkActivityItem[];
+  problems: WorkActivityItem[];
+}
+
+function isCounted(step: WorkStep): boolean {
+  return step.kind === "action" || step.kind === "files";
+}
+
+function buildSteps(items: WorkActivityItem[]): WorkStep[] {
+  const steps: WorkStep[] = [];
+  const byCallId = new Map<string, WorkStep>();
+  const step = (kind: WorkStepKind, item: WorkActivityItem): WorkStep => {
+    const next: WorkStep = { id: item.id, kind, summary: "", items: [item], failed: false };
+    steps.push(next);
+    return next;
+  };
+  for (const item of items) {
+    const callId = typeof item.data?.call_id === "string" ? item.data.call_id : "";
+    const toolName = String(item.data?.tool_name ?? "");
+    if (item.kind === "tool_call") {
+      const added = step("action", item);
+      added.summary = describeToolStep(toolName, toolArguments(item.data));
+      if (callId) byCallId.set(callId, added);
+    } else if (item.kind === "tool_result") {
+      const owner =
+        (callId && byCallId.get(callId)) ||
+        (!callId
+          ? steps.slice().reverse().find(
+              (s) =>
+                s.kind === "action" &&
+                s.items[0].kind === "tool_call" &&
+                String(s.items[0].data?.tool_name ?? "") === toolName &&
+                !s.items.some((i) => i.kind === "tool_result"),
+            )
+          : undefined);
+      const target = owner || step("action", item);
+      if (owner) target.items.push(item);
+      else target.summary = describeToolStep(toolName, toolArguments(item.data));
+      if (item.data?.is_error) target.failed = true;
+    } else if (item.kind === "file_change") {
+      const prev = steps[steps.length - 1];
+      const path = String(item.data?.file_path ?? "");
+      const prevCall = prev?.kind === "action" ? prev.items[0] : null;
+      if (prevCall && path && toolFilePath(toolArguments(prevCall.data)) === path) {
+        prev.items.push(item);
+      } else if (prev?.kind === "files") {
+        prev.items.push(item);
+      } else {
+        step("files", item);
+      }
+    } else if (item.kind === "reasoning") {
+      step("thinking", item);
+    } else if (item.kind === "assistant_message") {
+      step("message", item);
+    } else {
+      step("note", item);
+    }
+  }
+  for (const s of steps) {
+    if (s.kind === "files") s.summary = describeFileChanges(s.items);
+  }
+  return steps;
+}
+
+function finishTurn(turn: WorkTurn, items: WorkActivityItem[]): WorkTurn {
+  const problems = items.filter((item) => item.kind === "error");
+  const rest = items.filter((item) => item.kind !== "error");
+  let replyStart = rest.length;
+  while (replyStart > 0 && rest[replyStart - 1].kind === "assistant_message") replyStart--;
+  const steps = buildSteps(rest.slice(0, replyStart));
+  return {
+    ...turn,
+    steps,
+    stepCount: steps.filter(isCounted).length,
+    replies: rest.slice(replyStart),
+    problems,
+  };
+}
+
+/**
+ * Group the feed into turns: the request, its live updates, one list of steps, the closing
+ * reply, and any problems. Expects rows already passed through `coalesceWorkActivity`.
+ */
+export function groupWorkTurns(items: WorkActivityItem[]): WorkTurn[] {
+  const turns: { turn: WorkTurn; items: WorkActivityItem[] }[] = [];
+  const byRun = new Map<string, { turn: WorkTurn; items: WorkActivityItem[] }>();
+  const open = (first: WorkActivityItem, prompt: WorkActivityItem | null) => {
+    const entry = {
+      turn: {
+        id: first.id,
+        runId: first.run_id ?? null,
+        prompt,
+        updates: [],
+        steps: [],
+        stepCount: 0,
+        replies: [],
+        problems: [],
+      } as WorkTurn,
+      items: [] as WorkActivityItem[],
+    };
+    turns.push(entry);
+    if (first.run_id) byRun.set(first.run_id, entry);
+    return entry;
+  };
+  for (const item of items) {
+    const last = turns[turns.length - 1];
+    if (item.kind === "user_message") {
+      if (item.data?.mode === "steer" && last) {
+        last.turn.updates.push(item);
+        if (item.run_id && !byRun.has(item.run_id)) byRun.set(item.run_id, last);
+      } else {
+        open(item, item);
+      }
+      continue;
+    }
+    const entry = item.run_id
+      ? (byRun.get(item.run_id) ?? open(item, null))
+      : (last ?? open(item, null));
+    entry.items.push(item);
+  }
+  return turns.map(({ turn, items: turnItems }) => finishTurn(turn, turnItems));
+}
+
+/** The collapsed progress line: "Working… · 3 steps" while running, then "Done · 3 steps". */
+export function progressLabel(status: WorkRunStatus, stepCount: number): string {
+  if (status === "preparing" || status === "queued" || status === "running") {
+    return stepCount > 0 ? `Working… · ${stepCountLabel(stepCount)}` : "Working…";
+  }
+  const word =
+    status === "idle" ? "Done" : status === "waiting" ? "Waiting for you" : workStatusLabel(status);
+  return stepCount > 0 ? `${word} · ${stepCountLabel(stepCount)}` : word;
+}
+
+/** The line above the message box while a task runs; null when nothing is running. */
+export function workProgressStatus(status: WorkRunStatus): string | null {
+  if (status === "queued") return "Waiting to start…";
+  if (status === "preparing" || status === "running") return "Working…";
+  return null;
+}
+
 /** The status pill tone for a task or routine run. */
 export function runStatusTone(status: WorkRunStatus): StatusTone {
   switch (status) {
@@ -344,7 +614,7 @@ export function workStatusLabel(status: WorkRunStatus): string {
     case "preparing":
       return "Preparing";
     case "queued":
-      return "Queued";
+      return "Waiting to start";
     case "running":
       return "Working";
     case "waiting":
@@ -354,9 +624,8 @@ export function workStatusLabel(status: WorkRunStatus): string {
     case "failed":
       return "Failed";
     case "interrupted":
-      return "Stopped";
     case "cancelled":
-      return "Cancelled";
+      return "Stopped";
     default:
       return "Ready";
   }
@@ -417,17 +686,75 @@ export function decodeModelSelection(value: string): { harness: string; model: s
   return { harness, model };
 }
 
-export function formatSnoozeLabel(iso: string | null): string {
-  if (!iso) return "";
+function localDateValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function sameDay(a: Date, b: Date): boolean {
+  return localDateValue(a) === localDateValue(b);
+}
+
+/** Tomorrow at 9:00 AM local time. */
+export function tomorrowMorning(now = new Date()): Date {
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  next.setHours(9, 0, 0, 0);
+  return next;
+}
+
+/** The quick choices under Move to Later. */
+export type LaterPreset =
+  | { label: string; snooze_minutes: number }
+  | { label: string; snoozed_until: string };
+
+export function laterPresets(now = new Date()): LaterPreset[] {
+  return [
+    { label: "In 30 minutes", snooze_minutes: 30 },
+    { label: "In 2 hours", snooze_minutes: 120 },
+    { label: "Tomorrow morning", snoozed_until: tomorrowMorning(now).toISOString() },
+  ];
+}
+
+/** Starting values for Pick a time: tomorrow at 9:00 AM, as date and time field values. */
+export function defaultPickedTime(now = new Date()): { date: string; time: string } {
+  return { date: localDateValue(tomorrowMorning(now)), time: "09:00" };
+}
+
+/** The ISO time for a picked date and time, or null when it is missing, invalid or not in the future. */
+export function pickedTimeIso(date: string, time: string, now = new Date()): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return null;
+  const picked = new Date(`${date}T${time}`);
+  if (Number.isNaN(picked.getTime()) || picked.getTime() <= now.getTime()) return null;
+  return picked.toISOString();
+}
+
+/** The header label for a task moved to Later: "Later until 4:30 PM", "Later until 9:00 AM tomorrow". */
+export function laterUntilLabel(iso: string | null, now = new Date()): string {
+  if (!iso) return "Later";
   const target = new Date(iso);
-  if (Number.isNaN(target.getTime())) return "";
-  const diffMs = target.getTime() - Date.now();
-  if (diffMs <= 0) return "Waking soon";
-  const mins = Math.round(diffMs / 60000);
-  if (mins < 60) return `In ${mins}m`;
-  const hrs = Math.round(mins / 60);
-  if (hrs < 24) return `In ${hrs}h`;
-  return target.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (Number.isNaN(target.getTime()) || target.getTime() <= now.getTime()) return "Later";
+  const time = target.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (sameDay(target, now)) return `Later until ${time}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (sameDay(target, tomorrow)) return `Later until ${time} tomorrow`;
+  return `Later until ${target.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+}
+
+/** "On {computer}" for the Work composer, shown only when more than one computer is set up. */
+export function runsOnLabel(
+  machines: WorkMachine[],
+  harness: WorkHarness | null | undefined,
+  targetMachineName: string | null | undefined,
+): string | null {
+  if (machines.length < 2 || !harness) return null;
+  if (harness.auth.login_method === "local") {
+    // Local coding tools run where Kadan itself runs.
+    const host = machines.find((m) => m.role === "host");
+    return `On ${host?.display_name || "this computer"}`;
+  }
+  return `On ${targetMachineName || "this computer"}`;
 }
 
 /** Remaining snooze time such as "45m", "2h" or "3d"; null once it is due. */
