@@ -4,6 +4,7 @@ import Markdown from "./Markdown";
 import Composer, { readiness } from "./Composer";
 import Pet, { useMood } from "./Pet.tsx";
 import AgentCard from "./AgentCard";
+import type { AgentSettingsView } from "./agentSettings";
 import ChatExport from "./ChatExport.tsx";
 import { activeLabel } from "./presence";
 import { useAgentPet } from "./PetContext";
@@ -18,7 +19,8 @@ import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPend
 import { resolveChatPetRestingMood } from "./routines";
 import SaveChatResult from "./SaveChatResult";
 import ProblemMessage from "./ProblemMessage";
-import { Notice, StatusPill } from "./ui";
+import { StatusPill } from "./ui";
+import { useUndoDiscard, type UnsentMessage } from "./ChatComposer";
 
 interface Props {
   agentKey: string;
@@ -29,9 +31,8 @@ interface Props {
   onChange: (value: Resource) => void;
   onBusy: (value: boolean) => void;
   onEditPet: () => void;
-  onEditPersona: () => void;
-  onRename: () => void;
-  onDeleteAgent: () => void;
+  /** Opens Settings › Your agent, or one part of it such as memories. */
+  onOpenAgentSettings: (view?: AgentSettingsView) => void;
   onAgentName?: (name: string) => void;
   heartbeatPulsing?: boolean;
   onHeartbeatPulsing?: (pulsing: boolean) => void;
@@ -102,9 +103,7 @@ export default function Chat({
   onChange,
   onBusy,
   onEditPet,
-  onEditPersona,
-  onRename,
-  onDeleteAgent,
+  onOpenAgentSettings,
   onAgentName,
   heartbeatPulsing,
   onHeartbeatPulsing,
@@ -204,6 +203,14 @@ export default function Chat({
   );
   const items = outgoing ? [...saved, outgoing] : saved;
   const previousItems = useRef({ scope, count: items.length });
+  const discardedMessage = useUndoDiscard<{ earlier: boolean; message: PendingMessage }>(({ earlier, message }) => {
+    if (earlier) {
+      sessionStorage.setItem(`${draftKey}.pending`, JSON.stringify(message));
+      setUnassigned(message);
+    } else if (!pending.current) {
+      savePending(message);
+    }
+  });
   const query = find.open ? find.query.trim().toLowerCase() : "";
   const addedItems = previousItems.current.scope === scope ? Math.max(0, items.length - previousItems.current.count) : 0;
   const shownCount = shown + ((!followLatest.current || query) ? addedItems : 0);
@@ -365,12 +372,16 @@ export default function Chat({
     }
     syncPending(currentChain.current.messages);
     if (pending.current && (!retry || retry.id !== pending.current.id)) {
-      setError("Send or discard your unsent message before writing another.");
+      setError("Try again, edit, or discard your unsent message first.");
       return;
     }
     const message = queueSend(pending.current, retry ?? {
       id: randomUuid(), content: text, generate, attachment_ids: attachments.ids(),
+      ...(attachments.entries.length > 0 && {
+        attachments: attachments.entries.map(({ id, name, size }) => ({ id, name, size })),
+      }),
     });
+    discardedMessage.clear();
     const messageId = message.id;
     if (!query) {
       followLatest.current = true;
@@ -434,6 +445,54 @@ export default function Chat({
       mutation.current++;
     }
   }
+  function unsentMessage(): UnsentMessage | null {
+    if (recovery) {
+      if (sending) return null;
+      return {
+        content: recovery.content,
+        details: recovery.attachment_ids?.map(id => <Attachment key={id} agentKey={agentKey} id={id} />),
+        retryDisabled: !ready.storage || (recovery.generate && !ready.chat),
+        disabled: blocked,
+        onRetry: () => void send(recovery.generate, recovery),
+        onEdit: () => {
+          try {
+            setDraft(copyPendingToDraft(draft, recovery));
+            if (recovery.attachments) attachments.restore(recovery.attachments);
+            savePending(null);
+          } catch (error) { setError(error); }
+        },
+        onDiscard: () => {
+          savePending(null);
+          discardedMessage.discard({ earlier: false, message: recovery });
+        },
+      };
+    }
+    if (!unassigned) return null;
+    // Its chat was never saved, so Try again sends the text here as a new message.
+    const forget = () => {
+      discardUnassignedPending(sessionStorage, agentKey);
+      setUnassigned(null);
+    };
+    return {
+      content: unassigned.content,
+      retryDisabled: sending || dictating || !ready.storage || (unassigned.generate && !ready.chat),
+      disabled: blocked,
+      onRetry: () => {
+        forget();
+        void send(unassigned.generate, { id: randomUuid(), content: unassigned.content, generate: unassigned.generate });
+      },
+      onEdit: () => {
+        try {
+          setDraft(copyPendingToDraft(draft, unassigned));
+          forget();
+        } catch (error) { setError(error); }
+      },
+      onDiscard: () => {
+        forget();
+        discardedMessage.discard({ earlier: true, message: unassigned });
+      },
+    };
+  }
   function reload() {
     setSending(true);
     onBusy(true);
@@ -486,23 +545,13 @@ export default function Chat({
       mood={mood}
       presence={working ? perchStatus : activeLabel(saved)}
       onClose={closeCard}
-      personaDisabled={!ready.storage || blocked}
-      onEditPersona={() => {
+      onOpenSettings={() => {
         setCard(false);
-        onEditPersona();
+        onOpenAgentSettings();
       }}
-      onEditPet={() => {
+      onSeeMemories={() => {
         setCard(false);
-        onEditPet();
-      }}
-      agentDisabled={!ready.storage || blocked}
-      onRename={() => {
-        setCard(false);
-        onRename();
-      }}
-      onDelete={() => {
-        setCard(false);
-        onDeleteAgent();
+        onOpenAgentSettings("memories");
       }}
     />
   );
@@ -700,35 +749,6 @@ export default function Chat({
       {(away || query) && <button type="button" className="jump-latest" onClick={jumpToLatest}>
         <ArrowDown size={14} />{find.open ? "Close find and jump to latest" : "Jump to latest"}
       </button>}
-      <ProblemMessage error={error || pollError} about={{ item: "chat" }}
-        onRetry={isRetryable(error) ? undefined : reload} retrying={sending || blocked} />
-      {recovery && !sending && (
-        <Notice tone="warning" className="chat-inline-notice" actions={<>
-          <button disabled={blocked || !ready.storage || (recovery.generate && !ready.chat)}
-            onClick={() => void send(recovery.generate, recovery)}>Try again</button>
-          <button disabled={blocked} onClick={() => savePending(null)}>Discard</button>
-        </>}>
-          <strong>This message didn't send.</strong>
-          <p>{recovery.content}</p>
-          {recovery.attachment_ids?.map(id => <Attachment key={id} agentKey={agentKey} id={id} />)}
-        </Notice>
-      )}
-      {unassigned && (
-        <Notice tone="warning" className="chat-inline-notice" actions={<>
-          <button disabled={blocked || sending || dictating} onClick={() => {
-            try { setDraft(copyPendingToDraft(draft, unassigned)); }
-            catch (error) { setError(error); }
-          }}>Copy to draft</button>
-          <button disabled={blocked} onClick={() => {
-            discardUnassignedPending(sessionStorage, agentKey);
-            setUnassigned(null);
-          }}>Discard</button>
-        </>}>
-          <strong>Earlier unsent message</strong>
-          <p>{unassigned.content}</p>
-          <p>Its chat wasn't saved. Copy it to your draft to send it as a new message.</p>
-        </Notice>
-      )}
       <Composer
         agentName={agentName}
         attachments={attachments}
@@ -743,6 +763,10 @@ export default function Chat({
         pet={null}
         autoFocus
         onDictating={setDictating}
+        problem={<ProblemMessage error={error || pollError} about={{ item: "chat" }}
+          onRetry={isRetryable(error) ? undefined : reload} retrying={sending || blocked} />}
+        unsent={unsentMessage()}
+        discarded={discardedMessage.notice}
       />
     </section>
   );

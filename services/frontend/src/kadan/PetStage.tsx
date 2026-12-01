@@ -1,31 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Pet from "./Pet.tsx";
-import { ROWS, type PetSheet, type PetState } from "./pet";
-
-const animations: { value: PetState; label: string }[] = [
-  { value: "idle", label: "Idle" },
-  { value: "waving", label: "Wave" },
-  { value: "jumping", label: "Jump" },
-  { value: "running-right", label: "Run right" },
-  { value: "running-left", label: "Run left" },
-  { value: "running", label: "Work" },
-  { value: "waiting", label: "Wait" },
-  { value: "review", label: "Review" },
-  { value: "failed", label: "Failure" },
-];
-const groups = [
-  { label: "Core", animations },
-  ...([[11, 17, "Sleep & Activity"], [17, 29, "Emotions"]] as const).map(([start, end, label]) => ({
-    label,
-    animations: (Object.keys(ROWS) as PetState[])
-      .filter((value) => ROWS[value].row >= start && ROWS[value].row < end)
-      .map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) })),
-  })),
-];
-const compass: Record<number, string> = { 0: "up", 90: "right", 180: "down", 270: "left" };
-
-export const animationLabel = (state: string) =>
-  groups.flatMap((group) => group.animations).find((animation) => animation.value === state)?.label ?? state;
+import { cycleLength, type PetSheet, type PetState } from "./pet";
+import { animationGroups, animationLabel, lookLabel, playlist } from "./petLabels";
 
 interface Props {
   sheet: PetSheet;
@@ -34,55 +10,69 @@ interface Props {
   failed?: boolean;
 }
 
-/** Plays every animation of a sheet and, for sheets with look directions, all 16 look poses. */
+/** Plays through every animation by itself; "See all animations" picks one, or a look pose on sheets that have them. */
 export default function PetStage({ sheet, ready = true, failed = false }: Props) {
-  const [state, setState] = useState<PetState>("idle");
+  const [picked, setPicked] = useState<PetState | null>(null);
   const [look, setLook] = useState<number | undefined>(undefined);
-  const [group, setGroup] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [step, setStep] = useState(0);
   const directions = sheet.version >= 2;
-  const visibleGroups = sheet.version === 3 ? groups : groups.slice(0, 1);
-  const currentGroup = visibleGroups[group] ?? visibleGroups[0];
-  const showDirections = directions && group === visibleGroups.length;
+  const groups = animationGroups(sheet.version);
+  const list = playlist(sheet.version);
+  const playing = picked === null && look === undefined;
+  const current = picked ?? list[step % list.length];
+
+  useEffect(() => {
+    if (!playing || !ready) return;
+    const timer = window.setTimeout(() => setStep((index) => (index + 1) % list.length), Math.max(2 * cycleLength(current), 2000));
+    return () => clearTimeout(timer);
+  }, [playing, ready, current, list.length]);
+
   return (
     <div className="pet-stage">
       <div className="pet-stage-dial">
         {ready ? <Pet sheet={sheet} size={192} grounded look={directions}
-          state={look === undefined ? state : "idle"} lookDirection={look} />
-          : <p role="status" className="quiet">{failed ? "The pet artwork could not be loaded." : "Loading artwork…"}</p>}
-        {ready && showDirections && <div className="pet-look-ring" role="group" aria-label="Look directions">
+          state={look === undefined ? current : "idle"} lookDirection={look} />
+          : <p role="status" className="quiet">{failed ? "Can't show this pet's preview." : "Loading preview…"}</p>}
+        {ready && open && directions && <div className="pet-look-ring" role="group" aria-label="Look around">
           {Array.from({ length: 16 }, (_, index) => {
             const angle = index * 22.5;
             const radians = (angle * Math.PI) / 180;
-            return <button key={angle} type="button" aria-pressed={look === angle}
-              aria-label={`Look ${angle}°${compass[angle] ? ` (${compass[angle]})` : ""}`}
-              title={`Look ${angle}°`}
-              className={compass[angle] ? "cardinal" : ""}
+            const label = `Look ${lookLabel(angle)}`;
+            return <button key={angle} type="button" aria-pressed={look === angle} aria-label={label} title={label}
+              className={index % 4 === 0 ? "cardinal" : ""}
               style={{ left: `${50 + 46 * Math.sin(radians)}%`, top: `${50 - 46 * Math.cos(radians)}%` }}
               onClick={() => setLook(look === angle ? undefined : angle)} />;
           })}
         </div>}
       </div>
-      {(visibleGroups.length > 1 || directions) && <div className="choice pet-stage-controls" role="group" aria-label="Preview category">
-        {[...visibleGroups.map(({ label }) => label), ...(directions ? ["Look directions"] : [])].map((label, index) =>
-          <button key={label} type="button" className={group === index ? "selected" : ""}
-            aria-pressed={group === index} onClick={() => {
-              setGroup(index);
-              setState(visibleGroups[index]?.animations[0].value ?? "idle");
-              setLook(undefined);
-            }}>{label}</button>)}
-      </div>}
-      {!showDirections && <div className="choice pet-stage-controls" role="group" aria-label={currentGroup.label}>
-        {currentGroup.animations.map((animation) => <button key={animation.value} type="button"
-          className={look === undefined && state === animation.value ? "selected" : ""}
-          aria-pressed={look === undefined && state === animation.value}
-          onClick={() => { setState(animation.value); setLook(undefined); }}>
-          {animation.label}
-        </button>)}
-      </div>}
-      {showDirections && <p className="field-hint pet-stage-hint">
-        {look === undefined
-          ? "Choose a dot to check a look direction, or move your cursor around the pet." : `Looking ${look}°. Choose the dot again to return to the animation.`}
+      {ready && <p className="pet-stage-caption" aria-live="polite">
+        {look === undefined ? animationLabel(current) : `Looking ${lookLabel(look)}`}
       </p>}
+      <details className="pet-stage-all" onToggle={(event) => {
+        const isOpen = event.currentTarget.open;
+        setOpen(isOpen);
+        if (!isOpen) setLook(undefined);
+      }}>
+        <summary>See all animations</summary>
+        <div className="pet-stage-list">
+          <div className="choice pet-stage-controls">
+            <button type="button" className={playing ? "selected" : ""} aria-pressed={playing}
+              onClick={() => { setPicked(null); setLook(undefined); }}>Play all</button>
+          </div>
+          {groups.map((group) => <div key={group.label} className="pet-stage-group" role="group" aria-label={group.label}>
+            {groups.length > 1 && <span className="pet-stage-group-label">{group.label}</span>}
+            <div className="choice pet-stage-controls">
+              {group.animations.map((animation) => {
+                const selected = look === undefined && picked === animation.value;
+                return <button key={animation.value} type="button" className={selected ? "selected" : ""} aria-pressed={selected}
+                  onClick={() => { setPicked(animation.value); setLook(undefined); }}>{animation.label}</button>;
+              })}
+            </div>
+          </div>)}
+          {directions && <p className="field-hint pet-stage-hint">Choose a dot to see your pet look that way. Choose it again to resume the animation.</p>}
+        </div>
+      </details>
     </div>
   );
 }

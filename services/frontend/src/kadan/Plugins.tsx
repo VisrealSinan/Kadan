@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Plus, Search } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, LogOut, MoreHorizontal, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api } from "./api";
 import ConfirmDialog from "./ConfirmDialog";
-import { busyLabel } from "./confirmLabels";
 import PluginIcon from "./PluginIcon";
 import { isRetryable, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
-import { EmptyState, Loading, Notice, StatusPill } from "./ui";
+import { Button, EmptyState, Loading, Notice, StatusPill } from "./ui";
 import {
+  connectProblem,
+  mainAction,
+  recommendedPinned,
+  showSearch,
   statusLabel,
   statusTone,
   T3_TOOL_GROUPS,
   toggleGroupTools,
+  toolCount,
+  toolSummary,
+  usesRecommended,
   type McpConnectResponse,
   type McpServer,
 } from "./integrations";
@@ -23,8 +29,62 @@ interface Props {
 /** What the plugin page has open: the catalog, an installed plugin, or a setup form. */
 type Selection = { name: "catalog" } | { name: "server"; id: string } | { name: "setup"; preset: "t3_code" | "custom" };
 
-const T3_DESCRIPTION = "Hand coding work to T3 Code, follow its threads and answer its questions from chat.";
-const CUSTOM_DESCRIPTION = "Connect any app or service that gives you a connection address.";
+const T3_DESCRIPTION = "Give T3 Code tasks, follow their progress, and answer its questions in chat.";
+const CUSTOM_DESCRIPTION = "Connect any app that gives you a link.";
+const LINK_PLACEHOLDER = "Paste the link the app gave you";
+
+/** Close a popover on an outside click or Escape. */
+function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) close(); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open, ref, close]);
+}
+
+/** The **More** menu on a plugin page: the controls that are not the main action. */
+function PluginMenu({ server, busy, showOpen, onRefresh, onSignOut, onRemove }: {
+  server: McpServer;
+  busy: boolean;
+  showOpen: boolean;
+  onRefresh: () => void;
+  onSignOut: () => void;
+  onRemove: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(open, box, () => setOpen(false));
+  const pick = (action: () => void) => () => { setOpen(false); action(); };
+  return (
+    <div className="plugin-menu" ref={box}>
+      <button type="button" aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>
+        <MoreHorizontal size={16} aria-hidden="true" />
+        More
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          {showOpen && server.app_url && (
+            <a role="menuitem" className="menu-link" href={server.app_url} target="_blank" rel="noreferrer" onClick={() => setOpen(false)}>
+              <ArrowUpRight size={14} />Open {server.name}
+            </a>
+          )}
+          <button role="menuitem" onClick={pick(onRefresh)}><RefreshCw size={14} />Refresh tools</button>
+          {server.has_credentials && (
+            <button role="menuitem" onClick={pick(onSignOut)}><LogOut size={14} />Sign out</button>
+          )}
+          <hr />
+          <button role="menuitem" className="danger" onClick={pick(onRemove)}><Trash2 size={14} />Remove</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function Plugins({ agentName }: Props) {
   const active = useRef(true);
@@ -39,6 +99,8 @@ export default function Plugins({ agentName }: Props) {
   const [callbackUrl, setCallbackUrl] = useState("");
   const [query, setQuery] = useState("");
   const [selection, setSelection] = useState<Selection>({ name: "catalog" });
+  const [warning, setWarning] = useState("");
+  const [working, setWorking] = useState("");
 
   function savePendingAuth(serverId: string, authorizeUrl: string, manual: boolean) {
     setPendingAuthUrl(authorizeUrl);
@@ -71,6 +133,10 @@ export default function Plugins({ agentName }: Props) {
   const [customName, setCustomName] = useState("");
   const [customUrl, setCustomUrl] = useState("");
   const [customAuth, setCustomAuth] = useState<"oauth" | "bearer" | "none">("oauth");
+  const authLink = (auth: "oauth" | "bearer" | "none", label: string) => (
+    <button type="button" className="text-link plugin-auth-link" disabled={busy}
+      onClick={() => { setCustomAuth(auth); if (auth !== "bearer") setCustomToken(""); }}>{label}</button>
+  );
   const [customToken, setCustomToken] = useState("");
 
   const t3Server = servers.find((s) => s.preset === "t3_code") ?? null;
@@ -100,7 +166,13 @@ export default function Plugins({ agentName }: Props) {
         setPendingAuthUrl(null);
         setManualCallback(false);
         setCallbackUrl("");
-        setNotice(event.data.ok ? "Connected." : "Sign-in did not complete. Try signing in again.");
+        if (event.data.ok) {
+          setNotice("Connected.");
+          setWarning("");
+        } else {
+          setNotice("");
+          setWarning("Sign-in didn't finish.");
+        }
         void refresh();
       }
     };
@@ -157,25 +229,31 @@ export default function Plugins({ agentName }: Props) {
     setSelection(next);
     setError("");
     setNotice("");
+    setWarning("");
     setPendingAuthUrl(null);
     setManualCallback(false);
     setCallbackUrl("");
   }
 
   /** Run one plugin action, keeping its message visible and reloading the list afterwards. */
-  async function run(action: () => Promise<string | void>) {
+  async function run(action: () => Promise<string | void>, label = "") {
     if (busy) return;
     setBusy(true);
+    setWorking(label);
     setError("");
     setNotice("");
+    setWarning("");
     try {
       const message = await action();
       if (active.current && message) setNotice(message);
       await refresh();
     } catch (e) {
-      if (active.current) setError(retryable(e, () => void run(action)));
+      if (active.current) setError(retryable(e, () => void run(action, label)));
     } finally {
-      if (active.current) setBusy(false);
+      if (active.current) {
+        setBusy(false);
+        setWorking("");
+      }
     }
   }
 
@@ -187,9 +265,9 @@ export default function Plugins({ agentName }: Props) {
       savePendingAuth(server.id, result.authorize_url, manual);
       if (!manual) {
         window.open(result.authorize_url, "_blank", "noopener");
-        return `Approve ${server.name} in the new browser tab, then come back here.`;
+        return `Approve access to ${server.name} in the new browser tab, then come back here.`;
       }
-      return `Follow the two steps below to finish connecting ${server.name}.`;
+      return `Finish connecting ${server.name} in two steps.`;
     }
     return `${result.server.name} is connected.`;
   }
@@ -258,9 +336,14 @@ export default function Plugins({ agentName }: Props) {
     <>
       <ProblemMessage error={error} onRetry={isRetryable(error) ? undefined : () => void refresh()} retrying={busy || loading} />
       {notice && <Notice tone="success">{notice}</Notice>}
+      {warning && (
+        <Notice tone="warning" onDismiss={() => setWarning("")} actions={selected && (
+          <Button disabled={busy} onClick={() => void run(() => connect(selected))}>Sign in again</Button>
+        )}>{warning}</Notice>
+      )}
       {pendingAuthUrl && !manualCallback && (
         <a className="text-link" href={pendingAuthUrl} target="_blank" rel="noreferrer">
-          Open the approval page again <ArrowUpRight size={14} />
+          Open the sign-in page again <ArrowUpRight size={14} />
         </a>
       )}
       {pendingAuthUrl && manualCallback && (
@@ -268,29 +351,27 @@ export default function Plugins({ agentName }: Props) {
           <p>
             <strong>Step 1:</strong>{" "}
             <a className="text-link" href={pendingAuthUrl} target="_blank" rel="noreferrer">
-              Open the approval page <ArrowUpRight size={14} />
+              Open the sign-in page <ArrowUpRight size={14} />
             </a>{" "}
             and approve access.
           </p>
           <label>
-            Step 2: Paste the final address from that tab
+            Step 2: Paste the address from that tab
             <input
               type="text"
               autoComplete="off"
               required
-              placeholder="http://localhost:8630/api/mcp/oauth/callback?code=...&state=..."
+              placeholder="Paste the address"
               value={callbackUrl}
               disabled={busy}
               onChange={(e) => setCallbackUrl(e.target.value)}
             />
           </label>
           <p className="field-hint">
-            Over a local network address without HTTPS, sign-in redirects to localhost, which won&apos;t load on another device. That&apos;s expected — copy the full address from that tab&apos;s address bar and paste it here.
+            After you approve, that page may show an error. That&apos;s fine. Copy the address at the top of it and paste it here.
           </p>
           <div className="form-actions">
-            <button className="primary" disabled={busy || !callbackUrl.trim()}>
-              {busy ? busyLabel("Finish sign-in") : "Finish sign-in"}
-            </button>
+            <Button variant="primary" type="submit" busy={busy} disabled={!callbackUrl.trim()}>Finish sign-in</Button>
           </div>
         </form>
       )}
@@ -299,7 +380,7 @@ export default function Plugins({ agentName }: Props) {
   const back = (
     <button className="page-back" onClick={() => open({ name: "catalog" })}>
       <ArrowLeft size={16} />
-      Plugins
+      Back
     </button>
   );
 
@@ -320,15 +401,13 @@ export default function Plugins({ agentName }: Props) {
           {t3 ? (
             <form className="plugin-form" onSubmit={addT3}>
               <label>
-                T3 Code address
-                <input type="url" required autoFocus placeholder="https://your-t3-code/mcp" value={t3Url}
+                Link
+                <input type="url" required autoFocus placeholder={LINK_PLACEHOLDER} value={t3Url}
                   disabled={busy} onChange={(e) => setT3Url(e.target.value)} />
               </label>
               <p className="field-hint">In T3 Code, open Settings → Environments and choose Copy MCP URL.</p>
               <div className="form-actions">
-                <button className="primary" disabled={busy || !t3Url.trim()}>
-                  {busy ? "Connecting…" : "Connect T3 Code"}
-                </button>
+                <Button variant="primary" type="submit" busy={busy} busyLabel="Connecting…" disabled={!t3Url.trim()}>Connect T3 Code</Button>
               </div>
             </form>
           ) : (
@@ -339,30 +418,29 @@ export default function Plugins({ agentName }: Props) {
                   disabled={busy} onChange={(e) => setCustomName(e.target.value)} />
               </label>
               <label>
-                Address
-                <input type="url" required placeholder="https://example.com/mcp" value={customUrl}
+                Link
+                <input type="url" required placeholder={LINK_PLACEHOLDER} value={customUrl}
                   disabled={busy} onChange={(e) => setCustomUrl(e.target.value)} />
-              </label>
-              <label>
-                Sign-in
-                <select value={customAuth} disabled={busy}
-                  onChange={(e) => setCustomAuth(e.target.value as "oauth" | "bearer" | "none")}>
-                  <option value="oauth">Sign in through the browser</option>
-                  <option value="bearer">Paste an access key</option>
-                  <option value="none">No sign-in needed</option>
-                </select>
               </label>
               {customAuth === "bearer" && (
                 <label>
                   Access key
-                  <input type="password" required value={customToken} disabled={busy}
+                  <input type="password" required autoComplete="off" value={customToken} disabled={busy}
                     onChange={(e) => setCustomToken(e.target.value)} />
                 </label>
               )}
+              {customAuth === "none" && <p className="field-hint">No sign-in needed.</p>}
+              <p className="plugin-auth-links">
+                {customAuth === "oauth" ? (
+                  <>
+                    {authLink("bearer", "I have an access key")}
+                    {authLink("none", "No sign-in needed")}
+                  </>
+                ) : authLink("oauth", "Sign in with your browser instead")}
+              </p>
               <div className="form-actions">
-                <button className="primary" disabled={busy || !customName.trim() || !customUrl.trim()}>
-                  {busy ? "Connecting…" : "Add plugin"}
-                </button>
+                <Button variant="primary" type="submit" busy={busy}
+                  disabled={!customName.trim() || !customUrl.trim()}>Connect</Button>
               </div>
             </form>
           )}
@@ -385,6 +463,12 @@ export default function Plugins({ agentName }: Props) {
     }
     const server = selected;
     const t3 = server.preset === "t3_code";
+    const main = mainAction(server);
+    const mainLabel = main === "sign_in" ? `Sign in to ${server.name}` : "Connect";
+    const groups = T3_TOOL_GROUPS
+      .map((group) => ({ ...group, available: group.tools.filter((name) => server.tools.some((t) => t.name === name)) }))
+      .filter((group) => group.available.length > 0);
+    const setPinned = (pinned: string[]) => void run(() => update(server, { pinned_tools: pinned }).then(() => undefined));
     return (
       <section className="page plugins-page" aria-labelledby="plugin-title">
         <div className="page-inner narrow">
@@ -393,45 +477,54 @@ export default function Plugins({ agentName }: Props) {
             <PluginIcon preset={server.preset} name={server.name} size={56} />
             <div>
               <h1 id="plugin-title">{server.name}</h1>
-              <p>{t3 ? T3_DESCRIPTION : server.url}</p>
+              {t3 && <p>{T3_DESCRIPTION}</p>}
+              <StatusPill tone={statusTone(server)}>{statusLabel(server)}</StatusPill>
             </div>
-            <StatusPill tone={statusTone(server)}>{statusLabel(server)}</StatusPill>
           </header>
           {messages}
           {!pendingAuthUrl && server.status_error && (
-            <ProblemMessage error={{ message: `Can't connect to ${server.name}.`, detail: server.status_error }} />
+            <ProblemMessage error={{ message: connectProblem(server), detail: server.status_error }}
+              onRetry={main === "connect" ? () => void run(() => connect(server), mainLabel) : undefined} retrying={busy}
+              actions={main === "sign_in" && (
+                <Button disabled={busy} onClick={() => void run(() => connect(server), mainLabel)}>Sign in again</Button>
+              )} />
           )}
           <div className="plugin-actions">
-            {server.status !== "connected" && (
-              <button className="primary" disabled={busy} onClick={() => void run(() => connect(server))}>
-                {t3 ? "Sign in to T3 Code" : "Connect"}
-              </button>
-            )}
-            {server.app_url && (
-              <a className="button" href={server.app_url} target="_blank" rel="noreferrer">
+            {main === "open" && server.app_url ? (
+              <a className="primary plugin-open" href={server.app_url} target="_blank" rel="noreferrer">
                 Open {server.name} <ArrowUpRight size={14} />
               </a>
+            ) : main && (
+              <Button variant="primary" busy={working === mainLabel} disabled={busy}
+                onClick={() => void run(() => connect(server), mainLabel)}>{mainLabel}</Button>
             )}
-            <button disabled={busy} onClick={() => void run(async () => {
-              await api<McpServer>(`/mcp/servers/${server.id}/refresh`, {}, "POST");
-              return `Updated tools from ${server.name}.`;
-            })}>Refresh tools</button>
-            <button disabled={busy} onClick={() => void run(async () => {
-              await update(server, { enabled: !server.enabled });
-              return server.enabled ? `${server.name} is paused.` : `${server.name} is back on.`;
-            })}>{server.enabled ? "Pause" : "Turn on"}</button>
-            {server.has_credentials && (
-              <button disabled={busy} onClick={() => void run(async () => {
+            <PluginMenu
+              server={server}
+              busy={busy}
+              showOpen={main !== "open"}
+              onRefresh={() => void run(async () => {
+                await api<McpServer>(`/mcp/servers/${server.id}/refresh`, {}, "POST");
+                return `Refreshed tools for ${server.name}.`;
+              })}
+              onSignOut={() => void run(async () => {
                 await api<McpServer>(`/mcp/servers/${server.id}/disconnect`, {}, "POST");
                 return `Signed out of ${server.name}.`;
-              })}>Sign out</button>
-            )}
-            <button className="button danger" disabled={busy} onClick={() => setConfirmRemove(server)}>Remove</button>
+              })}
+              onRemove={() => setConfirmRemove(server)}
+            />
+            <label className="switch-row plugin-switch">
+              <span>{server.enabled ? "On" : "Off"}</span>
+              <input type="checkbox" role="switch" aria-label={`Use ${server.name}`} checked={server.enabled} disabled={busy}
+                onChange={() => void run(async () => {
+                  await update(server, { enabled: !server.enabled });
+                  return server.enabled ? `${server.name} is off.` : `${server.name} is on.`;
+                })} />
+            </label>
           </div>
           {confirmRemove && (
             <ConfirmDialog
               title={`Remove "${confirmRemove.name}"?`}
-              message="You'll be signed out of it, and you can add it again later."
+              message="You'll be signed out. You can add it again later."
               confirm="Remove"
               onConfirm={() => run(async () => {
                 await api<void>(`/mcp/servers/${confirmRemove.id}`, undefined, "DELETE");
@@ -441,47 +534,60 @@ export default function Plugins({ agentName }: Props) {
               onClose={() => setConfirmRemove(null)}
             />
           )}
-          {t3 && server.tools.length > 0 && (
-            <section className="plugin-section" aria-labelledby="tool-groups">
+          {server.tools.length === 0 ? (
+            <section className="plugin-section" aria-labelledby="tool-list">
+              <h2 id="tool-list">What it can do</h2>
+              <p className="field-hint">
+                {server.status === "connected"
+                  ? `${server.name} offers no tools yet.`
+                  : `${main === "sign_in" ? "Sign in" : "Connect"} to see what it can do.`}
+              </p>
+            </section>
+          ) : (
+            <details className="plugin-section plugin-disclosure">
+              <summary>What it can do <span className="count">{toolCount(server.tools.length)}</span></summary>
+              <ul className="tool-list">
+                {server.tools.map((tool) => <li key={tool.name}><span>{toolSummary(tool)}</span></li>)}
+              </ul>
+            </details>
+          )}
+          {t3 && groups.length > 0 && (
+            <details className="plugin-section plugin-disclosure">
+              <summary>Advanced</summary>
               <h2 id="tool-groups">Always ready</h2>
               <p className="field-hint">
-                Turned-on groups are ready in every chat. {agentName} can still find any other {server.name} tool when it needs one.
+                Turn these on to keep them ready in every chat. {agentName} can still use the other tools when needed.
               </p>
-              <div className="plugin-toggles">
-                {T3_TOOL_GROUPS.map((group) => {
-                  const available = group.tools.filter((name) => server.tools.some((t) => t.name === name));
-                  if (available.length === 0) return null;
-                  const checked = available.every((name) => server.pinned_tools.includes(name));
-                  return (
-                    <label key={group.id} className="switch-row">
-                      <span>{group.label}</span>
-                      <input type="checkbox" role="switch" checked={checked} disabled={busy}
-                        onChange={(e) => void run(() => update(server,
-                          { pinned_tools: toggleGroupTools(server.pinned_tools, server.tools, group.tools, e.target.checked) })
-                          .then(() => undefined))} />
-                    </label>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-          <section className="plugin-section" aria-labelledby="tool-list">
-            <h2 id="tool-list">Tools <span className="count">{server.tools.length}</span></h2>
-            {server.tools.length === 0 ? (
-              <p className="field-hint">
-                {server.status === "connected" ? "No tools yet. Try Refresh tools." : "Connect to see what this plugin can do."}
-              </p>
-            ) : (
-              <ul className="tool-list">
-                {server.tools.map((tool) => (
-                  <li key={tool.name}>
-                    <code>{tool.name}</code>
-                    {tool.description && <span>{tool.description}</span>}
-                  </li>
+              <div className="plugin-toggles" aria-labelledby="tool-groups">
+                {groups.map((group) => (
+                  <label key={group.id} className="switch-row">
+                    <span>{group.label}</span>
+                    <input type="checkbox" role="switch" disabled={busy}
+                      checked={group.available.every((name) => server.pinned_tools.includes(name))}
+                      onChange={(e) => setPinned(toggleGroupTools(server.pinned_tools, server.tools, group.tools, e.target.checked))} />
+                  </label>
                 ))}
-              </ul>
-            )}
-          </section>
+              </div>
+              {!usesRecommended(server.pinned_tools, server.tools) && (
+                <div>
+                  <Button disabled={busy} onClick={() => setPinned(recommendedPinned(server.tools))}>Use recommended settings</Button>
+                </div>
+              )}
+            </details>
+          )}
+          <details className="plugin-section plugin-disclosure plugin-details">
+            <summary>Details</summary>
+            <dl>
+              <dt>Link</dt>
+              <dd><code>{server.url}</code></dd>
+              {server.tools.length > 0 && (
+                <>
+                  <dt>Tool IDs</dt>
+                  <dd>{server.tools.map((tool) => <code key={tool.name}>{tool.name}</code>)}</dd>
+                </>
+              )}
+            </dl>
+          </details>
         </div>
       </section>
     );
@@ -490,23 +596,27 @@ export default function Plugins({ agentName }: Props) {
   const needle = query.trim().toLowerCase();
   const matches = (text: string) => !needle || text.toLowerCase().includes(needle);
   const installed = servers.filter((server) => matches(`${server.name} ${server.url}`));
-  const catalog = [
+  const allCatalog = [
     ...(!t3Server ? [{ preset: "t3_code" as const, name: "T3 Code", description: T3_DESCRIPTION }] : []),
     { preset: "custom" as const, name: "Custom plugin", description: CUSTOM_DESCRIPTION },
-  ].filter((entry) => matches(`${entry.name} ${entry.description}`));
+  ];
+  const catalogSize = allCatalog.length;
+  const catalog = allCatalog.filter((entry) => matches(`${entry.name} ${entry.description}`));
 
   return (
     <section className="page plugins-page" aria-labelledby="plugins-title">
       <div className="page-inner">
         <header className="page-head stacked">
           <h1 id="plugins-title">Plugins</h1>
-          <p>Give {agentName} new abilities by connecting apps and services. Plugins work in text chats.</p>
+          <p>Connect apps so {agentName} can use them in text chats.</p>
         </header>
-        <label className="search-field plugin-search">
-          <Search size={16} />
-          <span className="sr-only">Search plugins</span>
-          <input type="search" placeholder="Search plugins" value={query} onChange={(e) => setQuery(e.target.value)} />
-        </label>
+        {showSearch(servers.length + catalogSize, query) && (
+          <label className="search-field plugin-search">
+            <Search size={16} />
+            <span className="sr-only">Search plugins</span>
+            <input type="search" placeholder="Search plugins" value={query} onChange={(e) => setQuery(e.target.value)} />
+          </label>
+        )}
         {messages}
         {(installed.length > 0 || (loading && !servers.length)) && (
           <>
@@ -518,7 +628,7 @@ export default function Plugins({ agentName }: Props) {
                     <PluginIcon preset={server.preset} name={server.name} />
                     <span className="plugin-card-text">
                       <strong>{server.name}</strong>
-                      <span>{server.preset === "t3_code" ? T3_DESCRIPTION : `${server.tools.length} tools`}</span>
+                      <span>{server.preset === "t3_code" ? T3_DESCRIPTION : toolCount(server.tools.length)}</span>
                     </span>
                     <StatusPill tone={statusTone(server)}>{statusLabel(server)}</StatusPill>
                   </button>

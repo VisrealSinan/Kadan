@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, Download, Pencil } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Bold, ChevronLeft, ChevronRight, Download, Heading, Link, List, Pencil } from "lucide-react";
 import { agentPath, api } from "./api";
 import ConfirmDialog from "./ConfirmDialog";
 import Markdown from "./Markdown";
 import { retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
-import { EmptyState, Loading } from "./ui";
-import { childrenOf, folderTrail, formatSize, itemDate, TYPE_LABEL } from "./spaceItems";
+import { Button, EmptyState, Loading } from "./ui";
+import { applyFormat, insertLink, normalizeLink, type Edit, type PageFormat } from "./pageFormat";
+import { childrenOf, fileKind, folderTrail, formatSize, itemDate, TYPE_LABEL } from "./spaceItems";
 import { ItemIcon, contentUrl } from "./SpaceIcon";
 import type { SpaceItem, SpacePageContent, SpaceSlides } from "./types";
 
@@ -20,6 +21,53 @@ interface Props {
   onSaved: (item: SpaceItem) => void;
 }
 
+const FORMATS: { format: PageFormat; label: string; shortcut?: string; Icon: typeof Bold }[] = [
+  { format: "bold", label: "Bold", shortcut: "Ctrl+B", Icon: Bold },
+  { format: "heading", label: "Heading", Icon: Heading },
+  { format: "list", label: "List", Icon: List },
+];
+
+/** Asks for a web address, and the words to show when nothing was selected. */
+function LinkDialog({ needsWords, onAdd, onClose }: {
+  needsWords: boolean;
+  onAdd: (address: string, words: string) => void;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [address, setAddress] = useState("");
+  const [words, setWords] = useState("");
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  function add(event: React.FormEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!normalizeLink(address)) return;
+    onAdd(address, words);
+  }
+  return (
+    <dialog ref={dialog} className="confirm-dialog" aria-labelledby="link-dialog-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      <form onSubmit={add}>
+        <h2 id="link-dialog-title">Insert link</h2>
+        <label>
+          Web address
+          <input autoFocus required type="text" inputMode="url" placeholder="example.com" value={address}
+            onChange={(event) => setAddress(event.target.value)} />
+        </label>
+        {needsWords && (
+          <label>
+            Link text
+            <input value={words} placeholder="Optional" onChange={(event) => setWords(event.target.value)} />
+          </label>
+        )}
+        <div className="form-actions">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" disabled={!address.trim()}>Insert link</Button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit<Props, "onBack">) {
   const path = `${agentPath(agentKey)}/space/pages/${encodeURIComponent(item.id)}`;
   const [page, setPage] = useState<SpacePageContent | null>(null);
@@ -30,6 +78,8 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [linkAt, setLinkAt] = useState<{ start: number; end: number } | null>(null);
+  const textArea = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     let current = true;
     setError("");
@@ -62,6 +112,31 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
       setSaving(false);
     }
   }
+  /** Puts the change into the text and keeps the selection where the person expects it. */
+  function applyEdit(edit: Edit) {
+    setMarkdown(edit.text);
+    requestAnimationFrame(() => {
+      const node = textArea.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(edit.start, edit.end);
+    });
+  }
+  function format(kind: PageFormat) {
+    const node = textArea.current;
+    if (!node) return;
+    applyEdit(applyFormat(markdown, node.selectionStart, node.selectionEnd, kind));
+  }
+  function askForLink() {
+    const node = textArea.current;
+    if (node) setLinkAt({ start: node.selectionStart, end: node.selectionEnd });
+  }
+  function shortcuts(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "b") { event.preventDefault(); format("bold"); }
+    if (key === "k") { event.preventDefault(); askForLink(); }
+  }
   const subpages = childrenOf(items, item.id);
   if (!page) {
     return error ? (
@@ -82,18 +157,42 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
           <input className="page-editor-title" aria-label="Page title" value={title} maxLength={500} autoFocus={startEditing}
             onFocus={(event) => { if (startEditing && page.title === "Untitled page") event.currentTarget.select(); }}
             onChange={(event) => setTitle(event.target.value)} />
-          <textarea aria-label="Page text" value={markdown} placeholder="Start writing… Markdown works here."
-            onChange={(event) => setMarkdown(event.target.value)} />
+          <div className="page-format" role="toolbar" aria-label="Formatting">
+            {FORMATS.map(({ format: kind, label, shortcut, Icon }) => (
+              <button key={kind} type="button" className="icon" aria-label={label}
+                title={shortcut ? `${label} (${shortcut})` : label} disabled={saving} onClick={() => format(kind)}>
+                <Icon size={16} aria-hidden="true" />
+              </button>
+            ))}
+            <button type="button" className="icon" aria-label="Link" title="Link (Ctrl+K)" disabled={saving} onClick={askForLink}>
+              <Link size={16} aria-hidden="true" />
+            </button>
+          </div>
+          <textarea ref={textArea} aria-label="Page text" value={markdown} placeholder="Start writing…"
+            onKeyDown={shortcuts} onChange={(event) => setMarkdown(event.target.value)} />
           <ProblemMessage error={error} retrying={saving} />
           {Boolean(error) && <p className="field-hint">Your changes are still here.</p>}
           <div className="form-actions">
-            <button type="button" disabled={saving} onClick={() => {
+            <Button disabled={saving} onClick={() => {
               if (dirty) setConfirmDiscard(true);
               else stopEditing();
-            }}>Cancel</button>
-            <button className="primary" disabled={saving || !title.trim() || !dirty}>{saving ? "Saving…" : "Save"}</button>
+            }}>Cancel</Button>
+            <Button variant="primary" type="submit" busy={saving} disabled={!title.trim() || !dirty}>Save</Button>
           </div>
         </form>
+        {linkAt && (
+          <LinkDialog
+            needsWords={linkAt.start === linkAt.end}
+            onAdd={(address, words) => {
+              applyEdit(insertLink(markdown, linkAt.start, linkAt.end, address, words));
+              setLinkAt(null);
+            }}
+            onClose={() => {
+              setLinkAt(null);
+              requestAnimationFrame(() => textArea.current?.focus());
+            }}
+          />
+        )}
         {confirmDiscard && (
           <ConfirmDialog
             title={`Discard changes to "${page.title}"?`}
@@ -113,10 +212,10 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
         <button onClick={() => setEditing(true)}><Pencil size={15} />Edit</button>
       </header>
       <p className="page-view-meta">Edited {itemDate(page.updated_at)}</p>
-      {page.markdown.trim() ? <Markdown>{page.markdown}</Markdown> : <p className="quiet">This page is empty. Choose Edit to start writing.</p>}
+      {page.markdown.trim() ? <Markdown>{page.markdown}</Markdown> : <p className="quiet">Choose Edit to start writing.</p>}
       {subpages.length > 0 && (
-        <section className="page-subpages" aria-label="Inside this page">
-          <h2 className="page-section-title">Inside this page</h2>
+        <section className="page-subpages" aria-label="Pages inside this page">
+          <h2 className="page-section-title">Pages inside this page</h2>
           {subpages.map((child) => (
             <button key={child.id} onClick={() => onOpen(child)}>
               <span className={`item-icon small is-${child.type}`}><ItemIcon agentKey={agentKey} item={child} size={15} /></span>
@@ -169,7 +268,7 @@ function SlidesView({ agentKey, item }: { agentKey: string; item: SpaceItem }) {
         <button className="icon" aria-label="Previous slide" disabled={index === 0} onClick={() => setIndex(index - 1)}>
           <ChevronLeft size={18} />
         </button>
-        <span>{index + 1} / {deck.slides.length}</span>
+        <span>Slide {index + 1} of {deck.slides.length}</span>
         <button className="icon" aria-label="Next slide" disabled={index >= deck.slides.length - 1} onClick={() => setIndex(index + 1)}>
           <ChevronRight size={18} />
         </button>
@@ -191,8 +290,8 @@ function FileView({ agentKey, item }: { agentKey: string; item: SpaceItem }) {
       )}
       <h1>{item.title}</h1>
       <dl className="file-view-meta">
-        {item.filename && <><dt>File name</dt><dd>{item.filename}</dd></>}
-        {item.media_type && <><dt>Type</dt><dd>{item.media_type}</dd></>}
+        {item.filename && item.filename !== item.title && <><dt>File name</dt><dd>{item.filename}</dd></>}
+        <dt>Type</dt><dd>{fileKind(item)}</dd>
         {item.size_bytes !== null && <><dt>Size</dt><dd>{formatSize(item.size_bytes)}</dd></>}
         <dt>Added</dt><dd>{itemDate(item.created_at)}</dd>
       </dl>

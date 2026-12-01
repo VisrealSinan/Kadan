@@ -1,28 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { Palette } from "lucide-react";
 import PetAvatar from "./PetAvatar";
+import { saveProfileRetrying } from "./agentSettings";
 import { busyLabel } from "./confirmLabels";
 import ProblemMessage from "./ProblemMessage";
 import { usePetRefSheet } from "./PetContext";
-import { saveProfile, USER_SEED, type UserProfile } from "./profile";
+import { retryable } from "./problem";
+import { USER_SEED, type UserProfile } from "./profile";
 
 interface Props {
   profile: UserProfile;
   onSaved: (profile: UserProfile) => void;
+  /** Opens the pet editor in place of this dialog. */
   onEditPet: () => void;
-  onReload: () => Promise<void>;
   onClose: () => void;
 }
 
 /** The person's own name and pet, shown on their Group Chat messages. */
-export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, onClose }: Props) {
+export default function ProfileDialog({ profile, onSaved, onEditPet, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const active = useRef(true);
   const sheet = usePetRefSheet(profile.pet);
   const [name, setName] = useState(profile.display_name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>("");
-  const [stale, setStale] = useState(false);
 
   useEffect(() => {
     active.current = true;
@@ -35,36 +36,25 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, o
     onClose();
   }
 
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    const trimmed = name.trim();
-    if (busy || stale || !trimmed) return;
-    if (trimmed === profile.display_name) { onClose(); return; }
+  // **Try again** saves what is typed now.
+  const latest = useRef({ profile, name });
+  useEffect(() => { latest.current = { profile, name }; });
+
+  async function save(event?: React.FormEvent) {
+    event?.preventDefault();
+    const current = event ? { profile, name } : latest.current;
+    const trimmed = current.name.trim();
+    if (busy || !trimmed) return;
+    if (trimmed === current.profile.display_name) { onClose(); return; }
     setBusy(true);
     setError("");
     try {
-      const saved = await saveProfile(profile, { display_name: trimmed });
+      const saved = await saveProfileRetrying(current.profile, { display_name: trimmed });
       if (!active.current) return;
       onSaved(saved);
       onClose();
     } catch (e) {
-      if (!active.current) return;
-      setError(e);
-      setStale(true);
-    } finally {
-      if (active.current) setBusy(false);
-    }
-  }
-
-  async function reload() {
-    setBusy(true);
-    try {
-      await onReload();
-      if (!active.current) return;
-      setStale(false);
-      setError("");
-    } catch (e) {
-      if (active.current) setError(e);
+      if (active.current) setError(retryable(e, () => void save()));
     } finally {
       if (active.current) setBusy(false);
     }
@@ -79,20 +69,19 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, o
           <PetAvatar sheet={sheet} seed={USER_SEED} size={88} state="waving" />
           <button type="button" disabled={busy} onClick={onEditPet}>
             <Palette size={15} />
-            Edit pet
+            Change pet
           </button>
         </div>
         <label>
-          Name
+          Your name
           <input autoFocus required maxLength={200} value={name} disabled={busy}
             onChange={(event) => setName(event.target.value)} />
         </label>
-        <p className="field-hint">Shown on your Group Chat messages so agents know who is talking.</p>
-        <ProblemMessage error={error} />
-        {stale && <button type="button" disabled={busy} onClick={() => void reload()}>Reload profile</button>}
+        <p className="field-hint">Your name and pet appear on your Group Chat messages.</p>
+        <ProblemMessage error={error} retrying={busy} />
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={close}>Cancel</button>
-          <button className="primary" disabled={busy || stale || !name.trim()}>
+          <button className="primary" disabled={busy || !name.trim()}>
             {busy ? busyLabel("Save") : "Save"}
           </button>
         </div>

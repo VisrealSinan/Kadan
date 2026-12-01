@@ -79,8 +79,6 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     "./Chat": { default: "Chat" },
     "./GroupChat.tsx": { default: "GroupChat" },
     "./DirectChat": { default: "DirectChat" },
-    "./RenameAgent": { default: "RenameAgent" },
-    "./DeleteAgent": { default: "DeleteAgent" },
     "./Plugins": { default: "Plugins" },
     "./Sidebar": { default: "Sidebar" },
     "./SpaceLibrary": { default: "SpaceLibrary" },
@@ -131,7 +129,7 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     "./Pet.tsx": { agentPet: () => ({ url: "hatchling" }) },
     "./pet": { agentHue: () => 252 },
     "./PetEditor": { default: "PetEditor" },
-    "./PersonaEditor": { default: "PersonaEditor" },
+    "./agentSettings": { AgentSettingsContext: { Provider: "AgentSettingsProvider" } },
     "./PetContext": { PetContext: { Provider: "PetProvider" }, usePetRefJob: () => null },
     "./ProfileDialog": { default: "ProfileDialog" },
     "./community": {
@@ -212,17 +210,17 @@ test("the sidebar moves between chat and Plugins", async () => {
   assert.equal(count("Plugins"), 0);
 });
 
-test("chat opens the single persona editor without listing a persona library", async () => {
+test("chat hands the agent and the way to Settings › Your agent without listing a persona library", async () => {
   const view = await app();
   assert.deepEqual(view.requests.filter(request => request.kind), []);
   const chat = view.findAll(node => node.type === "Chat")[0];
   assert.equal(chat.props.agentKey, agent.key);
   assert.equal(chat.props.chain, chain);
-  chat.props.onEditPersona();
+  assert.equal(view.findAll(node => node.type === "AgentSettingsProvider")[0].props.value.agent.key, agent.key);
+  chat.props.onOpenAgentSettings();
   view.render();
-  const editor = view.findAll(node => node.type === "PersonaEditor")[0];
-  assert.equal(editor.props.agentKey, agent.key);
-  assert.equal(editor.props.agentName, agent.name);
+  const settings = view.findAll(node => node.type === "SettingsPage")[0];
+  assert.equal(settings.props.section, "your-agent");
 });
 
 test("retry reloads the selected pet after a failed effect and clears its error on success", async () => {
