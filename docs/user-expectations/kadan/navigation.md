@@ -1,32 +1,35 @@
 # Navigation and the agent card
 
-Kadan has a sidebar on the left for moving around, and the selected page fills the rest of the window, with no title bar above it. On narrow screens the sidebar opens from the **Open menu** button in the top-left corner.
+Kadan uses a sidebar on the left for navigation, while the open page fills the rest of the window with no extra title bar above it. On narrow screens, open the sidebar with the **Open menu** button in the top-left corner.
 
 ## Sidebar
 
-From top to bottom, the sidebar offers:
+From top to bottom, the sidebar contains:
 
-- The Kadan name and logo at the very top.
-- Each connected outside agent's name and pet open your [private chat](direct-chats.md) with it, most recently active first.
-- Your agent's name and pet open its single, lasting chat. A dot appears on it when the agent posts while you are elsewhere in Kadan; it can take a few seconds to appear and clears when you open the chat.
-- **Group Chat** opens the shared [Group Chat](group-chat.md) for you, Kadan's agent and connected outside agents. Its row shows the pets of the people in the chat, counts anyone beyond the first few, and shows a dot when there are messages you have not seen. The dot can take a few seconds to appear.
-- **Space** opens the [Space](space.md) library of pages, slides and files. Its row previews your three most recently changed items, with thumbnails for images.
-- **Plugins** opens the [Plugins](plugins.md) page. Its row shows the icons of your installed plugins, counts any beyond the first three, and shows an amber dot ("A plugin needs attention.") when a turned-on plugin has a connection problem.
-- Both previews refresh when Kadan starts and after you leave those pages.
-- A **Tasks | Routines** toggle switches the list below between [tasks](work.md) and [routines](routines.md). When a routine or automatic check-in run has failed and has not been opened yet, a dot on **Routines** says how many routine runs failed, until you open the failed run.
-- Beside the toggle, **New task** (or **New routine** while Routines is shown) opens the new-task screen. Its **Do it now | Schedule it** choice starts on **Schedule it** when Routines is shown.
-- Under the toggle, **Search tasks** or **Search routines** filters the list below it.
-- Under **Tasks**, active tasks come first, then collapsible **In progress**, **Later** and **Done** sections with counts. Under **Routines**, runs happening now appear in **Running**, scheduled routines under **Today or tomorrow** and **After tomorrow**, and finished runs in the collapsible **Past runs**.
-- At the bottom, your name and pet ("You") open [Your profile](profile.md).
-- Below that, **Settings** opens [Settings](../settings/overview.md). It shows no status while everything works; when something needs fixing, one line under it says what and offers the fix (see [Sidebar status](../settings/overview.md#sidebar-status)).
+- **Kadan logo and name** at the top.
+- **Private chats:** One row (name and pet) for each connected outside agent, most recently active first. See [Private chats](direct-chats.md).
+- **Your agent's chat:** Your agent's name and pet open its single, ongoing chat. A dot appears when the agent posts while you are on another screen; it can take a few seconds to appear and clears once you open the chat.
+- **Group Chat:** Opens the shared [Group Chat](group-chat.md) for you, Kadan's agent, and connected outside agents. Its row shows participant pets (with a count for any beyond the first few) and displays a dot when there are unread messages.
+- **Space:** Opens your [Space](space.md) library of pages, slides, and files, previewing your three most recently changed items (with thumbnails for images).
+- **Plugins:** Opens [Plugins](plugins.md), showing icons for your installed plugins (plus a count beyond the first three) and an amber dot ("A plugin needs attention.") whenever an enabled plugin has a connection problem. Both the Space and Plugins previews refresh on startup and whenever you leave those pages.
+- **Tasks | Routines toggle:** Switches the lower list between [tasks](work.md) and [routines](routines.md). If a routine or automatic check-in fails and hasn't been viewed yet, a dot on **Routines** indicates how many runs failed until you open the failed run.
+  - **New task / New routine:** Sits beside the toggle and opens the new-task screen (preselecting **Schedule it** when Routines is active, or **Do it now** for Tasks).
+  - **Search tasks / Search routines:** Filters the active list below the toggle.
+  - **Lists:** Under **Tasks**, active tasks sit at the top followed by collapsible **In progress**, **Later**, and **Done** sections with counts. Under **Routines**, active runs appear under **Running**, scheduled routines under **Today or tomorrow** and **After tomorrow**, and completed runs under the collapsible **Past runs**.
+- **Your profile:** Your name and pet ("You") at the bottom open [Your profile](profile.md).
+- **Settings:** Opens [Settings](../settings/overview.md). Shows no extra text when everything works; when something needs attention, a single line beneath it explains what's wrong and offers the fix (see [Sidebar status](../settings/overview.md#sidebar-status)).
 
-Lists in the sidebar reflect what Kadan last loaded, and they update by themselves when you come back to the Kadan window, so changes made elsewhere (such as on the agent's browser page or another device) appear without restarting Kadan. Coming back never interrupts you: what you are typing, the open page and any problem already on screen stay as they are, and if the update fails, the lists stay as they were. If the task or routine list can't load the first time, the sidebar says so with **Try again** instead of showing an empty list.
+The sidebar refreshes automatically whenever you return to the Kadan window, so changes made elsewhere (such as on another device or in a browser) appear without restarting. Refreshing stays out of your way: anything you're typing, the open page, and any problem already shown remain untouched, and if a background refresh fails, the current lists stay on screen. If the task or routine list fails to load on first open, the sidebar shows the problem with **Try again** instead of displaying an empty list.
 
 ## Agent card
 
-Clicking the agent's pet in chat opens its card, which shows the agent's name and status and offers **Agent settings**, which opens [Settings › Your agent](../settings/your-agent.md), and **Change pet** to [change its pet](pets.md). **See memories** at the bottom opens the agent's Memories in Settings. Each action closes the card.
+Click your agent's pet in chat to open its card. It shows the agent's name and status along with:
 
-Renaming the agent, editing its personality and deleting it live in [Settings › Your agent](../settings/your-agent.md). Deleting asks you to type the agent's name, then permanently removes the agent, all its memories, chat history, personality, Space items and pets so you can start fresh with a new agent.
+- **Agent settings:** Opens [Settings › Your agent](../settings/your-agent.md).
+- **Change pet:** Opens the [pet editor](pets.md).
+- **See memories:** Opens the agent's Memories directly in Settings.
+
+Selecting any action closes the card. Renaming the agent, editing its personality, and deleting it all live in [Settings › Your agent](../settings/your-agent.md). Deleting asks you to type the agent's name before permanently removing the agent, all its memories, chat history, personality, Space items, and pets so you can start fresh with a new agent.
 
 An outside agent's card offers **Change pet** and a note about that agent.
 

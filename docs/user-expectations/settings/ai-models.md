@@ -1,27 +1,35 @@
 # AI models
 
-**Settings › AI models** shows what is ready to use and what still needs a download. Kadan uses one fixed AI model for each ability. Users never choose between competing AI models.
+**Settings › AI models** shows which abilities are ready to use and which ones still need a download. Kadan uses one built-in AI model for each ability, so you never have to compare or pick between competing models.
 
 ## Readiness
 
-One status line at the top says **Everything is ready**, **Downloading…** or **More downloads needed**, with how many abilities are ready and how much disk space all AI models need. It checks again every few seconds while a download runs, and less often otherwise. If Kadan can't be reached, the section shows the problem with **Try again** instead of stale readiness.
+A summary line at the top shows **Everything is ready**, **Downloading…**, or **More downloads needed**, along with how many abilities are ready and the total disk space all AI models require. Kadan checks status every few seconds while downloads are running, and less often when idle. If Kadan can't be reached, the page shows the problem with **Try again** instead of outdated readiness info.
 
-Each ability is listed by what it does (Chat & thinking, Images, Dictation, Reading aloud) with a one-line description, and the AI model's own name and download size underneath. Its status is one of: Ready, Waiting to download, a download percentage with a progress bar, or **Can't check**. An ability that needs a download shows **Download**; one whose download stopped shows **Try again** and "The download didn't finish." with the reason under **Details**.
+Below the summary, each ability is listed by what it does (**Chat & thinking**, **Images**, **Dictation**, and **Reading aloud**), with a one-line description and the model's name and download size underneath. Each row shows one status:
 
-**Can't check** means the part of Kadan that checks AI models isn't running. The row says "Restart Kadan to see if this ability is ready." with **Open Advanced**, where **Restart** lives.
+- **Ready**
+- **Waiting to download** (with a **Download** button)
+- A download percentage and progress bar
+- **Can't check**
+
+If a download stops before finishing, the row shows "The download didn't finish." with **Try again**, and puts the reason under **Details**.
+
+**Can't check** means the part of Kadan that manages AI models isn't running. The row says "Restart Kadan to see if this ability is ready." and offers **Open Advanced**, where you can restart Kadan.
 
 ## Downloading
 
-- **Download everything** downloads every missing AI model; while downloads run it shows the overall percentage.
-- Before anything starts, a dialog shows how many AI models will download, the disk space they use and each license notice. **Accept and download** turns on only after ticking "I've read and accept each license shown."
-- Downloads keep going while you use Kadan or close Settings. Progress is an estimate until the download finishes. When a download finishes, the AI model is saved on the computer. Kadan still needs to load it, and each request needs enough free memory.
-- If a request to start downloads fails or times out, the section says "Some downloads may have started." and offers **Try again**, which checks again before you retry.
+- **Download everything** downloads all missing AI models at once and shows overall progress while running.
+- Before any download begins, a confirmation dialog lists how many AI models will download, how much disk space they need, and each license notice. **Accept and download** unlocks once you check "I've read and accept each license shown."
+- Downloads continue in the background if you close Settings or use other parts of Kadan. Progress percentages are estimates until a download finishes.
+- Finishing a download saves the AI model to disk. Kadan still loads the model on demand, and each request requires enough free memory.
+- If starting a download fails or times out, the page says "Some downloads may have started." and offers **Try again**, which rechecks current status before retrying.
 
 ## More options
 
-Collapsed by default, **More options** changes the chat AI model:
+Collapsed by default, **More options** lets you adjust the chat AI model:
 
-- **Chat AI model size**: **Smaller** replies faster and needs less memory and disk space; **Higher quality** gives slightly better replies and needs more.
-- **Content filter**: **Standard** may turn down some requests; **Unfiltered** replies more freely, and you are responsible for how it is used.
+- **Chat AI model size:** **Smaller** replies faster and uses less memory and disk space; **Higher quality** gives better replies and uses more memory and disk space.
+- **Content filter:** **Standard** may decline some requests; **Unfiltered** replies more freely, and you are responsible for how it is used.
 
-You may need another download after changing these. Earlier downloads stay on disk. See [Model settings and downloads](../hikari/model-settings.md) for storage and verification details.
+Changing either option may require a new download. Earlier downloads stay on disk. See [Model settings and downloads](../hikari/model-settings.md) for storage and verification details.

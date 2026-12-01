@@ -1,21 +1,40 @@
 # Pets
 
-Kadan lets users create or import an animated pet for each agent. Every agent starts with Kadan's shipped default animated pet, which includes core animations, sleep and activity animations, emotional reactions, and cursor-following look directions. Choose **Change pet** on the [agent card](navigation.md#agent-card) that opens when you click the pet in chat, or in [Settings › Your agent](../settings/your-agent.md), to browse candidates and preview them. The preview plays every animation by itself and names what the pet is doing; **See all animations** lists them grouped as **Everyday**, **Sleep and activity** and **Feelings**, plus **Look around** on pets that can follow the cursor, and **Play all** returns to the automatic preview. Creating or importing a candidate does not change the current pet. **Use pet** selects it for the agent identity, home and chat; **Use default pet** returns to Kadan's default pet.
+Every agent in Kadan starts with a built-in animated pet featuring core animations, sleep and activity animations, emotional reactions, and cursor-following look directions. You can also draw new pets or import existing ones.
 
-If Kadan cannot load the selected pet, it reports the problem and offers **Try again** to load it again. The default pet remains visible until the selected pet is available.
+## Browsing and selecting pets
 
-In chat, the pet can react to the tone of the agent’s reply, show when the agent is reading, writing, working, or waiting for approval, and briefly animate during an [automatic check-in](routines.md#automatic-check-in). Sleep and active work take priority over conversational moods. When a reaction ends, the pet settles back to idle and can follow the cursor again. Double-clicking an idle pet gives a brief playful reaction without leaving the agent card open.
+Open the pet editor by clicking **Change pet** on the [agent card](navigation.md#agent-card) in chat or in [Settings › Your agent](../settings/your-agent.md):
 
-Under **New pet**, describe your pet, then choose **Draw pet**. While it works, Kadan shows "Drawing your pet…" with a progress bar; its status reads **Waiting to start**, **Drawing…**, **Stopping…**, **Stopped**, **Paused**, **Drawing failed** or **Ready**. Hikari generates the artwork in 30 steps. It makes one still image of the character, then uses it and built-in pose templates to make 29 strips for animations and look directions. Tsuchi saves the progress and results. Drawing can wait for models or available hardware. Closing the window does not stop it. Only one pet can be drawn or redrawn for an agent at a time.
+- **Preview:** Automatically cycles through every animation and labels what the pet is doing. Choose **See all animations** to inspect them grouped under **Everyday**, **Sleep and activity**, **Feelings**, and (when supported) **Look around**; choose **Play all** to return to the automatic preview.
+- **Explicit selection:** Drawing or importing a pet creates a candidate without changing your active pet. Choose **Use pet** to apply it across the agent's identity, home, and chat, or **Use default pet** to switch back to Kadan's default pet.
+- **Load failures:** If the selected pet can't be loaded, Kadan reports the problem with **Try again** and displays the default pet until it becomes available.
 
-Existing pets and creations made with earlier per-frame methods keep their original method and saved artwork; continuing or fixing a candidate keeps its method and saved artwork. Preview the candidate before selecting it.
+## How pets behave in chat
 
-**Add feelings** uses the original artwork from an eligible older pet you created in Kadan. It makes a new candidate with the additional animations and keeps the earlier animations and look directions intact. Your current pet stays in use until you choose **Use pet** on the new candidate.
+In chat, your agent's pet reacts to the tone of its replies, shows when the agent is reading, writing, working, or waiting for approval, and briefly animates during an [automatic check-in](routines.md#automatic-check-in). Sleep and active work take priority over conversational moods. When a reaction finishes, the pet settles back to idle and follows your cursor again. Double-clicking an idle pet triggers a brief playful reaction without leaving the agent card open.
 
-**Stop drawing** can show **Stopping…** for a while as inference finishes cleanup. A drawing that failed, was stopped or was interrupted can be picked up again with **Continue drawing**, reusing completed steps. A failed job must leave the current pet unchanged. After an uncertain submission, reopen the candidate list and check saved progress before creating another job.
+## Drawing a new pet
 
-**Have a pet file?** imports a pet made for ChatGPT or Codex: a supported spritesheet, a folder containing its pet description and sheet, or a ZIP of that folder (**Choose file** or **Choose folder**, or drop it in). Imports require no inference and become candidates for explicit selection. Older sheets use the animations they already have when a newer reaction is missing. A small **Zzz** appears when the pet is asleep or dreaming. Cursor following requires a sheet with look directions. A file that is not a valid pet shows "That doesn't look like a pet file.", with the reason under **Details**.
+Under **New pet**, describe the pet you want and choose **Draw pet**:
 
-For drawn candidates, **Fix something** makes an edited version while keeping the other saved animations (or frames, for earlier pets) and the previous candidate. Pick the **Part to redraw**, describe what needs fixing, choose **Redraw**, then preview before selecting the edited version. Imported pets cannot be fixed this way. Successful generation does not guarantee consistent appearance or motion; users judge the preview.
+- While drawing, Kadan displays "Drawing your pet…" with a progress bar and one status: **Waiting to start**, **Drawing…**, **Stopping…**, **Stopped**, **Paused**, **Drawing failed**, or **Ready**.
+- **Hikari** generates the artwork in 30 steps: first one still image of the character, then 29 animation and look-direction strips guided by built-in pose templates. **Tsuchi** saves progress and results as they finish.
+- Drawing may wait for models or available hardware, and continues even if you close the window. Only one pet can be drawn or redrawn for an agent at a time.
+- **Stop drawing** may show **Stopping…** briefly while inference cleans up. Any failed, stopped, or interrupted drawing can be resumed with **Continue drawing**, reusing completed steps. A failed job never changes your current pet. If a submission outcome is uncertain, reopen the candidate list to check saved progress before starting another job.
 
-Trashing artwork used by the selected pet clears its selection. Restoring that artwork does not automatically select the pet again.
+## Upgrading or fixing a pet
+
+- **Preserving earlier pets:** Pets created with earlier per-frame methods keep their original method and saved artwork when continued or fixed. Always preview a candidate before selecting it.
+- **Add feelings:** Uses the original artwork from an eligible older pet drawn in Kadan to build a new candidate with emotional animations while keeping its original animations and look directions intact. Your current pet stays active until you choose **Use pet**.
+- **Fix something:** For drawn candidates, pick the **Part to redraw**, describe what needs fixing, and choose **Redraw** to create an edited candidate while keeping other saved animations (or frames) and the earlier candidate intact. Imported pets cannot be redrawn this way. Successful generation does not guarantee consistent appearance or motion—judge the preview before selecting it.
+
+## Importing a pet file
+
+Under **Have a pet file?**, import a pet made for ChatGPT or Codex: a supported spritesheet, a folder containing its pet description and sheet, or a ZIP of that folder (using **Choose file**, **Choose folder**, or drag-and-drop).
+
+- Imports require no inference and appear as candidates for explicit selection.
+- Older sheets fall back to their existing animations when newer reactions are missing. A small **Zzz** appears while sleeping or dreaming, and cursor following requires look directions on the sheet.
+- An invalid file shows "That doesn't look like a pet file." with the reason under **Details**.
+
+Trashing the artwork used by the active pet clears the selection; restoring that artwork from Trash does not automatically reselect the pet.

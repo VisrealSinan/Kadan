@@ -1,13 +1,22 @@
 # Personality
 
-Kadan gives each agent one saved personality: written instructions describing how it acts, talks and works with the user. The agent can read and update its personality during chat, and users can change it directly under **Personality** in [Settings › Your agent](../settings/your-agent.md), which **Agent settings** on the [agent card](navigation.md#agent-card) opens. Tsuchi stores the personality and its earlier versions.
+Each agent in Kadan has one saved personality: written instructions describing how it acts, talks, and works with you. Your agent can read and update its own personality during chat, and you can edit it directly under **Personality** in [Settings › Your agent](../settings/your-agent.md) (reachable from **Agent settings** on the [agent card](navigation.md#agent-card)). **Tsuchi** stores the personality and its version history.
 
-A fresh agent starts with a starter personality containing six `TODO` prompts (its name, the user's name, vibe and tone, role, communication style, and appearance) plus brief onboarding guidance. As the user answers in chat, the agent renames itself once when given a name, gathers the remaining preferences before saving its finished personality and removing the onboarding section, and relies on background memory extraction after brief pauses to save durable facts such as the user's name (and fill remaining onboarding details if chat pauses). Later text replies embody the character defined by the agent's name and saved personality. Asking for a change is not confirmation that it was saved. A personality guides behavior without guaranteeing that the model follows every instruction.
+## Getting started
 
-Queued work uses the latest saved personality when it begins. Running or resumed work keeps the instructions it already prepared. A save therefore does not replace the current reply's instructions.
+A brand-new agent begins with a starter personality containing six `TODO` prompts (its name, your name, vibe and tone, role, communication style, and appearance) plus brief onboarding guidance. As you chat, the agent renames itself once when you give it a name, gathers the remaining preferences before saving its finished personality and removing the onboarding section, and relies on background memory extraction after brief pauses to save durable facts such as your name (and fill in remaining onboarding details if chat pauses).
 
-The editor is one text box with **Save**; **Undo changes** appears while there are unsaved edits. A failed save must be reported. If the personality changed somewhere else since it was opened, saving fails and says so: the typed text stays, Kadan loads the newest saved version so it can be compared under **Earlier versions**, and only **Try again** saves the typed text over it. Newer changes are never replaced silently. After an interrupted save, the agent checks the saved personality instead of automatically repeating the write. Stopping work does not undo a save already in progress.
+Later text replies reflect the agent's name and saved personality. Asking for a change in chat does not guarantee it was saved, and a personality guides behavior without guaranteeing that the model follows every instruction.
 
-The agent's personality is a normal personality record in Tsuchi. **Earlier versions** lists every saved version; **View** previews one and **Restore** makes it the current one without erasing history. If it is in Trash, new text replies report the problem until it is restored; Kadan does not silently choose another personality.
+Queued messages use the latest saved personality when they start; replies already running or resuming keep the instructions they started with, so saving does not change an in-progress reply.
 
-A personality adds instructions; it does not change the AI model or clear saved chat history. All instructions remain subject to the model's context and ability to follow them. Unsaved edits can be lost if the page reloads or the editor is closed. See [Tsuchi personas](../tsuchi/personas.md) for storage controls and [Persona instructions](../../architecture/kadan/personas.md) for the persistence and reply contract.
+## Editing and version history
+
+The editor is a single text box with **Save** (plus **Undo changes** while you have unsaved edits):
+
+- Every save preserves the previous version under **Earlier versions**. Choose **View** to preview an older version or **Restore** to make it current without erasing history.
+- Any failed save is reported clearly. If someone edited the personality elsewhere after you opened it, saving stops instead of overwriting those changes: your draft stays in the box, Kadan loads the latest saved version so you can compare it under **Earlier versions**, and only choosing **Try again** saves your text over it.
+- After an interrupted save, the agent checks the saved personality rather than automatically repeating the write. Stopping work does not undo a save already in progress.
+- If the personality record is in Trash, new text replies report the problem until it is restored—Kadan never silently swaps in another personality.
+
+A personality adds instructions; it does not change the AI model or clear chat history. Unsaved edits can be lost if you reload the page or close the editor. See [Tsuchi personas](../tsuchi/personas.md) for storage controls and [Persona instructions](../../architecture/kadan/personas.md) for the persistence and reply contract.

@@ -1,34 +1,43 @@
 # Settings
 
-Settings is one page in the Kadan app. It opens from **Settings** at the bottom of the sidebar. A list of sections sits on the left (a scrolling row on narrow windows) and the chosen section fills the rest. Each section loads what it needs when it opens and shows its own problems, with **Try again** where retrying can help.
+All of Kadan's settings live on one page. Open it from **Settings** at the bottom of the sidebar. Sections appear in a list on the left (or a scrolling row on narrow windows), and the selected section fills the rest of the screen.
 
-| Section | What to expect |
+Each section loads only what it needs when you open it. If something fails to load, the section shows the problem and offers **Try again** when retrying can help.
+
+| Section | What you can do here |
 | --- | --- |
-| [Your agent](your-agent.md) | The agent's name, pet and personality, what it remembers, its chat history, Trash, backup, your own name and pet, and deleting the agent. |
-| [AI models](ai-models.md) | Whether Kadan is ready, and downloads for the AI model behind each ability. |
-| Coding tools | Signing in to the coding tools that carry out tasks, on each computer. See [Work](../kadan/work.md). |
-| Computers & folders | Where Kadan runs (**This computer** or **Another computer**), the computers that carry out tasks, and their folders. See [Work](../kadan/work.md) and [Install and use](../install-and-use.md). |
-| Access from other devices | Using Kadan from a phone or another computer, the Kadan password and signed-in devices. See [Security](../security.md). |
-| [Advanced](advanced.md) | How Kadan starts, restarting it, its data folder and network options, and troubleshooting. |
+| [Your agent](your-agent.md) | Change the agent's name, pet, and personality; manage memories, chat history, Trash, and backups; update your own name and pet; or delete the agent. |
+| [AI models](ai-models.md) | Check whether Kadan's abilities are ready and download the AI model for each one. |
+| Coding tools | Sign in to the coding tools that run tasks on each computer. See [Work](../kadan/work.md). |
+| Computers & folders | Choose where Kadan runs (**This computer** or **Another computer**), manage connected computers, and add or remove folders. See [Work](../kadan/work.md) and [Install and use](../install-and-use.md). |
+| Access from other devices | Use Kadan from a phone or another computer, manage your Kadan password, and review signed-in devices. See [Security](../security.md). |
+| [Advanced](advanced.md) | Control how Kadan starts, restart it, change its data folder and network options, and view troubleshooting tools. |
 
-Other screens open the section that fixes a problem directly. For example, chat's **Set up chat** opens AI models, and Group Chat's **Set up** opens Access from other devices.
+Other screens link straight to the section that fixes a problem. For example, **Set up chat** opens **AI models**, and **Set up** in Group Chat opens **Access from other devices**.
 
 ## Sidebar status
 
-The **Settings** button shows no status while everything works. When something needs fixing, one line appears under it:
+When everything is working, the **Settings** button shows no extra text. When something needs attention, a single status line appears beneath it:
 
-- "Can't connect to Kadan." with **Try again**, which reloads Kadan's status, the agent, tasks and routines.
-- "Chat isn't ready yet." with **Set up chat**, which opens AI models.
-- "Chat is getting ready…" while AI model downloads run, with no button.
+- **"Can't connect to Kadan."** with **Try again**, which reloads Kadan's status, your agent, tasks, and routines.
+- **"Chat isn't ready yet."** with **Set up chat**, which opens **AI models**.
+- **"Chat is getting ready…"** while AI model downloads are in progress (with no button).
 
-Kadan checks again regularly, so the line can lag a change.
+Kadan rechecks status regularly, so this line can take a few seconds to update after something changes.
 
 ## Kadan in a browser
 
-Kadan's pages also open in a browser that can reach the computer running Kadan. There, Settings works the same way, except that starting, stopping and restarting Kadan happen only in the Kadan app on the computer where it runs. The agent's memories, personality, chat history, Trash and backup also have their own browser page, which offers **AI models** and **Advanced** links into Settings and **Open Kadan** to return.
+You can also open Kadan from a browser on any device that can reach the computer running Kadan. Settings works the same way there, except that starting, stopping, and restarting Kadan are only available in the desktop app on the computer where Kadan runs.
 
-Older browser addresses keep working and land on the right place: the old Home page and other old management pages open **Your agent**, the old AI model pages open **AI models**, and the old activity and server settings pages open **Advanced**. The old storage pages open the agent's browser page.
+Your agent's memories, personality, chat history, Trash, and backup also have a dedicated browser page. From there, you can jump into **AI models** or **Advanced** in Settings, or choose **Open Kadan** to return to the main app.
 
-When Kadan runs on another computer, AI models and Advanced show that computer, not the one you are using.
+Bookmarks and older browser links continue to work and redirect automatically:
 
-See [Install and use](../install-and-use.md) for installation, updates and data folder expectations.
+- Old Home and general management links open **Your agent**.
+- Old AI model links open **AI models**.
+- Old activity and server settings links open **Advanced**.
+- Old storage links open the agent's browser page.
+
+When Kadan is connected to another computer, **AI models** and **Advanced** show that computer rather than the one you are sitting at.
+
+See [Install and use](../install-and-use.md) for installation, updates, and data folder details.
