@@ -20,7 +20,7 @@ From top to bottom, the sidebar offers:
 - At the bottom, your name and pet ("You") open [Your profile](profile.md).
 - Below that, **Settings** opens [Settings](../settings/overview.md). It shows no status while everything works; when something needs fixing, one line under it says what and offers the fix (see [Sidebar status](../settings/overview.md#sidebar-status)).
 
-Lists in the sidebar reflect what Kadan last loaded. Changes made on the agent's browser page appear after returning to Kadan or refreshing.
+Lists in the sidebar reflect what Kadan last loaded, and they update by themselves when you come back to the Kadan window, so changes made elsewhere (such as on the agent's browser page or another device) appear without restarting Kadan. Coming back never interrupts you: what you are typing, the open page and any problem already on screen stay as they are, and if the update fails, the lists stay as they were. If the task or routine list can't load the first time, the sidebar says so with **Try again** instead of showing an empty list.
 
 ## Agent card
 
