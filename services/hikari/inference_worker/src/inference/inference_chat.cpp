@@ -126,6 +126,16 @@ public:
             tokenizer_->added_token_id("<|content_invoke_tool_json|>");
         id_end_message_ = tokenizer_->added_token_id("<|end_message|>");
         id_image_placeholder_ = tokenizer_->added_token_id("<|unused_200054|>");
+
+        dry_breakers_.clear();
+        const std::size_t vocab_size = tokenizer_->vocab_size();
+        for (std::size_t id = 0; id < vocab_size; ++id) {
+            const auto token_id = static_cast<std::uint32_t>(id);
+            if (tokenizer_->is_special(token_id))
+                continue;
+            if (text::is_default_dry_breaker_text(tokenizer_->decode(token_id)))
+                dry_breakers_.push_back(token_id);
+        }
     }
 
     bool try_hot_swap(
@@ -274,6 +284,14 @@ public:
             sampling_.repetition_penalty = *input.repetition_penalty;
         if (input.presence_penalty.has_value())
             sampling_.presence_penalty = *input.presence_penalty;
+        if (input.dry_multiplier.has_value())
+            sampling_.dry_multiplier = *input.dry_multiplier;
+        if (input.dry_base.has_value())
+            sampling_.dry_base = *input.dry_base;
+        if (input.dry_allowed_length.has_value())
+            sampling_.dry_allowed_length = *input.dry_allowed_length;
+        if (input.dry_penalty_last_n.has_value())
+            sampling_.dry_penalty_last_n = *input.dry_penalty_last_n;
         sampling_.seed = input.seed;
 
         std::vector<text::ImageTag> prompt_images;
@@ -420,19 +438,35 @@ public:
             );
         }
 
-        std::vector<unsigned> penalty_history;
-        auto record_penalty_token = [&](unsigned id) {
-            if (!sampling_.has_penalties() || tokenizer_->is_special(id))
+        const std::size_t history_keep =
+            (sampling_.has_dry() && sampling_.dry_penalty_last_n == 0)
+                ? capacity_
+                : std::max<std::size_t>(
+                      {sampling_.penalty_window, sampling_.dry_penalty_last_n, 512}
+                  );
+        std::vector<unsigned> conversation_history;
+        std::vector<unsigned> thinking_history;
+        auto push_break = [&](std::vector<unsigned>& history) {
+            if (!sampling_.has_penalties())
                 return;
-            penalty_history.push_back(id);
-            const std::size_t cap =
-                std::max<std::size_t>(sampling_.penalty_window, 256) * 2;
-            if (penalty_history.size() > cap) {
-                const std::size_t keep =
-                    std::max<std::size_t>(sampling_.penalty_window, 256);
-                penalty_history.erase(
-                    penalty_history.begin(),
-                    penalty_history.end() - static_cast<std::ptrdiff_t>(keep)
+            if (!history.empty() && history.back() != text::kPenaltyBreakToken)
+                history.push_back(text::kPenaltyBreakToken);
+        };
+        auto record_penalty_token = [&](std::vector<unsigned>& history, unsigned id) {
+            if (!sampling_.has_penalties())
+                return;
+            if (tokenizer_->is_special(id)) {
+                push_break(history);
+                return;
+            }
+            history.push_back(id);
+            const std::size_t cap = history_keep < capacity_
+                                        ? history_keep * 2
+                                        : std::numeric_limits<std::size_t>::max();
+            if (history.size() > cap) {
+                history.erase(
+                    history.begin(),
+                    history.end() - static_cast<std::ptrdiff_t>(history_keep)
                 );
             }
         };
@@ -440,12 +474,15 @@ public:
             const std::size_t start =
                 history_start_ < prompt_.size() ? history_start_ : 0;
             for (std::size_t i = start; i < prompt_.size(); ++i)
-                record_penalty_token(prompt_[i]);
+                record_penalty_token(conversation_history, prompt_[i]);
+            push_break(conversation_history);
         }
 
-        auto sample_from = [&](std::vector<float>& logits) -> Token {
-            const unsigned chosen =
-                text::sample_logits(logits, sampling_, penalty_history, rng_state);
+        auto sample_from = [&](std::vector<float>& logits,
+                               std::span<const unsigned> history) -> Token {
+            const unsigned chosen = text::sample_logits(
+                logits, sampling_, history, rng_state, dry_breakers_
+            );
             return {chosen, model_->eos(chosen), model_->committed_tokens()};
         };
 
@@ -461,7 +498,7 @@ public:
                 selected = model_->prefill(suffix, image_spans, progress_);
             } else {
                 auto logits = model_->prefill_logits(suffix, image_spans, progress_);
-                selected = sample_from(logits);
+                selected = sample_from(logits, conversation_history);
             }
             tracing.text_metrics(phase_metrics(suffix.size(), model_->take_timing()));
         }
@@ -536,11 +573,15 @@ public:
                     const bool was_thinking = parser.in_thinking();
                     parser.on_special(*sp);
                     if (*sp == InklingStreamParser::Special::content_thinking) {
+                        push_break(thinking_history);
                         if (!thinking_started_at)
                             thinking_started_at = last;
                         thinking_ended_at = last;
                     } else if (was_thinking && !parser.in_thinking()) {
                         thinking_ended_at = last;
+                    }
+                    if (*sp == InklingStreamParser::Special::content_text) {
+                        push_break(conversation_history);
                     }
                     if (*sp == InklingStreamParser::Special::content_invoke_tool_json
                         && !first_visible_at) {
@@ -551,33 +592,29 @@ public:
                         !tokenizer_->is_special(selected.id),
                         "chat_unexpected_control_token"
                     );
-                    if (!parser.in_tool_json())
-                        record_penalty_token(selected.id);
                     if (parser.in_thinking()) {
+                        record_penalty_token(thinking_history, selected.id);
                         ++thinking_tokens;
                         if (!thinking_started_at)
                             thinking_started_at = last;
                         thinking_ended_at = last;
+                    } else if (!parser.in_tool_json()) {
+                        record_penalty_token(conversation_history, selected.id);
                     }
                     pending += tokenizer_->decode(selected.id);
                     flush_pending_utf8(false);
                 }
 
                 auto next_token = [&](unsigned input_token) -> Token {
-                    // Use greedy decoding when requested, or inside tool JSON when
-                    // repetition/presence penalties are active so penalties never
-                    // corrupt structured JSON. Penalty-free stochastic sampling stays
-                    // on-distribution inside tool calls (e.g. T=1.0 code writes).
-                    if (sampling_.is_greedy()
-                        || (parser.in_tool_json() && sampling_.has_penalties()))
+                    const auto mode =
+                        text::select_decode_step_mode(sampling_, parser.in_tool_json());
+                    if (mode == text::DecodeStepMode::greedy)
                         return model_->step(input_token, true);
-                    // Penalty-free full-softmax temperature sampling (the Kadan agent
-                    // default: T=1.0, top_p=1.0, top_k=0, min_p=0.0) runs directly on
-                    // GPU inside the captured CUDA Graph (8-byte D2H result, no 800 KB
-                    // logits transfer or 200K CPU sort).
-                    if (sampling_.temperature > 0.0f && sampling_.top_p >= 1.0f
-                        && sampling_.top_k == 0 && sampling_.min_p <= 0.0f
-                        && (!sampling_.has_penalties() || parser.in_tool_json())) {
+                    // Penalty-free full-softmax temperature sampling (including tool
+                    // JSON when top_p=1, top_k=0, min_p=0) runs directly on GPU inside
+                    // the captured CUDA Graph (8-byte D2H result, no 800 KB logits
+                    // transfer or 200K CPU sort).
+                    if (mode == text::DecodeStepMode::gpu_temperature) {
                         rng_state = text::splitmix64(rng_state);
                         if (const auto sampled = model_->step_sample(
                                 input_token, sampling_.temperature, rng_state
@@ -592,7 +629,10 @@ public:
                             chosen, model_->eos(chosen), model_->committed_tokens()
                         };
                     }
-                    return sample_from(logits);
+                    return sample_from(
+                        logits,
+                        parser.in_thinking() ? thinking_history : conversation_history
+                    );
                 };
 
                 // Close thinking block if caller supplied a reasoning_tokens budget.
@@ -609,6 +649,7 @@ public:
                     parser.on_special(InklingStreamParser::Special::end_message);
                     parser.on_special(InklingStreamParser::Special::message_model);
                     parser.on_special(InklingStreamParser::Special::content_text);
+                    push_break(conversation_history);
                     selected = next_token(*id_content_text_);
                     steps += 4;
                     generated += 3;
@@ -940,6 +981,7 @@ private:
     std::size_t history_start_ = 0;
     std::optional<std::size_t> reasoning_tokens_;
     text::SamplingConfig sampling_;
+    std::vector<unsigned> dry_breakers_;
 
     std::optional<std::uint32_t> id_message_model_;
     std::optional<std::uint32_t> id_content_thinking_;

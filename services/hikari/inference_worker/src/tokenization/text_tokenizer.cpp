@@ -610,6 +610,10 @@ std::string Tokenizer::decode(std::uint32_t token, bool skip_special_tokens) con
     return impl_->decoded[token];
 }
 
+std::size_t Tokenizer::vocab_size() const {
+    return impl_ ? impl_->decoded.size() : 0;
+}
+
 bool Tokenizer::is_special(std::uint32_t token) const {
     check(bool(impl_) && token < impl_->special.size(), "text_tokenizer_decode_id");
     return impl_->special[token];

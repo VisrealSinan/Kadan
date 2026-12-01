@@ -155,6 +155,38 @@ InferenceRequest parse_request(const Json& envelope) {
             true,
             "presence_penalty must be between -2 and 2."
         );
+        input.dry_multiplier = optional_bounded_float(
+            body,
+            "dry_multiplier",
+            0.0f,
+            4.0f,
+            true,
+            "dry_multiplier must be between 0 and 4."
+        );
+        input.dry_base = optional_bounded_float(
+            body, "dry_base", 1.0f, 4.0f, false, "dry_base must be in (1, 4]."
+        );
+        if (const auto allowed = optional_uint64(
+                body,
+                "dry_allowed_length",
+                32,
+                "dry_allowed_length must be an integer between 1 and 32."
+            )) {
+            preparation_check(
+                *allowed >= 1,
+                "dry_allowed_length must be an integer between 1 and 32.",
+                422
+            );
+            input.dry_allowed_length = static_cast<std::size_t>(*allowed);
+        }
+        if (const auto last_n = optional_uint64(
+                body,
+                "dry_penalty_last_n",
+                65536,
+                "dry_penalty_last_n must be an integer between 0 and 65536."
+            )) {
+            input.dry_penalty_last_n = static_cast<std::size_t>(*last_n);
+        }
         input.seed = optional_uint64(
             body,
             "seed",

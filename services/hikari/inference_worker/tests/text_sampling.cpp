@@ -10,8 +10,12 @@
 #include <set>
 #include <vector>
 
+using kadan::text::DecodeStepMode;
+using kadan::text::is_default_dry_breaker_text;
+using kadan::text::kPenaltyBreakToken;
 using kadan::text::sample_logits;
 using kadan::text::SamplingConfig;
+using kadan::text::select_decode_step_mode;
 using kadan::text::splitmix64;
 
 int main() {
@@ -137,6 +141,142 @@ int main() {
             seen.insert(chosen);
         }
         assert(seen.size() == 2u);
+    }
+
+    // 9. Decode mode keeps stochastic sampling inside tool JSON even when penalties
+    //    are active (instead of collapsing to greedy argmax).
+    {
+        SamplingConfig greedy;
+        assert(select_decode_step_mode(greedy, false) == DecodeStepMode::greedy);
+        assert(select_decode_step_mode(greedy, true) == DecodeStepMode::greedy);
+
+        SamplingConfig penalized_greedy;
+        penalized_greedy.temperature = 0.0f;
+        penalized_greedy.presence_penalty = 0.4f;
+        assert(
+            select_decode_step_mode(penalized_greedy, false)
+            == DecodeStepMode::host_sample
+        );
+        assert(
+            select_decode_step_mode(penalized_greedy, true) == DecodeStepMode::greedy
+        );
+
+        SamplingConfig chat_penalized_full_softmax;
+        chat_penalized_full_softmax.temperature = 0.9f;
+        chat_penalized_full_softmax.top_p = 1.0f;
+        chat_penalized_full_softmax.min_p = 0.0f;
+        chat_penalized_full_softmax.presence_penalty = 0.2f;
+        chat_penalized_full_softmax.dry_multiplier = 0.8f;
+        assert(
+            select_decode_step_mode(chat_penalized_full_softmax, false)
+            == DecodeStepMode::host_sample
+        );
+        // Inside tool JSON, penalties are suspended so full-softmax runs on GPU!
+        assert(
+            select_decode_step_mode(chat_penalized_full_softmax, true)
+            == DecodeStepMode::gpu_temperature
+        );
+
+        SamplingConfig chat_penalized_filtered;
+        chat_penalized_filtered.temperature = 0.9f;
+        chat_penalized_filtered.top_p = 0.95f;
+        chat_penalized_filtered.presence_penalty = 0.4f;
+        assert(
+            select_decode_step_mode(chat_penalized_filtered, false)
+            == DecodeStepMode::host_sample
+        );
+        assert(
+            select_decode_step_mode(chat_penalized_filtered, true)
+            == DecodeStepMode::host_sample
+        );
+    }
+
+    // 10. DRY penalizes continuations of matched n-grams >= dry_allowed_length
+    //     exponentially while leaving shorter matches unpenalized.
+    {
+        SamplingConfig cfg;
+        cfg.temperature = 0.0f;
+        cfg.dry_multiplier = 1.0f;
+        cfg.dry_base = 2.0f;
+        cfg.dry_allowed_length = 2;
+        assert(cfg.has_dry());
+        assert(cfg.has_penalties());
+        assert(!cfg.is_greedy());
+
+        // History ends with [1], matching earlier [1 -> 2] with match_len=1 < 2:
+        // no DRY penalty should apply.
+        {
+            const std::array<unsigned, 5> history = {1u, 2u, 3u, 9u, 1u};
+            std::vector<float> logits = {0.0f, 0.0f, 5.0f, 4.5f, 0.0f};
+            std::uint64_t rng = splitmix64(10);
+            assert(sample_logits(logits, cfg, history, rng) == 2u);
+        }
+
+        // History ends with [1, 2], matching earlier [1, 2 -> 3] with match_len=2:
+        // token 3 loses 1.0 * 2^0 = 1.0 (5.0 -> 4.0), so token 4 (4.5) wins.
+        {
+            const std::array<unsigned, 6> history = {1u, 2u, 3u, 9u, 1u, 2u};
+            std::vector<float> logits = {0.0f, 0.0f, 0.0f, 5.0f, 4.5f};
+            std::uint64_t rng = splitmix64(11);
+            assert(sample_logits(logits, cfg, history, rng) == 4u);
+        }
+
+        // History ends with [1, 2, 3], matching earlier [1, 2, 3 -> 4] with
+        // match_len=3: token 4 loses 1.0 * 2^1 = 2.0 (5.0 -> 3.0), so token 0 (3.5)
+        // wins.
+        {
+            const std::array<unsigned, 8> history = {1u, 2u, 3u, 4u, 9u, 1u, 2u, 3u};
+            std::vector<float> logits = {3.5f, 0.0f, 0.0f, 0.0f, 5.0f};
+            std::uint64_t rng = splitmix64(12);
+            assert(sample_logits(logits, cfg, history, rng) == 0u);
+        }
+
+        // Sequence breakers (explicit dry_breakers or kPenaltyBreakToken) stop
+        // matching across boundaries.
+        {
+            const std::array<unsigned, 7> history = {
+                1u, kPenaltyBreakToken, 2u, 3u, 1u, kPenaltyBreakToken, 2u
+            };
+            std::vector<float> logits = {0.0f, 0.0f, 0.0f, 5.0f, 4.5f};
+            std::uint64_t rng = splitmix64(13);
+            // Match stops at kPenaltyBreakToken so match_len=1 < 2 -> no penalty.
+            assert(sample_logits(logits, cfg, history, rng) == 3u);
+        }
+        {
+            const std::array<unsigned, 7> history = {1u, 8u, 2u, 3u, 1u, 8u, 2u};
+            const std::array<unsigned, 1> breakers = {8u};
+            std::vector<float> logits = {0.0f, 0.0f, 0.0f, 5.0f, 4.5f};
+            std::uint64_t rng = splitmix64(14);
+            assert(sample_logits(logits, cfg, history, rng, breakers) == 3u);
+        }
+
+        // Respects dry_penalty_last_n window.
+        {
+            SamplingConfig windowed = cfg;
+            windowed.dry_penalty_last_n = 4;
+            const std::array<unsigned, 7> history = {1u, 2u, 3u, 9u, 9u, 1u, 2u};
+            std::vector<float> logits = {0.0f, 0.0f, 0.0f, 5.0f, 4.5f};
+            std::uint64_t rng = splitmix64(15);
+            // Earlier [1, 2, 3] is outside the last 4 tokens [9, 9, 1, 2].
+            assert(sample_logits(logits, windowed, history, rng) == 3u);
+        }
+    }
+
+    // 11. Default DRY breaker text classification.
+    {
+        assert(is_default_dry_breaker_text(""));
+        assert(is_default_dry_breaker_text("\n"));
+        assert(is_default_dry_breaker_text(".\n"));
+        assert(is_default_dry_breaker_text(":"));
+        assert(is_default_dry_breaker_text(" :"));
+        assert(is_default_dry_breaker_text("\""));
+        assert(is_default_dry_breaker_text(" \""));
+        assert(is_default_dry_breaker_text("*"));
+        assert(is_default_dry_breaker_text(" **"));
+        assert(!is_default_dry_breaker_text(" "));
+        assert(!is_default_dry_breaker_text(" morning"));
+        assert(!is_default_dry_breaker_text("7:00"));
+        assert(!is_default_dry_breaker_text(","));
     }
 
     std::cout << "Text sampling units passed\n";

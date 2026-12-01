@@ -30,6 +30,7 @@ public:
     void load(const std::string& tokenizer_json, const std::atomic_bool&);
     void unload();
     std::string decode(std::uint32_t token, bool skip_special_tokens = true) const;
+    std::size_t vocab_size() const;
     bool is_special(std::uint32_t token) const;
     std::optional<std::uint32_t> added_token_id(std::string_view token) const;
     std::optional<std::uint32_t> find_token(std::string_view text) const;

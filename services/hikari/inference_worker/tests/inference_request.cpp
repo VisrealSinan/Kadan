@@ -204,6 +204,10 @@ int main() {
         sampled["input"]["min_p"] = 0.05;
         sampled["input"]["repetition_penalty"] = 1.08;
         sampled["input"]["presence_penalty"] = 0.4;
+        sampled["input"]["dry_multiplier"] = 0.8;
+        sampled["input"]["dry_base"] = 1.75;
+        sampled["input"]["dry_allowed_length"] = 2;
+        sampled["input"]["dry_penalty_last_n"] = 2048;
         sampled["input"]["seed"] = 12345;
         const auto parsed = parse_request(sampled);
         const auto& req = std::get<ChatRequest>(parsed.input);
@@ -219,6 +223,13 @@ int main() {
             req.presence_penalty && *req.presence_penalty > 0.39f
             && *req.presence_penalty < 0.41f
         );
+        assert(
+            req.dry_multiplier && *req.dry_multiplier > 0.79f
+            && *req.dry_multiplier < 0.81f
+        );
+        assert(req.dry_base && *req.dry_base > 1.74f && *req.dry_base < 1.76f);
+        assert(req.dry_allowed_length == 2u);
+        assert(req.dry_penalty_last_n == 2048u);
         assert(req.seed == 12345u);
 
         for (const auto& [field, invalid] : std::vector<std::pair<std::string, Json>>{
@@ -235,6 +246,16 @@ int main() {
                  {"repetition_penalty", Json(2.1)},
                  {"presence_penalty", Json(-2.1)},
                  {"presence_penalty", Json(2.1)},
+                 {"dry_multiplier", Json(-0.1)},
+                 {"dry_multiplier", Json(4.5)},
+                 {"dry_multiplier", Json(true)},
+                 {"dry_base", Json(1.0)},
+                 {"dry_base", Json(4.5)},
+                 {"dry_allowed_length", Json(0)},
+                 {"dry_allowed_length", Json(33)},
+                 {"dry_allowed_length", Json(1.5)},
+                 {"dry_penalty_last_n", Json(-1)},
+                 {"dry_penalty_last_n", Json(70000)},
                  {"seed", Json(-1)},
                  {"seed", Json(false)}
              }) {
