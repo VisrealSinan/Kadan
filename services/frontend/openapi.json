@@ -947,6 +947,62 @@
             "description": "Client-owned opaque conversation ID; omitted IDs never retain prefix state.",
             "title": "Conversation Id"
           },
+          "dry_allowed_length": {
+            "anyOf": [
+              {
+                "maximum": 32.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Minimum matched n-gram length in [1, 32] before DRY penalizes the next token.",
+            "title": "Dry Allowed Length"
+          },
+          "dry_base": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 1.0,
+                "maximum": 4.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exponential growth base for DRY n-gram penalties in (1, 4].",
+            "title": "Dry Base"
+          },
+          "dry_multiplier": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "DRY n-gram repetition penalty multiplier in [0, 4]; 0 disables DRY.",
+            "title": "Dry Multiplier"
+          },
+          "dry_penalty_last_n": {
+            "anyOf": [
+              {
+                "maximum": 65536.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Recent token window for DRY matching in [0, 65536]; 0 uses the full retained history.",
+            "title": "Dry Penalty Last N"
+          },
           "include_reasoning": {
             "default": false,
             "description": "Stream and return Inkling 2 Mini reasoning_content separately from visible assistant text.",

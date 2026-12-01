@@ -77,6 +77,10 @@ struct ChatRequest {
     std::optional<float> min_p;
     std::optional<float> repetition_penalty;
     std::optional<float> presence_penalty;
+    std::optional<float> dry_multiplier;
+    std::optional<float> dry_base;
+    std::optional<std::size_t> dry_allowed_length;
+    std::optional<std::size_t> dry_penalty_last_n;
     std::optional<std::uint64_t> seed;
 };
 

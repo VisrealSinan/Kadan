@@ -494,6 +494,30 @@ export type CompletionRequest = {
    */
   conversation_id?: string | null
   /**
+   * Dry Allowed Length
+   *
+   * Minimum matched n-gram length in [1, 32] before DRY penalizes the next token.
+   */
+  dry_allowed_length?: number | null
+  /**
+   * Dry Base
+   *
+   * Exponential growth base for DRY n-gram penalties in (1, 4].
+   */
+  dry_base?: number | null
+  /**
+   * Dry Multiplier
+   *
+   * DRY n-gram repetition penalty multiplier in [0, 4]; 0 disables DRY.
+   */
+  dry_multiplier?: number | null
+  /**
+   * Dry Penalty Last N
+   *
+   * Recent token window for DRY matching in [0, 65536]; 0 uses the full retained history.
+   */
+  dry_penalty_last_n?: number | null
+  /**
    * Include Reasoning
    *
    * Stream and return Inkling 2 Mini reasoning_content separately from visible assistant text.

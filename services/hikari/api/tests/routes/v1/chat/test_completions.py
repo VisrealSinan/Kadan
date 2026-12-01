@@ -157,6 +157,10 @@ class CompletionRequestTests(unittest.TestCase):
             min_p=0.05,
             repetition_penalty=1.08,
             presence_penalty=0.4,
+            dry_multiplier=0.8,
+            dry_base=1.75,
+            dry_allowed_length=2,
+            dry_penalty_last_n=2048,
             seed=12345,
         )
         task = ChatTask(**body.model_dump())
@@ -166,6 +170,10 @@ class CompletionRequestTests(unittest.TestCase):
         self.assertEqual(task.min_p, 0.05)
         self.assertEqual(task.repetition_penalty, 1.08)
         self.assertEqual(task.presence_penalty, 0.4)
+        self.assertEqual(task.dry_multiplier, 0.8)
+        self.assertEqual(task.dry_base, 1.75)
+        self.assertEqual(task.dry_allowed_length, 2)
+        self.assertEqual(task.dry_penalty_last_n, 2048)
         self.assertEqual(task.seed, 12345)
 
         for field, value in (
@@ -183,6 +191,17 @@ class CompletionRequestTests(unittest.TestCase):
             ("repetition_penalty", 2.5),
             ("presence_penalty", -2.5),
             ("presence_penalty", 2.5),
+            ("dry_multiplier", -0.1),
+            ("dry_multiplier", 4.5),
+            ("dry_multiplier", True),
+            ("dry_base", 1.0),
+            ("dry_base", 4.5),
+            ("dry_base", False),
+            ("dry_allowed_length", 0),
+            ("dry_allowed_length", 33),
+            ("dry_allowed_length", 1.5),
+            ("dry_penalty_last_n", -1),
+            ("dry_penalty_last_n", 70000),
             ("seed", -1),
             ("seed", False),
         ):

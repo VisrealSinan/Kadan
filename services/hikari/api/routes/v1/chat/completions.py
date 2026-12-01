@@ -100,6 +100,34 @@ class CompletionRequest(BaseModel):
         allow_inf_nan=False,
         description="Additive logit penalty for tokens seen in the recent penalty window in [-2, 2].",
     )
+    dry_multiplier: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=4.0,
+        allow_inf_nan=False,
+        description="DRY n-gram repetition penalty multiplier in [0, 4]; 0 disables DRY.",
+    )
+    dry_base: float | None = Field(
+        default=None,
+        gt=1.0,
+        le=4.0,
+        allow_inf_nan=False,
+        description="Exponential growth base for DRY n-gram penalties in (1, 4].",
+    )
+    dry_allowed_length: int | None = Field(
+        default=None,
+        ge=1,
+        le=32,
+        strict=True,
+        description="Minimum matched n-gram length in [1, 32] before DRY penalizes the next token.",
+    )
+    dry_penalty_last_n: int | None = Field(
+        default=None,
+        ge=0,
+        le=65536,
+        strict=True,
+        description="Recent token window for DRY matching in [0, 65536]; 0 uses the full retained history.",
+    )
     seed: int | None = Field(
         default=None,
         ge=0,
@@ -118,6 +146,8 @@ class CompletionRequest(BaseModel):
         "min_p",
         "repetition_penalty",
         "presence_penalty",
+        "dry_multiplier",
+        "dry_base",
         mode="before",
     )
     @classmethod

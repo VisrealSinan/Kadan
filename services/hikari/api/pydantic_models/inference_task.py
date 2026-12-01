@@ -94,6 +94,12 @@ class ChatTask(TaskInput):
     presence_penalty: float | None = Field(
         default=None, ge=-2.0, le=2.0, allow_inf_nan=False
     )
+    dry_multiplier: float | None = Field(
+        default=None, ge=0.0, le=4.0, allow_inf_nan=False
+    )
+    dry_base: float | None = Field(default=None, gt=1.0, le=4.0, allow_inf_nan=False)
+    dry_allowed_length: int | None = Field(default=None, ge=1, le=32, strict=True)
+    dry_penalty_last_n: int | None = Field(default=None, ge=0, le=65536, strict=True)
     seed: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
     priority: Literal["interactive", "background"] = "interactive"
 
@@ -103,6 +109,8 @@ class ChatTask(TaskInput):
         "min_p",
         "repetition_penalty",
         "presence_penalty",
+        "dry_multiplier",
+        "dry_base",
         mode="before",
     )
     @classmethod

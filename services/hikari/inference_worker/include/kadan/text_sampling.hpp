@@ -7,10 +7,15 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace kadan::text {
+
+// Sentinel placed at turn/control boundaries in penalty history so DRY never
+// bridges n-grams across separate messages while single-token penalties ignore it.
+inline constexpr unsigned kPenaltyBreakToken = std::numeric_limits<unsigned>::max();
 
 struct SamplingConfig {
     float temperature = 0.0f;
@@ -19,17 +24,66 @@ struct SamplingConfig {
     float min_p = 0.0f;
     float repetition_penalty = 1.0f;
     float presence_penalty = 0.0f;
-    std::size_t penalty_window = 256;
+    std::size_t penalty_window = 512;
+    float dry_multiplier = 0.0f;
+    float dry_base = 1.75f;
+    std::size_t dry_allowed_length = 2;
+    std::size_t dry_penalty_last_n = 2048;
     std::optional<std::uint64_t> seed;
 
-    bool has_penalties() const noexcept {
+    bool has_token_penalties() const noexcept {
         return repetition_penalty != 1.0f || presence_penalty != 0.0f;
+    }
+
+    bool has_dry() const noexcept {
+        return dry_multiplier > 0.0f;
+    }
+
+    bool has_penalties() const noexcept {
+        return has_token_penalties() || has_dry();
     }
 
     bool is_greedy() const noexcept {
         return temperature <= 0.0f && !has_penalties();
     }
 };
+
+enum class DecodeStepMode {
+    greedy,
+    gpu_temperature,
+    host_sample,
+};
+
+// Choose decode execution path for one token step.
+// Inside tool JSON, penalties are suspended so structured tool keys, UUIDs, and
+// paths are never distorted, while stochastic temperature sampling stays active
+// whenever temperature > 0 instead of collapsing to greedy argmax.
+inline DecodeStepMode
+select_decode_step_mode(const SamplingConfig& config, bool in_tool_json) noexcept {
+    if (config.is_greedy() || (in_tool_json && config.temperature <= 0.0f))
+        return DecodeStepMode::greedy;
+    if (config.temperature > 0.0f && config.top_p >= 1.0f && config.top_k == 0
+        && config.min_p <= 0.0f && (!config.has_penalties() || in_tool_json))
+        return DecodeStepMode::gpu_temperature;
+    return DecodeStepMode::host_sample;
+}
+
+// Default DRY sequence breakers matching standard "\n", ":", "\"", "*" pieces so
+// line breaks, labels, quotes, and markdown emphasis reset n-gram matching.
+inline bool is_default_dry_breaker_text(std::string_view piece) noexcept {
+    if (piece.empty())
+        return true;
+    if (piece.find('\n') != std::string_view::npos
+        || piece.find('\r') != std::string_view::npos)
+        return true;
+    std::size_t i = 0;
+    while (i < piece.size() && (piece[i] == ' ' || piece[i] == '\t'))
+        ++i;
+    if (i >= piece.size())
+        return false;
+    const char first = piece[i];
+    return first == ':' || first == '"' || first == '*';
+}
 
 inline std::uint64_t splitmix64(std::uint64_t x) noexcept {
     x += 0x9e3779b97f4a7c15ULL;
@@ -48,12 +102,13 @@ inline unsigned sample_logits(
     std::span<float> logits,
     const SamplingConfig& config,
     std::span<const unsigned> recent_tokens,
-    std::uint64_t& rng_state
+    std::uint64_t& rng_state,
+    std::span<const unsigned> dry_breakers = {}
 ) {
     if (logits.empty())
         throw std::runtime_error("text_sampling_empty_logits");
 
-    if (config.has_penalties() && !recent_tokens.empty()) {
+    if (config.has_token_penalties() && !recent_tokens.empty()) {
         const std::size_t start =
             (config.penalty_window > 0 && recent_tokens.size() > config.penalty_window)
                 ? recent_tokens.size() - config.penalty_window
@@ -74,6 +129,64 @@ inline unsigned sample_logits(
                 if (config.presence_penalty != 0.0f) {
                     logits[id] -= config.presence_penalty;
                 }
+            }
+        }
+    }
+
+    if (config.has_dry() && !recent_tokens.empty()) {
+        const std::size_t allowed = std::max<std::size_t>(config.dry_allowed_length, 1);
+        const std::size_t n = recent_tokens.size();
+        const auto is_breaker = [&](unsigned id) noexcept -> bool {
+            return id >= logits.size()
+                   || std::binary_search(dry_breakers.begin(), dry_breakers.end(), id);
+        };
+        if (n >= allowed && !is_breaker(recent_tokens[n - 1])) {
+            const std::size_t win_start =
+                (config.dry_penalty_last_n > 0 && n > config.dry_penalty_last_n)
+                    ? n - config.dry_penalty_last_n
+                    : 0;
+            const unsigned last_token = recent_tokens[n - 1];
+            std::vector<std::pair<unsigned, std::size_t>> matches;
+            for (std::size_t i = n - 1; i > win_start; --i) {
+                const std::size_t pos = i - 1;
+                if (recent_tokens[pos] != last_token)
+                    continue;
+                const unsigned next_tok = recent_tokens[pos + 1];
+                if (is_breaker(next_tok) || !std::isfinite(logits[next_tok]))
+                    continue;
+                std::size_t match_len = 1;
+                while (pos >= win_start + match_len && (n - 1) >= win_start + match_len
+                       && match_len < 64) {
+                    const unsigned prev_cur = recent_tokens[n - 1 - match_len];
+                    if (is_breaker(prev_cur)
+                        || recent_tokens[pos - match_len] != prev_cur)
+                        break;
+                    ++match_len;
+                }
+                if (match_len < allowed)
+                    continue;
+                bool updated = false;
+                for (auto& [tok, best_len] : matches) {
+                    if (tok == next_tok) {
+                        if (match_len > best_len)
+                            best_len = match_len;
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated)
+                    matches.emplace_back(next_tok, match_len);
+            }
+            const double base =
+                config.dry_base > 1.0f ? static_cast<double>(config.dry_base) : 1.75;
+            for (const auto& [tok, match_len] : matches) {
+                const std::size_t exp_pow =
+                    std::min<std::size_t>(match_len - allowed, 20);
+                const double raw_penalty =
+                    static_cast<double>(config.dry_multiplier)
+                    * std::pow(base, static_cast<double>(exp_pow));
+                const float penalty = static_cast<float>(std::min(raw_penalty, 100.0));
+                logits[tok] -= penalty;
             }
         }
     }
