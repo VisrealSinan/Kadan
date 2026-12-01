@@ -13,6 +13,8 @@ const modules = {
   "react-router": "export function Link() {}",
   "./AttachmentPicker": "export default function AttachmentPicker() {}",
   "./voiceInput": "export const microphoneUnavailable = () => null; export class VoiceInput {}",
+  "./ProblemMessage": "export default function ProblemMessage() {}",
+  "./problem": "export class PlainError extends Error {}",
 };
 const composerUrl = new URL("./Composer.tsx", import.meta.url).href;
 const loader = registerHooks({

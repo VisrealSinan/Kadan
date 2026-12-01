@@ -13,6 +13,8 @@ import {
   type HostSettings,
   type HostStatus,
 } from "../kadan/desktop";
+import { retryable } from "../kadan/problem";
+import ProblemMessage, { ProblemDetails } from "../kadan/ProblemMessage";
 import { StatusPill } from "./common";
 
 const PHASE: Record<HostService["phase"], { tone: "ok" | "busy" | "muted" | "error"; label: string }> = {
@@ -35,9 +37,9 @@ export function hostSummary(status: HostStatus["status"]): { tone: "ok" | "busy"
 function Logs() {
   const [service, setService] = useState("");
   const [logs, setLogs] = useState<HostLogEntry[] | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const load = useCallback(() => {
-    getHostLogs(service || undefined).then((rows) => { setLogs(rows); setError(""); }, (failure) => setError((failure as Error).message));
+    getHostLogs(service || undefined).then((rows) => { setLogs(rows); setError(""); }, (failure) => setError(failure));
   }, [service]);
   useEffect(() => {
     load();
@@ -59,7 +61,7 @@ function Logs() {
               onClick={() => setService(value)}>{label}</button>
           ))}
         </div>
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} onRetry={load} />
         <pre className="srv-logs" aria-live="off">
           {logs?.length ? logs.slice(-300).map((entry) => `${entry.service}: ${entry.line}`).join("\n") : "Nothing yet."}
         </pre>
@@ -71,7 +73,7 @@ function Logs() {
 function SettingsForm({ settings, running, onSaved }: { settings: HostSettings; running: boolean; onSaved: () => void }) {
   const [draft, setDraft] = useState(settings);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const changed = JSON.stringify(draft) !== JSON.stringify(settings);
   const needsRestart = draft.server_port !== settings.server_port
@@ -87,7 +89,7 @@ function SettingsForm({ settings, running, onSaved }: { settings: HostSettings; 
       setNotice(running && needsRestart ? "Saved. Kadan restarted with the new settings." : "Saved.");
       onSaved();
     } catch (failure) {
-      setError((failure as Error).message);
+      setError(failure);
     } finally {
       setBusy(false);
     }
@@ -135,7 +137,7 @@ function SettingsForm({ settings, running, onSaved }: { settings: HostSettings; 
         Changing the port, the folder or network access restarts Kadan’s services. Moving the folder doesn’t move what’s
         already saved.
       </p>
-      {error && <p className="error" role="alert">{error}</p>}
+      <ProblemMessage error={error} onRetry={() => void save()} retrying={busy} />
       {notice && <p className="field-hint" role="status">{notice}</p>}
       <div className="form-actions srv-editor-actions">
         <span className="srv-spacer" />
@@ -151,7 +153,7 @@ function SettingsForm({ settings, running, onSaved }: { settings: HostSettings; 
 /** Kadan's services on this computer, when the Kadan app hosts them. */
 export default function ThisComputer() {
   const [host, setHost] = useState<HostStatus | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
 
@@ -159,7 +161,7 @@ export default function ThisComputer() {
     let alive = true;
     const load = () => getHostStatus().then(
       (next) => { if (alive) { setHost(next); setError(""); } },
-      (failure) => { if (alive) setError((failure as Error).message); },
+      (failure) => { if (alive) setError(failure); },
     );
     void load();
     const timer = setInterval(load, 3000);
@@ -172,14 +174,18 @@ export default function ThisComputer() {
     try {
       await work();
     } catch (failure) {
-      setError((failure as Error).message);
+      setError(retryable(failure, () => void act(work)));
     } finally {
       setBusy(false);
       setRefresh((value) => value + 1);
     }
   }
 
-  if (!host) return error ? <p className="error" role="alert">{error}</p> : <p className="srv-loading">Checking this computer…</p>;
+  if (!host) {
+    return error
+      ? <ProblemMessage error={error} onRetry={() => setRefresh((value) => value + 1)} />
+      : <p className="srv-loading">Checking this computer…</p>;
+  }
 
   if (host.mode === "connect") {
     return (
@@ -210,13 +216,13 @@ export default function ThisComputer() {
         {!host.status.python_runtime_found && (
           <p className="error" role="alert">Part of Kadan is missing from this installation, so it can’t run here. Reinstall Kadan.</p>
         )}
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} onDismiss={() => setError("")} />
         <ul className="srv-model-list">
           {host.status.services.map((service) => (
             <li key={service.id} className="srv-model">
               <div className="srv-model-text">
                 <strong>{service.label}</strong>
-                <span>{service.message}</span>
+                <ProblemDetails detail={service.message} />
               </div>
               <div className="srv-model-side srv-row-actions">
                 <StatusPill tone={PHASE[service.phase].tone}>{PHASE[service.phase].label}</StatusPill>

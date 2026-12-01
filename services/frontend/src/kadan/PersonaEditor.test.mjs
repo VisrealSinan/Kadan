@@ -41,6 +41,8 @@ async function openEditor(responses = []) {
     "lucide-react": { Check: "Check", Eye: "Eye", Pencil: "Pencil", X: "X" },
     "./Markdown": { default: "Markdown" },
     "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./ProblemMessage": { default: "ProblemMessage" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./api": {
       agentPath: key => `/agents/${key}`,
       async api(path, body, method) {
@@ -113,9 +115,9 @@ test("conflict reload shows the latest saved version without discarding the draf
   await view.find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
   view.render();
 
-  const alert = view.find(node => node.props?.role === "alert");
-  assert.ok(alert);
-  const reloadBtn = view.elements(alert).find(node => node.type === "button");
+  const problem = view.find(node => node.props?.className === "persona-problem");
+  assert.equal(view.elements(problem).find(node => node.type === "ProblemMessage").props.error.cause.message, "Version conflict");
+  const reloadBtn = view.elements(problem).find(node => node.type === "button");
   reloadBtn.props.onClick();
   await settle();
   view.render();

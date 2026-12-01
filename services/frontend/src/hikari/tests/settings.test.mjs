@@ -25,8 +25,14 @@ async function settingsApi(response = { ok: true }, data = { models: [] }, error
   })
   const models = await load('../data/models.ts')
   await models.link(() => assert.fail('models.ts has no imports'))
+  const kadanApi = await load('../../kadan/api.ts')
+  await kadanApi.link(() => assert.fail('kadan/api.ts has no runtime imports'))
+  const problem = await load('../../kadan/problem.ts')
+  await problem.link(() => assert.fail('problem.ts has no imports'))
   const module = await load('../api/settings.ts')
-  await module.link(specifier => ({ './generated/sdk.gen': sdk, '../data/models': models })[specifier])
+  await module.link(specifier => ({
+    './generated/sdk.gen': sdk, '../data/models': models, '../../kadan/api': kadanApi, '../../kadan/problem': problem,
+  })[specifier])
   await module.evaluate()
   const capabilities = models.namespace.capabilities
   const rows = overrides => capabilities.map(capability => ({
@@ -128,11 +134,13 @@ test('the shared Inkling language checkpoint can be explicitly downloaded after 
 
 test('API details and missing responses become actionable errors', async () => {
   const rejected = await settingsApi({ ok: false, status: 409 }, null, { detail: 'Already downloading' })
-  await assert.rejects(rejected.api.fetchModels(new AbortController().signal), /Already downloading/)
+  await assert.rejects(rejected.api.fetchModels(new AbortController().signal), error => error.name === 'ApiError'
+    && error.status === 409 && /Already downloading/.test(error.message))
   const failed = await settingsApi({ ok: false, status: 503 }, null)
   await assert.rejects(failed.api.downloadModels(failed.rows({ 'qwen3-asr-1.7b': checkpoint('qwen3-asr-1.7b') }), true, new AbortController().signal), /HTTP 503/)
   const offline = await settingsApi(null, null)
-  await assert.rejects(offline.api.fetchModels(new AbortController().signal), /Cannot reach the settings API/)
+  await assert.rejects(offline.api.fetchModels(new AbortController().signal), error => error.status === 0
+    && /Cannot reach the settings API/.test(error.message))
 })
 
 test('speech to text uses fixed Qwen3-ASR 1.7B checkpoint and requires acknowledged download', async () => {

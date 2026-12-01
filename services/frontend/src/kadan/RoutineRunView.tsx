@@ -7,11 +7,12 @@ import {
   ChevronRight,
   HeartPulse,
   MessageSquare,
-  RotateCw,
   Square,
   Wrench,
 } from "lucide-react";
 import Markdown from "./Markdown";
+import { describeProblem, isRetryable, retryable } from "./problem";
+import ProblemMessage from "./ProblemMessage";
 import {
   acknowledgeRoutineRun,
   formatAuditToolName,
@@ -156,7 +157,7 @@ export default function RoutineRunView({
 }: Props) {
   const [detail, setDetail] = useState<RoutineRunDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [stopping, setStopping] = useState(false);
   const [reloadCount, setReloadCount] = useState(0);
   const acknowledgedRef = useRef<string | null>(null);
@@ -214,12 +215,8 @@ export default function RoutineRunView({
         }
       } catch (err) {
         if (!cancelled) {
-          const message = (err as Error).message || "Could not load this run.";
-          setError(
-            wasActive
-              ? `Live updates paused: ${message} Retrying automatically.`
-              : message,
-          );
+          const problem = describeProblem(err, { item: "run" });
+          setError(wasActive ? { message: `${problem.message} Trying again…`, detail: problem.detail } : err);
           setLoading(false);
           if (wasActive) {
             consecutiveErrors += 1;
@@ -257,7 +254,7 @@ export default function RoutineRunView({
       );
       onChanged();
     } catch (err) {
-      setError((err as Error).message || "Could not stop this run.");
+      setError(retryable(err, () => void handleStop()));
     } finally {
       setStopping(false);
     }
@@ -280,18 +277,11 @@ export default function RoutineRunView({
     return (
       <div className="center-empty">
         <h2>Could not open this run</h2>
-        <p className="center-hint">{error || "This run record could not be found."}</p>
-        <button
-          type="button"
-          className="primary"
-          onClick={() => {
+        <ProblemMessage error={error || "This run record could not be found."} about={{ item: "run" }}
+          onRetry={() => {
             setLoading(true);
             setReloadCount((n) => n + 1);
-          }}
-        >
-          <RotateCw size={15} />
-          Try again
-        </button>
+          }} />
       </div>
     );
   }
@@ -360,18 +350,8 @@ export default function RoutineRunView({
 
       <div className="routine-view-body">
         <div className="routine-view-inner">
-          {error && (
-            <div className="banner inline" role="alert">
-              <span>{error}</span>
-              <button
-                type="button"
-                onClick={() => setReloadCount((n) => n + 1)}
-              >
-                <RotateCw size={14} aria-hidden="true" />
-                Retry
-              </button>
-            </div>
-          )}
+          <ProblemMessage error={error} about={{ item: "run" }}
+            onRetry={isRetryable(error) ? undefined : () => setReloadCount((n) => n + 1)} />
 
           {detail.status === "failed" && (
             <div className="routine-failure-banner" role="alert">
@@ -382,7 +362,7 @@ export default function RoutineRunView({
               <p>{detail.error || "An unexpected problem stopped this run."}</p>
               {detail.error_details && detail.error_details !== detail.error && (
                 <details className="routine-failure-details">
-                  <summary>Show details</summary>
+                  <summary>Details</summary>
                   <pre className="work-code-block">{detail.error_details}</pre>
                 </details>
               )}

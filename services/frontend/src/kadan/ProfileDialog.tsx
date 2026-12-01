@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Palette } from "lucide-react";
 import PetAvatar from "./PetAvatar";
+import ProblemMessage from "./ProblemMessage";
 import { usePetRefSheet } from "./PetContext";
 import { saveProfile, USER_SEED, type UserProfile } from "./profile";
 
@@ -19,7 +20,7 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, o
   const sheet = usePetRefSheet(profile.pet);
   const [name, setName] = useState(profile.display_name);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [stale, setStale] = useState(false);
 
   useEffect(() => {
@@ -47,7 +48,7 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, o
       onClose();
     } catch (e) {
       if (!active.current) return;
-      setError(`${(e as Error).message} Reload your profile, then try again.`);
+      setError(e);
       setStale(true);
     } finally {
       if (active.current) setBusy(false);
@@ -62,7 +63,7 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, o
       setStale(false);
       setError("");
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(e);
     } finally {
       if (active.current) setBusy(false);
     }
@@ -86,7 +87,7 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, o
             onChange={(event) => setName(event.target.value)} />
         </label>
         <p className="field-hint">Shown on your Group Chat messages so agents know who is talking.</p>
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} />
         {stale && <button type="button" disabled={busy} onClick={() => void reload()}>Reload profile</button>}
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={close}>Cancel</button>

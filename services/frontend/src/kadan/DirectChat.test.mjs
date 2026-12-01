@@ -72,6 +72,8 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
     "./Pet.tsx": { default: "Pet", useMood: (base) => [base, () => {}] },
     "./PetContext": { usePetRefJob: () => null, usePetRefSheet: () => ({ url: "/default.png", version: 2, pixelated: true }) },
     "./PetEditor": { default: "PetEditor" },
+    "./ProblemMessage": { default: "ProblemMessage" },
+    "./problem": { isRetryable: () => false, PlainError: class extends Error {}, retryable: (cause, retry) => ({ cause, retry }) },
     "./uuid": { randomUuid: () => "00000000-0000-0000-0000-000000000099" },
     "./voiceInput": { microphoneUnavailable: () => null, VoiceInput: class {} },
   };

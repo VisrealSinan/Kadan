@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
+import * as problem from "./problem.ts";
 
 const state = [];
 const reactUrl = `data:text/javascript,${encodeURIComponent("export const state = []; export const useState = value => [value, next => state.push(next)];")}`;
@@ -119,6 +120,8 @@ test("Chat passes saved history to export while its draft and optimistic outgoin
     "./Composer": { default: "Composer", readiness: () => ({ chat: true, storage: true }) },
     "./Pet.tsx": { default: "Pet", useMood: () => ["idle", () => {}] },
     "./attachments": { ChatAttachments: class { entries = []; } },
+    "./ProblemMessage": { default: "ProblemMessage" },
+    "./problem": problem,
     "./SaveChatResult": {},
     "./AgentCard": {}, "./ChatExport.tsx": { default: "ChatExport" },
     "./presence": {}, "./PetContext": { useAgentPet: () => null },

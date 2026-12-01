@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { agentPath, api } from "./api";
+import ProblemMessage from "./ProblemMessage";
 import type { Agent } from "./types";
 
 interface Props {
@@ -15,7 +16,7 @@ export default function RenameAgent({ agent, onUpdated, onClose }: Props) {
   const [name, setName] = useState(agent.name);
   const [expectedName, setExpectedName] = useState(agent.name);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [needsReload, setNeedsReload] = useState(false);
 
   useEffect(() => {
@@ -45,7 +46,7 @@ export default function RenameAgent({ agent, onUpdated, onClose }: Props) {
       onClose();
     } catch (e) {
       if (!active.current) return;
-      setError(`${(e as Error).message} Reload the current name before trying again.`);
+      setError(e);
       setNeedsReload(true);
     } finally {
       pending.current = false;
@@ -65,7 +66,7 @@ export default function RenameAgent({ agent, onUpdated, onClose }: Props) {
       setNeedsReload(false);
       setError("");
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(e);
     } finally {
       pending.current = false;
       if (active.current) setBusy(false);
@@ -87,7 +88,7 @@ export default function RenameAgent({ agent, onUpdated, onClose }: Props) {
           <input readOnly value={agent.key} />
         </label>
         {expectedName !== name.trim() && <p className="field-hint">Saved name: {expectedName}</p>}
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} />
         {needsReload && <button type="button" disabled={busy} onClick={() => void reload()}>
           Reload current name
         </button>}

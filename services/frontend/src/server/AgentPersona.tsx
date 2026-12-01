@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Markdown from "../kadan/Markdown";
+import ProblemMessage from "../kadan/ProblemMessage";
 import type { Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
 
@@ -14,7 +15,7 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
   const [markdown, setMarkdown] = useState("");
   const [versions, setVersions] = useState<Version[]>([]);
   const [viewing, setViewing] = useState<Version | null>(null);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
   const action = useAction();
@@ -31,7 +32,7 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
           setVersions([...rows].sort((a, b) => b.version - a.version));
         }
       })
-      .catch((failure) => !controller.signal.aborted && setLoadError((failure as Error).message));
+      .catch((failure) => !controller.signal.aborted && setLoadError(failure));
     return () => controller.abort();
   }, [agent.key, refresh]);
 
@@ -45,7 +46,7 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
         The persona describes who {agent.name} is and how {agent.name} should talk and work with you. {agent.name} can
         also update it while you chat.
       </p>
-      {loadError && <p className="error" role="alert">{loadError}</p>}
+      <ProblemMessage error={loadError} onRetry={() => setRefresh((value) => value + 1)} />
       {notice && <div className="banner srv-banner" role="status"><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
       <section className="srv-card srv-editor">
         <label>
@@ -53,9 +54,10 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
           <textarea rows={14} value={markdown} disabled={action.busy} onChange={(event) => setMarkdown(event.target.value)} />
         </label>
         {persona && <p className="field-hint">Last saved {formatWhen(persona.updated_at)}. Changes apply to {agent.name}’s next reply.</p>}
-        {action.error && <p className="error" role="alert">{action.error} Your text is kept here; reload to see the saved persona.</p>}
+        <ProblemMessage error={action.error} />
+        {Boolean(action.error) && <p className="field-hint">Your text is kept here. Reload to see the saved persona.</p>}
         <div className="form-actions srv-editor-actions">
-          {action.error && <button disabled={action.busy} onClick={() => { action.setError(""); setRefresh((value) => value + 1); }}>Reload</button>}
+          {Boolean(action.error) && <button disabled={action.busy} onClick={() => { action.setError(""); setRefresh((value) => value + 1); }}>Reload</button>}
           <span className="srv-spacer" />
           <button disabled={action.busy || !changed} onClick={() => setMarkdown(persona?.markdown ?? "")}>Undo changes</button>
           <button className="primary" disabled={action.busy || !changed || !markdown.trim()} onClick={() => void action.run(async () => {

@@ -16,6 +16,22 @@ function load(file, modules = {}, globals = {}) {
 const settings = load("../hikari/api/settings.ts", { "../data/models": load("../hikari/data/models.ts") });
 const abilities = load("./abilities.ts", { "../hikari/api/settings": settings });
 const historyHelpers = load("./history.ts");
+const problemJsx = (type, props) => ({ type, props });
+const problemModule = load("../kadan/problem.ts");
+const problemMessage = load("../kadan/ProblemMessage.tsx", {
+  "./problem": problemModule,
+  "lucide-react": { X: "X" },
+  "react/jsx-runtime": { jsx: problemJsx, jsxs: problemJsx },
+});
+
+/** Render function components (such as ProblemMessage) so their markup can be searched. */
+function expand(node) {
+  if (!node || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map(expand);
+  if (typeof node.type === "function") return expand(node.type(node.props));
+  if (!node.props || !("children" in node.props)) return node;
+  return { ...node, props: { ...node.props, children: expand(node.props.children) } };
+}
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const model = (status, extra = {}) => ({
@@ -132,6 +148,7 @@ test("AgentHistory asks with the confirmation dialog before deleting and updates
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "../kadan/ConfirmDialog": { default: "ConfirmDialog" },
+    "../kadan/ProblemMessage": problemMessage,
     "./history": historyHelpers,
     "./api": {
       formatWhen: () => "",
@@ -209,7 +226,7 @@ test("AgentHistory asks with the confirmation dialog before deleting and updates
   assert.match(textContent(tree), /No messages in this chat\./);
 });
 
-test("AgentHistory shows an inline Reload button on delete conflict and reloads when clicked", async () => {
+test("AgentHistory shows the problem with Try again on delete conflict and reloads when clicked", async () => {
   const first = { id: "first", role: "user", content: "Hi", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
   const original = {
     id: "chat", kind: "conversation", title: "Chat", markdown: "", parent_id: null,
@@ -230,6 +247,7 @@ test("AgentHistory shows an inline Reload button on delete conflict and reloads 
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "../kadan/ConfirmDialog": { default: "ConfirmDialog" },
+    "../kadan/ProblemMessage": problemMessage,
     "./history": historyHelpers,
     "./api": {
       formatWhen: () => "",
@@ -240,14 +258,14 @@ test("AgentHistory shows an inline Reload button on delete conflict and reloads 
         setError: (next) => { actionError = next; },
         run: (work) => {
           pending = work().catch((err) => {
-            actionError = err.message;
+            actionError = err;
             return undefined;
           });
           return pending;
         },
       }),
       async sendJson() {
-        throw new Error("This item changed. Reload it before saving again.");
+        throw Object.assign(new Error("Resource version conflict"), { name: "ApiError", status: 409 });
       },
     },
   });
@@ -264,12 +282,13 @@ test("AgentHistory shows an inline Reload button on delete conflict and reloads 
   await findNodes(tree, (n) => n.type === "ConfirmDialog")[0].props.onConfirm();
   await flushAsync();
 
-  tree = render();
+  tree = expand(render());
   const [li] = findNodes(tree, (n) => n.type === "li");
   const [alert] = findNodes(li, (n) => n.props?.role === "alert");
   assert.ok(alert);
-  assert.match(textContent(alert), /Reload it before saving again/);
-  const [reloadBtn] = findNodes(alert, (n) => n.type === "button" && textContent(n) === "Reload");
+  assert.match(textContent(alert), /This was changed somewhere else\./);
+  assert.match(textContent(findNodes(alert, (n) => n.type === "details")[0]), /Resource version conflict \(error 409\)/);
+  const [reloadBtn] = findNodes(alert, (n) => n.type === "button" && textContent(n) === "Try again");
   assert.ok(reloadBtn);
 
   reloadBtn.props.onClick();

@@ -20,7 +20,7 @@ export interface PetJsonInfo {
 export type PetPackage<F = File> =
   | { kind: "zip"; files: F[]; zip: F }
   | { kind: "files"; files: F[]; sheet: F; manifest: F | null; info: PetJsonInfo | null }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; detail?: string };
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const dirname = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));

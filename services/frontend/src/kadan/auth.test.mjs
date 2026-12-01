@@ -132,3 +132,15 @@ test("auth helpers call the expected owner auth endpoints and emit auth-changed"
     5,
   );
 });
+
+test("password problems get plain wording instead of the generic sign-in sentence", () => {
+  const { describePasswordProblem } = loadTs("./auth.ts", { "./api": {} });
+  const wrong = Object.assign(new Error("Incorrect password. Try again."), { status: 401, code: "invalid_credentials" });
+  assert.deepEqual(JSON.parse(JSON.stringify(describePasswordProblem(wrong))), {
+    message: "Wrong password. Try again.", detail: "Incorrect password. Try again.",
+  });
+  const limited = Object.assign(new Error("Too many"), { status: 429, code: "rate_limited" });
+  assert.equal(describePasswordProblem(limited).message, "Too many tries. Wait a few minutes, then try again.");
+  const other = Object.assign(new Error("boom"), { status: 500 });
+  assert.equal(describePasswordProblem(other), other);
+});

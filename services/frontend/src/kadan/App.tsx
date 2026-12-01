@@ -50,6 +50,8 @@ import {
 } from "./routines";
 import { PetContext, usePetRefJob } from "./PetContext";
 import ProfileDialog from "./ProfileDialog";
+import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
+import { describeProblem, hasProblem } from "./problem";
 import { useChatUnread, useDirectChats, useGroupChatSummary, useNavPreviews, useProfile } from "./community";
 import { saveProfile } from "./profile";
 
@@ -78,8 +80,8 @@ export default function App() {
     return hashThread ? { name: "work-thread", threadId: hashThread } : { name: "chat" };
   });
   const [status, setStatus] = useState<Status | null>(null);
-  const [error, setError] = useState("");
-  const [petError, setPetError] = useState<{ key: string; message: string } | null>(null);
+  const [error, setError] = useState<unknown>("");
+  const [petError, setPetError] = useState<{ key: string; error: unknown } | null>(null);
   const [petRetry, setPetRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -158,7 +160,7 @@ export default function App() {
       setPetError(null);
       return true;
     } catch (error) {
-      if (reportError && isCurrent()) setPetError({ key: agentKey, message: `Could not load the selected pet: ${(error as Error).message}` });
+      if (reportError && isCurrent()) setPetError({ key: agentKey, error });
       throw error;
     }
   }, []);
@@ -225,7 +227,7 @@ export default function App() {
           } catch (err) {
             if (active) {
               setUpdateNotice("");
-              setError((err as Error).message);
+              setError(err);
             }
           }
         }
@@ -300,7 +302,7 @@ export default function App() {
       if (!first) setLoading(false);
     } catch (e) {
       if (revision === refreshRevision.current) {
-        setError((e as Error).message);
+        setError(e);
         setLoading(false);
       }
     }
@@ -459,7 +461,7 @@ export default function App() {
       })
       .catch((e) => {
         if (isCurrent()) {
-          setError(e.message);
+          setError(e);
           setLoading(false);
         }
       });
@@ -481,7 +483,7 @@ export default function App() {
         setResourceOwner(key);
       })
       .catch((e) => {
-        if (isCurrent()) setError(e.message);
+        if (isCurrent()) setError(e);
       })
       .finally(() => {
         if (isCurrent()) setLoading(false);
@@ -687,24 +689,13 @@ export default function App() {
             {updateNotice}
           </div>
         )}
-        {error && (
-          <div className="banner" role="alert">
-            {error}
-            {desktopMode && (
-              <button onClick={() => setServerSettingsOpen(true)}>
-                Server settings
-              </button>
-            )}
-            <button disabled={disabled} onClick={() => void refreshAgent()}>
-              Retry
-            </button>
-          </div>
+        {key && (
+          <ProblemMessage error={error} onRetry={() => void refreshAgent()} retrying={disabled}
+            actions={desktopMode && <button type="button" onClick={() => setServerSettingsOpen(true)}>Server settings</button>} />
         )}
         {petError?.key === key && (
-          <div className="banner" role="alert">
-            {petError.message}
-            <button onClick={() => setPetRetry((revision) => revision + 1)}>Retry</button>
-          </div>
+          <ProblemMessage error={petError.error} about={{ item: "pet" }}
+            onRetry={() => setPetRetry((revision) => revision + 1)} />
         )}
         {loading && !key ? (
           <div className="center-empty" role="status">
@@ -718,13 +709,17 @@ export default function App() {
         ) : !key ? (
           <div className="center-empty">
             <Pet sheet={agentPet("kadan")} state="waiting" size={144} look grounded className="hero-pet" />
-            <h2>{error ? "Could not reach Kadan Server" : "Setting up your agent"}</h2>
-            <p className="center-hint">
-              {error ? "Check your server connection and try again." : "Connecting to your server…"}
-            </p>
+            <h2>{hasProblem(error) ? describeProblem(error).message : "Setting up your agent"}</h2>
+            {!hasProblem(error) && <p className="center-hint">Connecting…</p>}
             <button className="primary" onClick={() => void refreshAgent()}>
-              Retry
+              Try again
             </button>
+            {hasProblem(error) && desktopMode && (
+              <button className="text-link" onClick={() => setServerSettingsOpen(true)}>
+                Server settings
+              </button>
+            )}
+            {hasProblem(error) && <ProblemDetails detail={describeProblem(error).detail} />}
           </div>
         ) : page.name === "direct" ? (
           <DirectChat

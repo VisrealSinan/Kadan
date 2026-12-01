@@ -47,6 +47,7 @@ function openDialog(props = {}) {
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "./confirmLabels": labels,
+    "./ProblemMessage": { default: function ProblemMessage() {} },
   });
   const allProps = {
     title: 'Remove "Kadan"?',
@@ -137,12 +138,14 @@ test("a sync action closes the dialog", async () => {
 });
 
 test("a failed action keeps the dialog open with the problem", async () => {
-  const view = openDialog({ busyLabel: "Signing out…", onConfirm: async () => { throw new Error("Can't connect to Kadan."); } });
+  const failure = new Error("connection refused");
+  const view = openDialog({ busyLabel: "Signing out…", onConfirm: async () => { throw failure; } });
   view.submit();
   await settle();
   view.render();
   assert.equal(view.closed(), 0);
-  assert.equal(view.elements().find(node => node.props?.role === "alert").props.children, "Can't connect to Kadan.");
+  const problem = view.elements().find(node => node.type?.name === "ProblemMessage");
+  assert.equal(problem.props.error, failure);
   assert.equal(view.buttons()[1].props.children, "Remove");
 });
 

@@ -3,6 +3,21 @@ import { api } from "./api";
 export const AUTH_REQUIRED_EVENT = "kadan:auth-required";
 export const AUTH_CHANGED_EVENT = "kadan:auth-changed";
 
+/**
+ * Plain wording for password problems the generic sentences would get wrong (a wrong password is a
+ * 401 but must not say "Sign in again."). Anything else is returned unchanged for `ProblemMessage`.
+ */
+export function describePasswordProblem(error: unknown): unknown {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  const detail = typeof error === "object" && error !== null ? String((error as { message?: unknown }).message ?? "") : "";
+  const plain = (message: string) => (detail ? { message, detail } : { message });
+  if (code === "invalid_credentials") return plain("Wrong password. Try again.");
+  if (code === "rate_limited") return plain("Too many tries. Wait a few minutes, then try again.");
+  if (code === "auth_not_configured") return plain("Set up a Kadan password on the computer running Kadan first.");
+  if (code === "local_only") return plain("You can only set up a Kadan password on the computer running Kadan.");
+  return error;
+}
+
 export interface OwnerAuthStatus {
   configured: boolean;
   authenticated: boolean;

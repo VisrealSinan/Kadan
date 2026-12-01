@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, KeyRound, Laptop, LogOut, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
 import ConfirmDialog from "./ConfirmDialog";
+import ProblemMessage from "./ProblemMessage";
+import { retryable } from "./problem";
 import TailscaleSetupSection from "./TailscaleSetupSection";
 import {
   changeOwnerPassword,
   deleteOwnerPassword,
+  describePasswordProblem,
   formatSessionWhen,
   getAuthStatus,
   listOwnerSessions,
@@ -34,7 +37,7 @@ export default function RemoteAccessSettings({
   const [sessions, setSessions] = useState<OwnerSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
 
   // Setup / change password form state
@@ -65,7 +68,7 @@ export default function RemoteAccessSettings({
       }
       setError("");
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void refresh()));
     } finally {
       setLoading(false);
     }
@@ -104,7 +107,7 @@ export default function RemoteAccessSettings({
       setNotice("Owner password saved. Remote devices now sign in with this password.");
       await refresh();
     } catch (err) {
-      setError((err as Error).message);
+      setError(describePasswordProblem(err));
     } finally {
       setBusy(false);
     }
@@ -143,7 +146,7 @@ export default function RemoteAccessSettings({
       );
       await refresh();
     } catch (err) {
-      setError((err as Error).message);
+      setError(describePasswordProblem(err));
     } finally {
       setBusy(false);
     }
@@ -159,7 +162,7 @@ export default function RemoteAccessSettings({
       setNotice("Owner password removed. Remote devices can no longer sign in until you set a new one.");
       await refresh();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleRemovePassword()));
     } finally {
       setBusy(false);
     }
@@ -178,7 +181,7 @@ export default function RemoteAccessSettings({
       setNotice(`Signed out ${session.label}.`);
       await refresh();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleRevokeSession(session)));
     } finally {
       setBusy(false);
     }
@@ -201,7 +204,7 @@ export default function RemoteAccessSettings({
       );
       await refresh();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleRevokeAll(keepCurrent)));
     } finally {
       setBusy(false);
     }
@@ -213,7 +216,7 @@ export default function RemoteAccessSettings({
     try {
       await logoutOwner();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleSignOutHere()));
       setBusy(false);
     }
   }
@@ -263,11 +266,7 @@ export default function RemoteAccessSettings({
         </p>
       )}
 
-      {error && (
-        <div className="banner" role="alert">
-          {error}
-        </div>
-      )}
+      <ProblemMessage error={error} onDismiss={() => setError("")} />
       {notice && (
         <div className="remote-access-notice" role="status">
           {notice}

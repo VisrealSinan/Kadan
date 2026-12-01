@@ -25,6 +25,8 @@ import ConfirmDialog from "./ConfirmDialog";
 import FolderPickerDialog from "./FolderPickerDialog";
 import Markdown from "./Markdown";
 import ModelPicker from "./ModelPicker";
+import { retryable } from "./problem";
+import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
@@ -361,7 +363,7 @@ export default function WorkThreadView({
   const [selectedModelKey, setSelectedModelKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [draft, setDraft] = useState("");
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [customSnooze, setCustomSnooze] = useState("");
@@ -376,6 +378,7 @@ export default function WorkThreadView({
   const [machines, setMachines] = useState<WorkMachine[]>([]);
   const [folderDialogMachineId, setFolderDialogMachineId] = useState<string | undefined>(undefined);
   const [localDesktopMachineId, setLocalDesktopMachineId] = useState<string | null>(null);
+  const [setupAttempt, setSetupAttempt] = useState(0);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(
@@ -387,7 +390,7 @@ export default function WorkThreadView({
         setDetail(next);
         setError("");
       } catch (err) {
-        setError((err as Error).message);
+        setError(retryable(err, () => void load(false)));
       } finally {
         if (showSpinner) setLoading(false);
       }
@@ -443,7 +446,7 @@ export default function WorkThreadView({
           setError("");
         })
         .catch((err) => {
-          setError((err as Error).message);
+          setError(retryable(err, () => setSetupAttempt((n) => n + 1)));
         })
         .finally(() => setLoading(false));
       return;
@@ -456,7 +459,7 @@ export default function WorkThreadView({
     void getWorkSettings()
       .then((workSettings) => setDefaultPermissionMode(workSettings.default_permission_mode))
       .catch(() => {});
-  }, [isNew, load]);
+  }, [isNew, load, setupAttempt]);
 
   // Reactively fetch per-computer harness snapshot whenever the selected computer changes,
   // keeping the currently chosen harness selected even if unavailable on the target computer.
@@ -542,7 +545,7 @@ export default function WorkThreadView({
       writeStorage(LAST_PROJECT_KEY, created.id);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void addFolderPath(path, machineId)));
     } finally {
       setBusy(false);
     }
@@ -604,7 +607,7 @@ export default function WorkThreadView({
         onChanged();
         onThreadCreated?.(created.id);
       } catch (err) {
-        setError((err as Error).message);
+        setError(retryable(err, () => void handleSend(mode)));
       } finally {
         setBusy(false);
       }
@@ -627,7 +630,7 @@ export default function WorkThreadView({
       await load(false);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleSend(mode)));
     } finally {
       setBusy(false);
     }
@@ -642,7 +645,7 @@ export default function WorkThreadView({
       await load(false);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleInterrupt()));
     } finally {
       setBusy(false);
     }
@@ -661,7 +664,7 @@ export default function WorkThreadView({
       await load(false);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleOrganize(action, extra)));
     } finally {
       setBusy(false);
     }
@@ -676,7 +679,7 @@ export default function WorkThreadView({
       await load(false);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleRespond(requestId, response)));
     } finally {
       setBusy(false);
     }
@@ -714,7 +717,7 @@ export default function WorkThreadView({
       await load(false);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleHarnessOrModelChange(nextHarness, nextModel, nextOptions)));
     } finally {
       setBusy(false);
     }
@@ -741,7 +744,7 @@ export default function WorkThreadView({
       await load(false);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleToggleFullAccess()));
     } finally {
       setBusy(false);
     }
@@ -756,8 +759,9 @@ export default function WorkThreadView({
       setConfirmDelete(false);
       onDeleted();
     } catch (err) {
-      setError((err as Error).message);
+      // ConfirmDialog shows the problem and stays open.
       setBusy(false);
+      throw err;
     }
   }
 
@@ -777,8 +781,8 @@ export default function WorkThreadView({
   if (!isNew && !detail) {
     return (
       <div className="center-empty">
-        <h2>Could not open this thread</h2>
-        <p className="center-hint">{error || "It may have been deleted."}</p>
+        <h2>Could not open this task</h2>
+        <ProblemMessage error={error || "It may have been deleted."} about={{ item: "task" }} />
       </div>
     );
   }
@@ -806,7 +810,7 @@ export default function WorkThreadView({
         setEarlierActivity((prev) => mergeWorkActivity(older, prev));
       }
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleLoadEarlier()));
     } finally {
       setLoadingEarlier(false);
     }
@@ -1080,7 +1084,8 @@ export default function WorkThreadView({
         )}
         {currentHarness?.auth.login_method === "local" && currentHarness.auth.status !== "ready" ? (
           <span className="work-meta-item is-warn" role="status">
-            {currentHarness.auth.message}
+            {describeHarnessUnavailableOnMachine(currentHarness)}
+            <ProblemDetails detail={currentHarness.auth.message} />
           </span>
         ) : (
           currentHarness && (
@@ -1134,11 +1139,8 @@ export default function WorkThreadView({
   if (isNew) {
     return (
       <div className="work-thread-view is-new">
-        {error && (
-          <div className="banner" role="alert">
-            {error}
-          </div>
-        )}
+        <ProblemMessage className="work-problem" error={error} about={{ item: "task" }} retrying={busy}
+          onDismiss={() => setError("")} />
         <div className="work-new-stage">
           {newThreadHeader}
           <h1 className="work-new-title">
@@ -1305,11 +1307,8 @@ export default function WorkThreadView({
         </header>
       )}
 
-      {error && (
-        <div className="banner" role="alert">
-          {error}
-        </div>
-      )}
+      <ProblemMessage className="work-problem" error={error} about={{ item: "task" }} retrying={busy}
+        onDismiss={() => setError("")} />
 
       <div className="work-activity-feed">
         <div className="work-activity-inner">

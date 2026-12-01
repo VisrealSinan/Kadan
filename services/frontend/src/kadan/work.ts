@@ -453,7 +453,7 @@ export function describeHarnessUnavailableOnMachine(
   if (!harness || harness.auth.status === "ready") return null;
   const target = machineName ? ` on ${machineName}` : "";
   if (harness.auth.login_method === "local" || harness.id === "inkling") {
-    return harness.auth.message || `Inkling is not ready${target}.`;
+    return `${harness.display_name || "Inkling"} isn't ready yet${target}.`;
   }
   if (!harness.installed || harness.auth.status === "unavailable") {
     return `${harness.display_name} is not installed${target}.`;

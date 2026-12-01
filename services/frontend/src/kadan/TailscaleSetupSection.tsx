@@ -24,6 +24,8 @@ import {
   type TailscaleActivationKind,
   type TailscaleSharingMode,
 } from "./remoteAccess";
+import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
+import { retryable } from "./problem";
 
 interface Props {
   ownerPasswordConfigured: boolean;
@@ -39,7 +41,7 @@ export default function TailscaleSetupSection({
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyMode, setBusyMode] = useState<"login" | TailscaleSharingMode | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [waitingForSignIn, setWaitingForSignIn] = useState(false);
@@ -73,7 +75,7 @@ export default function TailscaleSetupSection({
       }
     } catch (err) {
       if (activeRef.current && !silent) {
-        setError((err as Error).message);
+        setError(retryable(err, () => void refresh(false)));
       }
     } finally {
       if (activeRef.current && !silent) setLoading(false);
@@ -110,14 +112,14 @@ export default function TailscaleSetupSection({
       if (result.auth_url) {
         setAuthUrl(result.auth_url);
         setWaitingForSignIn(true);
-        setNotice(result.message);
+        setNotice("Finish signing in to Tailscale in your browser.");
         window.open(result.auth_url, "_blank", "noopener,noreferrer");
       } else if (result.ok) {
         setWaitingForSignIn(false);
         setAuthUrl(null);
-        setNotice(result.message);
+        setNotice("Tailscale is connected.");
       } else {
-        setError(result.message);
+        setError(retryable({ message: "Something went wrong.", detail: result.message }, () => void handleStartSignIn()));
         if (result.activation_url) {
           setActivation({
             url: result.activation_url,
@@ -128,7 +130,7 @@ export default function TailscaleSetupSection({
         }
       }
     } catch (err) {
-      if (activeRef.current) setError((err as Error).message);
+      if (activeRef.current) setError(retryable(err, () => void handleStartSignIn()));
     } finally {
       if (activeRef.current) setBusyMode(null);
     }
@@ -144,7 +146,13 @@ export default function TailscaleSetupSection({
       if (!activeRef.current) return;
       setRemoteStatus(result.status);
       if (result.ok) {
-        setNotice(result.message);
+        setNotice(
+          mode === "tailnet"
+            ? "Private access is on."
+            : mode === "funnel"
+              ? "Public link is on."
+              : "Tailscale sharing is off.",
+        );
       } else if (result.activation_url) {
         setActivation({
           url: result.activation_url,
@@ -153,10 +161,10 @@ export default function TailscaleSetupSection({
           message: result.message,
         });
       } else {
-        setError(result.message);
+        setError(retryable({ message: "Something went wrong.", detail: result.message }, () => void handleSetSharing(mode)));
       }
     } catch (err) {
-      if (activeRef.current) setError((err as Error).message);
+      if (activeRef.current) setError(retryable(err, () => void handleSetSharing(mode)));
     } finally {
       if (activeRef.current) setBusyMode(null);
     }
@@ -207,11 +215,7 @@ export default function TailscaleSetupSection({
         devices and external apps like ChatGPT can reach Kadan without router setup.
       </p>
 
-      {error && (
-        <div className="banner" role="alert">
-          {error}
-        </div>
-      )}
+      <ProblemMessage error={error} />
       {notice && (
         <div className="remote-access-notice" role="status">
           {notice}
@@ -224,7 +228,12 @@ export default function TailscaleSetupSection({
             <AlertTriangle size={16} aria-hidden="true" />
             <strong>One-time step in Tailscale</strong>
           </div>
-          <p className="field-hint">{activation.message}</p>
+          <p className="field-hint">
+            {activation.retryMode
+              ? "Finish this step in your Tailscale account, then try again."
+              : "Finish this step in your Tailscale account, then check again."}
+          </p>
+          <ProblemDetails detail={activation.message} />
           <div className="remote-access-actions">
             <a
               className="button primary"
@@ -335,6 +344,7 @@ export default function TailscaleSetupSection({
                     <strong>{step.title}</strong>
                   </div>
                   <p className="field-hint">{step.detail}</p>
+                  <ProblemDetails detail={step.problemDetail} />
 
                   {step.id === "password" &&
                     !remoteStatus.owner_password_configured &&

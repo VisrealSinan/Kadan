@@ -73,6 +73,16 @@ function textOf(node) {
 
 const recorder = createApiRecorder();
 const routines = loadTs("./routines.ts", { "./api": recorder.module });
+const problem = loadTs("./problem.ts", {});
+const problemJsx = (type, props) => ({ type, props });
+const problemMocks = {
+  "./problem": problem,
+  "./ProblemMessage": loadTs("./ProblemMessage.tsx", {
+    "react/jsx-runtime": { jsx: problemJsx, jsxs: problemJsx },
+    "lucide-react": { X: "X" },
+    "./problem": problem,
+  }),
+};
 
 // ── Schedule Payload Construction & Round-trips ──────────────────────────────
 
@@ -506,6 +516,7 @@ test("RoutineDetailView renders schedule, instructions, recent runs, Edit and Ca
     "./api": recorder.module,
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./RoutineForm": { default: "RoutineForm" },
+    ...problemMocks,
     "./routines": apiMocks,
   }).default;
 
@@ -639,6 +650,7 @@ test("RoutineRunView renders audit transcript, View in chat, routine link, and a
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./Markdown": { default: "Markdown" },
+    ...problemMocks,
     "./routines": apiMocks,
   }).default;
 
@@ -697,6 +709,7 @@ test("RoutineForm submits plain-language recurring_fuzzy schedule with optional 
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    ...problemMocks,
     "./routines": routines,
   }).default;
 
@@ -801,6 +814,7 @@ test("RoutineDetailView shows a plain-language reload prompt on 409 version conf
     "./api": recorder.module,
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./RoutineForm": { default: "RoutineForm" },
+    ...problemMocks,
     "./routines": apiMocks,
   }).default;
 
@@ -981,6 +995,7 @@ test("RoutineRunView keeps live polling with retry on transient errors while a r
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./Markdown": { default: "Markdown" },
+    ...problemMocks,
     "./routines": {
       ...routines,
       getRoutineRun: async () => {
@@ -1028,9 +1043,9 @@ test("RoutineRunView keeps live polling with retry on transient errors while a r
   await timers.shift().cb();
   await new Promise(resolve => setImmediate(resolve));
   const errorTree = render();
-  assert.ok(textOf(errorTree).includes("Live updates paused"));
-  assert.ok(textOf(errorTree).includes("Temporary network hiccup"));
-  assert.ok(elements(errorTree).some(n => n.type === "button" && textOf(n).includes("Retry")));
+  assert.ok(textOf(errorTree).includes("Something went wrong. Trying again…"));
+  assert.ok(textOf(errorTree).includes("Temporary network hiccup"), "the original text stays under Details");
+  assert.ok(elements(errorTree).some(n => n.type === "button" && textOf(n) === "Try again"));
   assert.equal(timers.length, 1, "transient error during active run must still schedule automatic retry poll");
   assert.ok(timers[0].delay >= 3000, "backs off poll delay on consecutive errors");
 
@@ -1038,7 +1053,7 @@ test("RoutineRunView keeps live polling with retry on transient errors while a r
   await timers.shift().cb();
   await new Promise(resolve => setImmediate(resolve));
   const doneTree = render();
-  assert.equal(textOf(doneTree).includes("Live updates paused"), false);
+  assert.equal(textOf(doneTree).includes("Trying again…"), false);
   assert.ok(textOf(doneTree).includes("Done"));
   assert.equal(changedCalls, 1);
   assert.equal(timers.length, 0);
@@ -1110,6 +1125,7 @@ test("RoutineDetailView surfaces inline reload error and clears detail on 404 af
     "./api": recorder.module,
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./RoutineForm": { default: "RoutineForm" },
+    ...problemMocks,
     "./routines": apiMocks,
   }).default;
 
@@ -1152,7 +1168,8 @@ test("RoutineDetailView surfaces inline reload error and clears detail on 404 af
   await new Promise(resolve => setImmediate(resolve));
   tree = render();
   assert.ok(textOf(tree).includes("Could not open this routine"));
-  assert.ok(textOf(tree).includes("That routine could not be found."));
+  assert.ok(textOf(tree).includes("Can't find this routine."));
+  assert.ok(textOf(tree).includes("That routine could not be found."), "the original text stays under Details");
 });
 
 test("RoutineForm allows clearing and re-typing numeric inputs without snapping back", async () => {
@@ -1171,6 +1188,7 @@ test("RoutineForm allows clearing and re-typing numeric inputs without snapping 
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    ...problemMocks,
     "./routines": routines,
   }).default;
 

@@ -15,7 +15,6 @@ import {
   ArrowUp,
   CornerUpLeft,
   Mic,
-  RotateCw,
   Search,
   Square,
   X,
@@ -38,6 +37,8 @@ import {
   type GroupChatUserMessageResponse,
 } from "./groupChat";
 import Markdown from "./Markdown";
+import ProblemMessage from "./ProblemMessage";
+import { isRetryable, PlainError, retryable } from "./problem";
 import Pet, { useMood } from "./Pet.tsx";
 import { usePetRefJob, usePetRefSheet } from "./PetContext";
 import PetEditor from "./PetEditor";
@@ -169,7 +170,7 @@ export default function DirectChat({
   const [hasOlder, setHasOlder] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [draft, setDraft] = useState(() => {
     try {
       return sessionStorage.getItem(draftKey) || "";
@@ -188,7 +189,7 @@ export default function DirectChat({
   const [away, setAway] = useState(false);
   const [find, setFind] = useState({ open: false, query: "", messageId: "" });
   const [voice, setVoice] = useState<VoiceState | null>(null);
-  const [voiceError, setVoiceError] = useState("");
+  const [voiceError, setVoiceError] = useState<unknown>("");
 
   const activeRef = useRef(true);
   const listRef = useRef<HTMLDivElement>(null);
@@ -308,7 +309,7 @@ export default function DirectChat({
         setError("");
       } catch (e) {
         if (activeRef.current) {
-          setError(`Could not load chat: ${(e as Error).message}`);
+          setError(e);
         }
       } finally {
         if (activeRef.current && !silent) setLoading(false);
@@ -384,7 +385,7 @@ export default function DirectChat({
         return [...byId.values()].sort((a, b) => a.seq - b.seq);
       });
     } catch (e) {
-      if (activeRef.current) setError((e as Error).message);
+      if (activeRef.current) setError(retryable(e, () => void loadOlderMessages()));
     } finally {
       if (activeRef.current) setLoadingOlder(false);
     }
@@ -458,7 +459,7 @@ export default function DirectChat({
       if (activeRef.current) {
         react("failed", 2);
         setOutgoing(null);
-        setError(`Could not send message: ${(e as Error).message}`);
+        setError(retryable(e, () => void submitMessage(payload)));
       }
     } finally {
       if (activeRef.current) setSending(false);
@@ -504,7 +505,7 @@ export default function DirectChat({
       (text) => {
         const next = draftRef.current ? `${draftRef.current}\n${text}` : text;
         if (next.length > 16000) {
-          throw new Error(
+          throw new PlainError(
             "The transcript would exceed the message limit. Shorten the draft and try again.",
           );
         }
@@ -874,15 +875,8 @@ export default function DirectChat({
         </button>
       )}
 
-      {error && (
-        <div className="banner inline" role="alert">
-          {error}
-          <button type="button" disabled={sending} onClick={() => void refresh(false)}>
-            <RotateCw size={14} />
-            Reload
-          </button>
-        </div>
-      )}
+      <ProblemMessage error={error} about={{ item: "chat" }}
+        onRetry={isRetryable(error) ? undefined : () => void refresh(false)} retrying={sending} />
 
       {capBanner && (
         <div className="banner inline" role="status">
@@ -923,7 +917,7 @@ export default function DirectChat({
       )}
 
       <div className="composer-wrap">
-        {voiceError && <p role="alert">{voiceError}</p>}
+        <ProblemMessage error={voiceError} onDismiss={() => setVoiceError("")} />
         {voice && (
           <p role="status">
             {voice === "requesting"

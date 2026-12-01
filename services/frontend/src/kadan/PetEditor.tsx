@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Egg, FileArchive, FolderOpen, Plus, Sparkles, Upload, Wrench, X } from "lucide-react";
 import { agentPath, api, ApiError, upgradePet } from "./api";
+import { retryable } from "./problem";
+import ProblemMessage from "./ProblemMessage";
 import Pet, { agentPet } from "./Pet.tsx";
 import { petSheet, usePetImage } from "./PetContext";
 import PetStage, { animationLabel } from "./PetStage";
@@ -145,9 +147,9 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
   const [referenceMode, setReferenceMode] = useState<PetJob["reference_mode"]>(initialCreation?.reference_mode ?? "template_strips");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [pollError, setPollError] = useState("");
-  const [selectionError, setSelectionError] = useState("");
+  const [error, setError] = useState<unknown>("");
+  const [pollError, setPollError] = useState<unknown>("");
+  const [selectionError, setSelectionError] = useState<unknown>("");
   const [importPackage, setImportPackage] = useState<PetPackage | null>(null);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
   const [importName, setImportName] = useState("");
@@ -202,7 +204,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       }
       setPollError("");
     } catch (e) {
-      if (alive.current && revision === refreshRevision.current) setPollError((e as Error).message);
+      if (alive.current && revision === refreshRevision.current) setPollError(e);
     } finally {
       if (alive.current && revision === refreshRevision.current) setLoading(false);
     }
@@ -213,7 +215,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       await onRefreshSelection();
       if (alive.current) setSelectionError("");
     } catch (error) {
-      if (alive.current) setSelectionError((error as Error).message);
+      if (alive.current) setSelectionError(error);
     }
   }, [onRefreshSelection]);
 
@@ -256,8 +258,8 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     setView(job.id);
   }
 
-  async function create(event: React.FormEvent) {
-    event.preventDefault();
+  async function create(event?: React.FormEvent) {
+    event?.preventDefault();
     if (busy || !prompt.trim() || hasActive || revisionPending) return;
     setBusy(true);
     setError("");
@@ -269,7 +271,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       sessionStorage.removeItem(creationKey);
       if (alive.current) { setPrompt(""); setReferenceMode("template_strips"); }
     } catch (e) {
-      if (alive.current) setError((e as Error).message);
+      if (alive.current) setError(retryable(e, () => void create()));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -317,7 +319,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     } catch (e) {
       if (!current()) return;
       releaseImportSelection();
-      setImportPackage({ kind: "error", message: (e as Error).message || "Those files could not be read." });
+      setImportPackage({ kind: "error", message: "Those files could not be read.", detail: (e as Error).message || undefined });
     }
   }
 
@@ -331,8 +333,8 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     if (folderInput.current) folderInput.current.value = "";
   }
 
-  async function importPet(event: React.FormEvent) {
-    event.preventDefault();
+  async function importPet(event?: React.FormEvent) {
+    event?.preventDefault();
     if (busy || !importSelection.current?.ready || !importPackage || importPackage.kind === "error"
       || importSelection.current.package !== importPackage) return;
     // Reuse the id when retrying the same upload so an unconfirmed import is not duplicated.
@@ -352,7 +354,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       update(job);
     } catch (e) {
       if (e instanceof ApiError && e.status < 500) pendingImport.current = null;
-      if (alive.current) setError((e as Error).message);
+      if (alive.current) setError(retryable(e, () => void importPet()));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -365,7 +367,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     try {
       update(await api<PetJob>(`${path}/${encodeURIComponent(candidate.id)}/${action}`, {}));
     } catch (e) {
-      if (alive.current) setError((e as Error).message);
+      if (alive.current) setError(retryable(e, () => void changeJob(action)));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -407,7 +409,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
         if (alive.current) setRevisionPending(false);
         await refresh();
       }
-      if (alive.current) setError((e as Error).message);
+      if (alive.current) setError(e);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -421,7 +423,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       // App owns the request so reconciliation survives closing this editor.
       await onSelect(id);
     } catch (e) {
-      if (alive.current) setSelectionError((e as Error).message);
+      if (alive.current) setSelectionError(e);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -487,7 +489,9 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
           <input ref={folderInput} type="file" multiple hidden disabled={busy}
             onChange={(event) => void choosePackage(Array.from(event.target.files ?? [], (file) => ({ file, path: file.webkitRelativePath || file.name })))} />
         </div>
-        {importPackage?.kind === "error" && <p className="error" role="alert">{importPackage.message}</p>}
+        {importPackage?.kind === "error" && (
+          <ProblemMessage error={{ message: importPackage.message, detail: importPackage.detail }} />
+        )}
         {importPackage && importPackage.kind !== "error" && <>
           <div className="pet-import-files">
             <span>{importPackage.files.map((file) => file.name).join(" + ")}</span>
@@ -504,7 +508,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
               ? <p className="error" role="alert">This spritesheet is {importPreview.size}. Choose a pet image sized 1536 × 1872, 1536 × 2288, or 1536 × 6032.</p>
               : importSheet && <PetStage key={importSheet.url} sheet={importSheet} />}
         </>}
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} retrying={busy} />
         <div className="form-actions">
           <button className="primary" disabled={busy || loading || !importReady}>{busy ? "Importing…" : "Import pet"}</button>
         </div>
@@ -558,7 +562,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
           </div>
           <p className="field-hint">Creation continues when you close this window. Your current pet stays in use.</p>
         </div>}
-        {candidate.error && <p className="error">{candidate.error}</p>}
+        {candidate.error && <ProblemMessage error={{ message: "Something went wrong.", detail: candidate.error }} />}
         {candidate.status === "interrupted" && <p className="field-hint">Resume to continue from the saved artwork.</p>}
         {!active(candidate) && candidate.status !== "ready" && hasActive && <p className="field-hint">
           Another pet is being created. Resume this one after it finishes.
@@ -653,17 +657,13 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
           })}
         </nav>
         <div className="pet-main">
-          {error && !importErrorInline && <p className="error" role="alert">{error}</p>}
+          {!importErrorInline && <ProblemMessage error={error} retrying={busy} />}
           {revisionPending && <div className="banner" role="status">
             Checking whether the request was saved.
             <button disabled={busy} onClick={() => void submitRevision()}>Retry confirmation</button>
           </div>}
-          {selectionError && <div className="banner" role="alert">Could not confirm the selected pet: {selectionError}
-            <button disabled={busy} onClick={() => void refreshSelection()}>Retry</button>
-          </div>}
-          {pollError && <div className="banner" role="alert">Updates unavailable: {pollError}
-            <button onClick={() => void refresh()}>Retry</button>
-          </div>}
+          <ProblemMessage error={selectionError} onRetry={() => void refreshSelection()} retrying={busy} />
+          <ProblemMessage error={pollError} onRetry={() => void refresh()} />
           {view === NEW ? newPanel
             : view === DEFAULT_PET_VIEW ? defaultPetPanel
             : candidatePanel ?? (loading ? <p className="quiet" role="status">Loading pets…</p> : newPanel)}

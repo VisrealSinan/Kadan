@@ -4,6 +4,7 @@ import { Activity, Cpu, ExternalLink, Home, Settings } from "lucide-react";
 import PetAvatar from "../kadan/PetAvatar";
 import { PetContext, useAgentPet } from "../kadan/PetContext";
 import { agentHue } from "../kadan/pet";
+import ProblemMessage from "../kadan/ProblemMessage";
 import type { PetJob } from "../kadan/types";
 import { getJson, kadanPath, type Agent } from "./api";
 import ActivityPage from "./ActivityPage";
@@ -40,21 +41,23 @@ function AgentNavItem({ agent, current }: { agent: Agent; current: boolean }) {
 export default function ServerApp() {
   const { pathname } = useLocation();
   const [agent, setAgent] = useState<Agent | null>(null);
-  const [agentError, setAgentError] = useState("");
+  const [agentError, setAgentError] = useState<unknown>("");
   const [pet, setPet] = useState<PetJob | null>(null);
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     getJson<Agent[]>("/kadan/api/agents", controller.signal)
       .then(([first]) => {
         setAgent(first ?? null);
+        setAgentError("");
         if (first) return getJson<PetJob | null>(`${kadanPath(first.key)}/pet`, controller.signal).then(setPet);
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setAgentError((error as Error).message);
+        if (!controller.signal.aborted) setAgentError(error);
       });
     return () => controller.abort();
-  }, []);
+  }, [refresh]);
 
   const section = pathname.replace(/^\/server\/?/, "").split("/")[0];
   const hue = agent ? agentHue(agent.key) : 252;
@@ -84,7 +87,9 @@ export default function ServerApp() {
           )}
         </aside>
         <main id="main" className="srv-main" tabIndex={-1}>
-          {agentError && !agent && <div className="banner" role="alert">{agentError}</div>}
+          {!agent && (
+            <ProblemMessage error={agentError} about={{ item: "agent" }} onRetry={() => setRefresh((value) => value + 1)} />
+          )}
           <Routes>
             <Route index element={<HomePage agent={agent} />} />
             <Route path="models" element={<ModelsPage />} />

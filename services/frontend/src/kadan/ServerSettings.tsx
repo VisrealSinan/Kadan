@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Laptop, Plug, Server, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, Laptop, Plug, Server, Trash2 } from "lucide-react";
 import {
   getDesktopServerConfig,
   saveDesktopServerConfig,
@@ -10,6 +10,8 @@ import {
   type ServerTestResult,
 } from "./desktop";
 import ConfirmDialog from "./ConfirmDialog";
+import ProblemMessage from "./ProblemMessage";
+import { cantConnect, retryable } from "./problem";
 
 /** What the sidebar shows for where Kadan runs. */
 export function runLocationLabel(config: Pick<DesktopServerConfig, "mode" | "active_host">): string {
@@ -30,7 +32,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<ServerTestResult | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [confirmRemove, setConfirmRemove] = useState<SavedServer | null>(null);
 
   useEffect(() => {
@@ -42,7 +44,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
         setMode(loaded.mode ?? "host");
         setHost(loaded.mode === "connect" ? loaded.active_host : "");
       } catch (err) {
-        setError((err as Error).message);
+        setError(err);
       }
     })();
   }, []);
@@ -55,9 +57,10 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
     setTestResult(null);
     try {
       const result = await testDesktopServerConnection(trimmed);
-      setTestResult(result);
+      if (result.ok) setTestResult(result);
+      else setError(retryable({ message: cantConnect("that computer"), detail: result.message }, () => void runTest(trimmed)));
     } catch (err) {
-      setTestResult({ ok: false, message: (err as Error).message });
+      setError(retryable(err, () => void runTest(trimmed)));
     } finally {
       setTesting(false);
     }
@@ -77,7 +80,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
         onConnected(runLocationLabel(saved));
         onClose();
       } catch (err) {
-        setError((err as Error).message);
+        setError(err);
       } finally {
         setSaving(false);
       }
@@ -113,7 +116,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
       onConnected(runLocationLabel(saved));
       onClose();
     } catch (err) {
-      setError((err as Error).message);
+      setError(err);
     } finally {
       setSaving(false);
     }
@@ -130,7 +133,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
       });
       setConfig(saved);
     } catch (err) {
-      setError((err as Error).message);
+      setError(err);
     }
   }
 
@@ -196,11 +199,11 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
           />
         </label>
 
-        {testResult && (
-          <p className={testResult.ok ? "server-test-ok" : "error"} role="status">
-            {testResult.ok ? <CheckCircle2 size={15} /> : <XCircle size={15} />}
+        {testResult?.ok && (
+          <p className="server-test-ok" role="status">
+            <CheckCircle2 size={15} />
             <span>
-              {testResult.message}
+              Connected.
               {testResult.ok && testResult.version ? ` (v${testResult.version})` : ""}
               {testResult.ok && typeof testResult.latency_ms === "number"
                 ? ` · ${testResult.latency_ms} ms`
@@ -209,11 +212,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
           </p>
         )}
 
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
+        <ProblemMessage error={error} />
 
         {config && config.saved_servers.length > 0 && (
           <div className="saved-servers">
@@ -250,11 +249,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
         )}
 
         </>)}
-        {mode === "host" && error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
+        {mode === "host" && <ProblemMessage error={error} />}
 
         <div className="form-actions">
           {mode === "connect" && (

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { retryable } from "./problem";
 import RoutineForm, { type RoutineFormSubmitPayload } from "./RoutineForm";
 import { createRoutine, type RoutineView } from "./routines";
 
@@ -18,7 +19,7 @@ export default function NewRoutineView({
   onCreated,
 }: Props) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
 
   async function handleSubmit(payload: RoutineFormSubmitPayload) {
     setBusy(true);
@@ -32,7 +33,7 @@ export default function NewRoutineView({
       });
       onCreated(created);
     } catch (err) {
-      setError((err as Error).message || "Could not create this routine.");
+      setError(retryable(err, () => void handleSubmit(payload)));
     } finally {
       setBusy(false);
     }

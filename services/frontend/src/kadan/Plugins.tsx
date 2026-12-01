@@ -3,6 +3,8 @@ import { ArrowLeft, ArrowUpRight, Check, Plus, Search } from "lucide-react";
 import { api } from "./api";
 import ConfirmDialog from "./ConfirmDialog";
 import PluginIcon from "./PluginIcon";
+import { isRetryable, retryable } from "./problem";
+import ProblemMessage from "./ProblemMessage";
 import {
   statusLabel,
   T3_TOOL_GROUPS,
@@ -26,7 +28,7 @@ export default function Plugins({ agentName }: Props) {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const [pendingAuthUrl, setPendingAuthUrl] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<McpServer | null>(null);
@@ -80,7 +82,7 @@ export default function Plugins({ agentName }: Props) {
         setError("");
       }
     } catch (e) {
-      if (active.current) setError(`Could not load plugins: ${(e as Error).message}`);
+      if (active.current) setError(e);
     } finally {
       if (active.current) setLoading(false);
     }
@@ -168,7 +170,7 @@ export default function Plugins({ agentName }: Props) {
       if (active.current && message) setNotice(message);
       await refresh();
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(retryable(e, () => void run(action)));
     } finally {
       if (active.current) setBusy(false);
     }
@@ -251,7 +253,7 @@ export default function Plugins({ agentName }: Props) {
 
   const messages = (
     <>
-      {error && <p className="error" role="alert">{error}</p>}
+      <ProblemMessage error={error} onRetry={isRetryable(error) ? undefined : () => void refresh()} retrying={busy || loading} />
       {notice && <p className="plugin-notice" role="status">{notice}</p>}
       {pendingAuthUrl && !manualCallback && (
         <a className="text-link" href={pendingAuthUrl} target="_blank" rel="noreferrer">
@@ -393,7 +395,9 @@ export default function Plugins({ agentName }: Props) {
             <span className={`plugin-badge ${server.enabled ? server.status : "paused"}`}>{statusLabel(server)}</span>
           </header>
           {messages}
-          {!pendingAuthUrl && server.status_error && <p className="error">{server.status_error}</p>}
+          {!pendingAuthUrl && server.status_error && (
+            <ProblemMessage error={{ message: `Can't connect to ${server.name}.`, detail: server.status_error }} />
+          )}
           <div className="plugin-actions">
             {server.status !== "connected" && (
               <button className="primary" disabled={busy} onClick={() => void run(() => connect(server))}>

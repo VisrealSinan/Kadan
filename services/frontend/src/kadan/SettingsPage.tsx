@@ -13,7 +13,9 @@ import {
 } from "lucide-react";
 import ComputersSettings, { RemoveFolderDialog } from "./ComputersSettings";
 import FolderPickerDialog from "./FolderPickerDialog";
+import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProviderIcon from "./ProviderIcon";
+import { retryable } from "./problem";
 import RemoteAccessSettings from "./RemoteAccessSettings";
 import {
   getDesktopWorkComputer,
@@ -67,7 +69,7 @@ export default function SettingsPage({
   const [projects, setProjects] = useState<WorkProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [expandedSignIn, setExpandedSignIn] = useState<string | null>(null);
   const [signInInputs, setSignInInputs] = useState<Record<string, string>>({});
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
@@ -101,7 +103,7 @@ export default function SettingsPage({
       setDesktopComputer(localComp);
       setError("");
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void refresh()));
     } finally {
       setLoading(false);
     }
@@ -144,7 +146,7 @@ export default function SettingsPage({
       await refresh();
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void addFolderPath(path, machineId)));
     } finally {
       setBusy(false);
     }
@@ -187,7 +189,7 @@ export default function SettingsPage({
       await refresh();
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -201,7 +203,7 @@ export default function SettingsPage({
       await refresh();
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleRevokeMachine(machine)));
     } finally {
       setBusy(false);
     }
@@ -215,7 +217,7 @@ export default function SettingsPage({
       await refresh();
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleDeleteMachine(machine)));
     } finally {
       setBusy(false);
     }
@@ -230,7 +232,7 @@ export default function SettingsPage({
       });
       setDesktopComputer(updated);
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleToggleBackground(enabled)));
     } finally {
       setBusy(false);
     }
@@ -244,7 +246,7 @@ export default function SettingsPage({
       await refresh();
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleDeleteProject(project)));
     } finally {
       setBusy(false);
     }
@@ -263,7 +265,7 @@ export default function SettingsPage({
         window.open(auth.authorize_url, "_blank", "noopener,noreferrer");
       }
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleStartSignIn(harness)));
     } finally {
       setBusy(false);
     }
@@ -287,7 +289,7 @@ export default function SettingsPage({
         setExpandedSignIn(null);
       }
     } catch (err) {
-      setError((err as Error).message);
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -302,7 +304,7 @@ export default function SettingsPage({
         prev.map((item) => (item.id === harness.id ? { ...item, auth } : item)),
       );
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleSignOut(harness)));
     } finally {
       setBusy(false);
     }
@@ -317,7 +319,7 @@ export default function SettingsPage({
       setDefaultPermissionMode(updated.default_permission_mode);
       onChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(retryable(err, () => void handleDefaultPermissionModeChange(mode)));
     } finally {
       setBusy(false);
     }
@@ -347,11 +349,7 @@ export default function SettingsPage({
           </button>
         </header>
 
-        {error && (
-          <div className="banner" role="alert">
-            {error}
-          </div>
-        )}
+        <ProblemMessage error={error} onDismiss={() => setError("")} />
 
         <section className="page-card settings-card" aria-labelledby="assistants-title">
           <header className="settings-section-head">
@@ -458,7 +456,9 @@ export default function SettingsPage({
                   </div>
 
                   {isLocal && !isReady && harness.auth.message && (
-                    <p className="field-hint settings-row-note">{harness.auth.message}</p>
+                    <div className="field-hint settings-row-note">
+                      <ProblemDetails detail={harness.auth.message} />
+                    </div>
                   )}
 
                   {showSignInFlow && (

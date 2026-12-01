@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
+import * as problem from "./problem.ts";
 
 const source = ts.transpileModule(
   readFileSync(new URL("./Chat.tsx", import.meta.url), "utf8"),
@@ -61,6 +62,8 @@ function chat(chain, storageValues = {}) {
     "react-router": { Link: "Link" },
     "./Markdown": { default: "Markdown" },
     "./RequestReferences": { default: "RequestReferences" },
+    "./ProblemMessage": { default: "ProblemMessage" },
+    "./problem": problem,
     "./SaveChatResult": { default: "SaveChatResult" },
     "./ChatExport.tsx": { default: "ChatExport" },
     "./Activity": { default: "Activity" },

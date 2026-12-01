@@ -50,7 +50,8 @@ test("lost upload response is checked by the same ID before retry and confirmed 
   manager.add([file()]);
   requests[0].reject(new Error("connection lost"));
   await tick();
-  assert.match(manager.entries[0].error, /Upload unconfirmed/);
+  assert.equal(manager.entries[0].error, "Something went wrong. Retry checks the saved file first.");
+  assert.equal(manager.entries[0].detail, "connection lost");
   manager.retry("file-1");
   manager.retry("file-1");
   assert.equal(requests.length, 2);

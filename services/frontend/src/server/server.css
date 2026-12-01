@@ -666,18 +666,7 @@
   margin-inline-start: auto;
 }
 :root .srv-app .srv-history-error {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
   margin-top: 8px;
-  font-size: 13px;
-}
-:root .srv-app .srv-history-error .button {
-  min-height: 28px;
-  padding: 3px 12px;
-  font-size: 12.5px;
 }
 
 /* Activity */

@@ -72,6 +72,8 @@ function renderGroupChat({ stateValues = [], props = {}, desktop } = {}) {
     "./PetAvatar": { ParticipantAvatar: "ParticipantAvatar", UserAvatar: "UserAvatar" },
     "./PetContext": { useAgentPet: () => null, usePetRefJob: () => null },
     "./PetEditor": { default: "PetEditor" },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./profile": { USER_SEED: "kadan:user" },
     "./uuid": { randomUuid: () => "00000000-0000-0000-0000-000000000099" },

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { agentPath, api } from "./api";
+import ProblemMessage from "./ProblemMessage";
 import type { Agent } from "./types";
 
 interface Props {
@@ -32,7 +33,7 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
   const pending = useRef(false);
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const expected = `${agent.name} Delete`;
   const matched = confirmation.trim() === expected;
 
@@ -61,7 +62,7 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
       onDeleted();
       onClose();
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(e);
     } finally {
       pending.current = false;
       if (active.current) setBusy(false);
@@ -96,7 +97,7 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
             onChange={(event) => setConfirmation(event.target.value)}
           />
         </label>
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} />
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={close}>Cancel</button>
           <button className="danger-primary" disabled={busy || !matched}>

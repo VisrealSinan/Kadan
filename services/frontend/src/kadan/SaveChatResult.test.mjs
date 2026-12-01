@@ -23,6 +23,7 @@ function editor(disabled = false) {
       useRef(value) { const index = cursor++; return slots[index] ??= { current: value }; },
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
+    "./ProblemMessage": { default: "ProblemMessage" },
     "./api": {
       agentPath: key => `/agents/${key}`,
       api(path, body) {
@@ -95,7 +96,8 @@ test("uncertain save preserves the title and retry uses the same source identity
   view.reject(new Error("Storage unavailable"));
   await pending;
   view.render();
-  assert.match(text(view.find(node => node.props?.role === "alert")), /not confirmed/);
+  assert.equal(view.find(node => node.type === "ProblemMessage").props.error.message, "Storage unavailable");
+  assert.equal(view.find(node => node.type === "button" && node.props.type === "submit").props.children, "Retry save");
   assert.equal(view.find(node => node.type === "input").props.value, "My result");
   const retry = view.submit();
   assert.equal(view.calls[0].path, view.calls[1].path);

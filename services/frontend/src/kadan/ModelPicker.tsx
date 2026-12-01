@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Search, Settings, Star } from "lucide-react";
+import { ProblemDetails } from "./ProblemMessage";
 import ProviderIcon from "./ProviderIcon";
 import { usePopover } from "./popover";
 import {
@@ -338,8 +339,9 @@ export default function ModelPicker({
                       {machineName
                         ? (describeHarnessUnavailableOnMachine(railHarness, machineName) ??
                           `${railHarness.display_name} isn't ready yet.`)
-                        : `${railHarness.display_name} isn't ready yet. ${railHarness.auth.message || harnessAuthLabel(railHarness.auth, railHarness.installed)}`}
+                        : `${railHarness.display_name} isn't ready yet. ${harnessAuthLabel(railHarness.auth, railHarness.installed)}`}
                     </span>
+                    <ProblemDetails detail={railHarness.auth.message} />
                     {onOpenSettings && (
                       <button
                         type="button"

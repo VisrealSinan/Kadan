@@ -6,6 +6,7 @@ import ts from "typescript";
 import * as pet from "./pet.ts";
 import * as petImport from "./petImport.ts";
 import * as petCreation from "./petCreation.ts";
+import * as problem from "./problem.ts";
 
 const source = ts.transpileModule(
   readFileSync(new URL("./PetEditor.tsx", import.meta.url), "utf8"),
@@ -75,6 +76,8 @@ async function editor(t, jobs = []) {
       usePetImage: () => ({ ready: true, failed: false }),
     },
     "./uuid": { randomUuid: () => `import-${++uuid}` },
+    "./problem": problem,
+    "./ProblemMessage": { default: "ProblemMessage" },
     "./api": {
       async upgradePet(key, id, body) {
         requests.push({ key, id, body });
@@ -181,7 +184,12 @@ async function editor(t, jobs = []) {
     ready: () => !(button("Import pet") ?? button("Importing…")).props.disabled,
     preview: () => find(node => node.type === "PetStage")?.props.sheet.url,
     name: () => nameInput()?.props.value,
-    alerts: () => elements().filter(node => node.props?.role === "alert").map(node => node.props.children),
+    alerts: () => elements().flatMap(node => {
+      if (node.props?.role === "alert") return [node.props.children];
+      if (node.type !== "ProblemMessage" || !problem.hasProblem(node.props.error)) return [];
+      const shown = problem.describeProblem(node.props.error);
+      return [shown.detail ? `${shown.message} ${shown.detail}` : shown.message];
+    }),
     onSubmit: () => find(node => node.type === "form").props.onSubmit,
     async submit() { await find(node => node.type === "form").props.onSubmit(event); render(); },
     imports: () => requests.filter(request => request.path.endsWith("/imports")),
@@ -400,7 +408,7 @@ test("uncertain import retries retain their id and keep the upload error visible
   await view.flush();
   view.respondWith(Promise.reject(new Error("Upload response lost")));
   await view.submit();
-  assert.ok(view.alerts().includes("Upload response lost"));
+  assert.ok(view.alerts().some(alert => alert === "Something went wrong. Upload response lost"));
   view.respondWith(imported);
   await view.submit();
   assert.equal(view.imports().length, 2);
@@ -443,7 +451,7 @@ for (const outcome of ["success", "failure"]) {
       assert.equal(view.ready(), false);
     } else {
       assert.equal(view.name(), "Copper Fox");
-      assert.ok(view.alerts().includes("Upload response lost"));
+      assert.ok(view.alerts().some(alert => alert === "Something went wrong. Upload response lost"));
       assert.equal(view.ready(), true);
       assert.deepEqual(view.importControlsDisabled(), unlocked);
       view.clear();

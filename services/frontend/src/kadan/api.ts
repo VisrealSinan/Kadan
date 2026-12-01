@@ -16,19 +16,26 @@ export async function api<T>(
   body?: unknown,
   method = "POST",
 ): Promise<T> {
-  const response = await fetch(
-    `/kadan/api${path}`,
-    body === undefined
-      // A bodiless call is a read unless another method such as DELETE is named.
-      ? method === "POST" ? {} : { method }
-      : body instanceof FormData
-        ? { method, body }
-        : {
-            method,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-          },
-  );
+  let response: Response;
+  try {
+    response = await fetch(
+      `/kadan/api${path}`,
+      body === undefined
+        // A bodiless call is a read unless another method such as DELETE is named.
+        ? method === "POST" ? {} : { method }
+        : body instanceof FormData
+          ? { method, body }
+          : {
+              method,
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            },
+    );
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
+    // Status 0: Kadan could not be reached at all.
+    throw new ApiError((error as Error).message || "Network request failed", 0, "network");
+  }
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     const code = typeof error.code === "string" ? error.code : undefined;
@@ -42,7 +49,7 @@ export async function api<T>(
     throw new ApiError(
       typeof error.detail === "string"
         ? error.detail
-        : `Request failed (${response.status}).`,
+        : response.statusText || "Request failed",
       response.status,
       code,
     );

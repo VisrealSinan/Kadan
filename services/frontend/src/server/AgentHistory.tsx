@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import ConfirmDialog from "../kadan/ConfirmDialog";
 import Markdown from "../kadan/Markdown";
+import ProblemMessage from "../kadan/ProblemMessage";
 import type { ConversationSummary, Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
 import { buildDeleteMessagePayload } from "./history";
@@ -11,7 +12,7 @@ const PAGE = 50;
 export default function AgentHistory({ agent }: { agent: Agent }) {
   const [chat, setChat] = useState<Resource | null | undefined>(undefined);
   const [shown, setShown] = useState(PAGE);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [failedMessageId, setFailedMessageId] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -32,7 +33,7 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
         setFailedMessageId(null);
       })
       .catch((failure) => {
-        if (!controller.signal.aborted) setError((failure as Error).message);
+        if (!controller.signal.aborted) setError(failure);
       });
     return () => controller.abort();
   }, [agent.key, refresh]);
@@ -46,12 +47,7 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
   };
 
   if (error) {
-    return (
-      <div className="srv-history-error" role="alert">
-        <span className="error">{error}</span>
-        <button type="button" className="button" onClick={reload}>Reload</button>
-      </div>
-    );
+    return <ProblemMessage className="srv-history-error" error={error} about={{ item: "chat" }} onRetry={reload} />;
   }
   if (chat === undefined) return <p className="srv-loading">Loading chat history…</p>;
   if (!chat) return <p className="srv-empty">You and {agent.name} haven’t chatted yet.</p>;
@@ -81,11 +77,8 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
       <p className="field-hint">
         Your chat with {agent.name}. {visible.length} {visible.length === 1 ? "message" : "messages"}. To keep chatting, open the Kadan app.
       </p>
-      {action.error && !showInlineError && (
-        <div className="srv-history-error" role="alert">
-          <span className="error">{action.error}</span>
-          <button type="button" className="button" disabled={action.busy} onClick={reload}>Reload</button>
-        </div>
+      {!showInlineError && (
+        <ProblemMessage className="srv-history-error" error={action.error} onRetry={reload} retrying={action.busy} />
       )}
       {hidden > 0 && <button type="button" className="button srv-earlier" onClick={() => setShown((value) => value + PAGE)}>Show {Math.min(PAGE, hidden)} earlier messages</button>}
       <ol className="srv-history">
@@ -105,11 +98,8 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
               </button>
             </header>
             <Markdown>{message.content}</Markdown>
-            {action.error && failedMessageId === message.id && (
-              <div className="srv-history-error" role="alert">
-                <span className="error">{action.error}</span>
-                <button type="button" className="button" disabled={action.busy} onClick={reload}>Reload</button>
-              </div>
+            {failedMessageId === message.id && (
+              <ProblemMessage className="srv-history-error" error={action.error} onRetry={reload} retrying={action.busy} />
             )}
           </li>
         ))}

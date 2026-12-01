@@ -3,6 +3,8 @@ import { Check, Eye, Pencil, X } from "lucide-react";
 import { agentPath, api } from "./api";
 import ConfirmDialog from "./ConfirmDialog";
 import Markdown from "./Markdown";
+import ProblemMessage from "./ProblemMessage";
+import { retryable } from "./problem";
 import type { Resource } from "./types";
 
 interface Props {
@@ -23,7 +25,7 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
   const [mode, setMode] = useState<"write" | "preview">("write");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const [latest, setLatest] = useState<Resource | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -48,7 +50,7 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
       setSaved(value);
       setMarkdown(value?.markdown ?? "");
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(retryable(e, () => void loadInitial()));
     } finally {
       if (active.current) setLoading(false);
     }
@@ -80,7 +82,7 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
       setLatest(value);
       setNotice("Latest saved version loaded below. Your draft is unchanged.");
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(retryable(e, () => void reloadLatest()));
     } finally {
       pending.current = false;
       if (active.current) setSaving(false);
@@ -109,7 +111,7 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
       setLatest(null);
       setNotice("Saved");
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(retryable(e, () => void save()));
     } finally {
       pending.current = false;
       if (active.current) setSaving(false);
@@ -207,14 +209,14 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
           </div>
         )}
 
-        {error && (
-          <div role="alert" className="error">
-            <span>{error}</span>
+        {error ? (
+          <div className="persona-problem">
+            <ProblemMessage error={error} retrying={busy} />
             <button type="button" disabled={busy} onClick={() => void reloadLatest()}>
               Load latest for comparison
             </button>
           </div>
-        )}
+        ) : null}
 
         {latest && (
           <details open className="persona-modal-latest">

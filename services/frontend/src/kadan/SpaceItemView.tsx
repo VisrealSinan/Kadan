@@ -3,6 +3,8 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Download, Pencil } from "lucide-r
 import { agentPath, api } from "./api";
 import ConfirmDialog from "./ConfirmDialog";
 import Markdown from "./Markdown";
+import { retryable } from "./problem";
+import ProblemMessage from "./ProblemMessage";
 import { childrenOf, folderTrail, formatSize, itemDate, TYPE_LABEL } from "./spaceItems";
 import { ItemIcon, contentUrl } from "./SpaceIcon";
 import type { SpaceItem, SpacePageContent, SpaceSlides } from "./types";
@@ -20,7 +22,7 @@ interface Props {
 function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit<Props, "onBack">) {
   const path = `${agentPath(agentKey)}/space/pages/${encodeURIComponent(item.id)}`;
   const [page, setPage] = useState<SpacePageContent | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [editing, setEditing] = useState(startEditing);
   const [title, setTitle] = useState("");
   const [markdown, setMarkdown] = useState("");
@@ -37,11 +39,14 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
         setTitle(value.title);
         setMarkdown(value.markdown);
       })
-      .catch((e) => { if (current) setError((e as Error).message); });
+      .catch((e) => { if (current) setError(e); });
     return () => { current = false; };
   }, [path, attempt]);
-  async function save(event: React.FormEvent) {
+  function save(event: React.FormEvent) {
     event.preventDefault();
+    void persist();
+  }
+  async function persist() {
     if (!page || saving || !title.trim()) return;
     setSaving(true);
     setError("");
@@ -51,7 +56,7 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
       setEditing(false);
       onSaved(saved);
     } catch (e) {
-      setError(`${(e as Error).message} Your changes are still here.`);
+      setError(retryable(e, () => void persist()));
     } finally {
       setSaving(false);
     }
@@ -59,7 +64,7 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
   const subpages = childrenOf(items, item.id);
   if (!page) {
     return error ? (
-      <div className="error feedback" role="alert">{error}<button onClick={() => setAttempt((n) => n + 1)}>Retry</button></div>
+      <ProblemMessage error={error} about={{ item: "page" }} onRetry={() => setAttempt((n) => n + 1)} />
     ) : <p className="page-empty" role="status">Opening page…</p>;
   }
   if (editing) {
@@ -78,7 +83,8 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
             onChange={(event) => setTitle(event.target.value)} />
           <textarea aria-label="Page text" value={markdown} placeholder="Start writing… Markdown works here."
             onChange={(event) => setMarkdown(event.target.value)} />
-          {error && <p className="error" role="alert">{error}</p>}
+          <ProblemMessage error={error} retrying={saving} />
+          {Boolean(error) && <p className="field-hint">Your changes are still here.</p>}
           <div className="form-actions">
             <button type="button" disabled={saving} onClick={() => {
               if (dirty) setConfirmDiscard(true);
@@ -124,15 +130,17 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
 
 function SlidesView({ agentKey, item }: { agentKey: string; item: SpaceItem }) {
   const [deck, setDeck] = useState<SpaceSlides | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [index, setIndex] = useState(0);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
+    setError("");
     api<SpaceSlides>(`${agentPath(agentKey)}/space/slides/${encodeURIComponent(item.id)}`)
       .then((value) => { if (current) setDeck(value); })
-      .catch((e) => { if (current) setError((e as Error).message); });
+      .catch((e) => { if (current) setError(e); });
     return () => { current = false; };
-  }, [agentKey, item.id]);
+  }, [agentKey, item.id, attempt]);
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (!deck || (event.target as HTMLElement).closest("input, textarea")) return;
@@ -142,7 +150,7 @@ function SlidesView({ agentKey, item }: { agentKey: string; item: SpaceItem }) {
     document.addEventListener("keydown", keys);
     return () => document.removeEventListener("keydown", keys);
   }, [deck]);
-  if (error) return <p className="error" role="alert">{error}</p>;
+  if (error) return <ProblemMessage error={error} about={{ item: "slide deck" }} onRetry={() => setAttempt((n) => n + 1)} />;
   if (!deck) return <p className="page-empty" role="status">Opening slides…</p>;
   if (!deck.slides.length) return <p className="page-empty">This deck has no slides yet.</p>;
   const slide = deck.slides[Math.min(index, deck.slides.length - 1)];

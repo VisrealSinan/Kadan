@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import ProblemMessage from "../kadan/ProblemMessage";
 import type { Resource } from "../kadan/types";
 import { formatBytes, formatWhen, getJson, sendJson, storagePath, useAction, type Agent } from "./api";
 
@@ -48,7 +49,7 @@ async function loadTrash(key: string, signal: AbortSignal): Promise<Trashed[]> {
 
 export default function AgentTrash({ agent }: { agent: Agent }) {
   const [items, setItems] = useState<Trashed[] | null>(null);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
   const action = useAction();
@@ -57,7 +58,7 @@ export default function AgentTrash({ agent }: { agent: Agent }) {
     const controller = new AbortController();
     loadTrash(agent.key, controller.signal)
       .then((rows) => { setItems(rows); setLoadError(""); })
-      .catch((failure) => !controller.signal.aborted && setLoadError((failure as Error).message));
+      .catch((failure) => !controller.signal.aborted && setLoadError(failure));
     return () => controller.abort();
   }, [agent.key, refresh]);
 
@@ -67,8 +68,8 @@ export default function AgentTrash({ agent }: { agent: Agent }) {
         Things you or {agent.name} removed stay here, with their files, until you restore them. {agent.name} can’t see
         items in trash.
       </p>
-      {loadError && <p className="error" role="alert">{loadError}</p>}
-      {action.error && <p className="error" role="alert">{action.error}</p>}
+      <ProblemMessage error={loadError} onRetry={() => setRefresh((value) => value + 1)} />
+      <ProblemMessage error={action.error} onDismiss={() => action.setError("")} />
       {notice && <div className="banner srv-banner" role="status"><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
       {!items && !loadError && <p className="srv-loading">Loading trash…</p>}
       {items && items.length === 0 && <p className="srv-empty">Trash is empty.</p>}
