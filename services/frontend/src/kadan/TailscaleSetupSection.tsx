@@ -178,7 +178,7 @@ export default function TailscaleSetupSection({
         if (activeRef.current) setCopied(false);
       }, 2000);
     } catch {
-      setError("Can't copy. Select the address and copy it yourself.");
+      setError("Can't copy the address. Select it and copy it.");
     }
   }
 

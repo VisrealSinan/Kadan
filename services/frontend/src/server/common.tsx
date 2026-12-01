@@ -38,7 +38,7 @@ export function CopyField({ value, label }: { value: string; label: string }) {
         {copied ? <Check size={14} /> : <Copy size={14} />}
         {copied ? "Copied" : "Copy"}
       </button>
-      {failed && <span className="field-hint" role="alert">Couldn’t copy. Select the address and copy it yourself.</span>}
+      {failed && <span className="field-hint" role="alert">Can't copy the address. Select it and copy it.</span>}
     </div>
   );
 }

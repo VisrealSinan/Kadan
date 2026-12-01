@@ -566,7 +566,7 @@ export default function GroupChat({
         if (activeRef.current) setCopiedField((prev) => (prev === field ? null : prev));
       }, 2000);
     } catch {
-      setError("Can't copy. Select the text and copy it yourself.");
+      setError("Can't copy this text. Select it and copy it.");
     }
   }
 

@@ -122,6 +122,6 @@ test("empty transcription is reported without adding draft text", async () => {
   await session.start(); session.finish(); await flush();
   assert.equal(errors.length, 1);
   assert.equal(errors[0].name, "PlainError");
-  assert.equal(errors[0].message, "Kadan didn't hear anything. Try again.");
+  assert.equal(errors[0].message, "Kadan didn't hear anything. Try the microphone again.");
   assert.equal(closedContexts, 1);
 });

@@ -58,7 +58,7 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
         This does not schedule work or add the document to future chat context.</p>
       <ProblemMessage error={error} />
       <button type="submit" className="button" disabled={saving || disabled || !title.trim()}>
-        {saving ? "Saving…" : error ? "Retry save" : "Save page"}
+        {saving ? "Saving…" : error ? "Try again" : "Save page"}
       </button>
     </form>}
   </div>;

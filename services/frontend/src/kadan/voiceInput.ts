@@ -118,7 +118,7 @@ export class VoiceInput {
       const result = await response.json();
       if (this.closed) return;
       if (!response.ok) throw new ApiError(typeof result.detail === "string" ? result.detail : "Transcription failed", response.status);
-      if (typeof result.text !== "string" || !result.text.trim()) throw new PlainError("Kadan didn't hear anything. Try again.");
+      if (typeof result.text !== "string" || !result.text.trim()) throw new PlainError("Kadan didn't hear anything. Try the microphone again.");
       this.onText(result.text.trim());
       this.done();
     } catch (error) {

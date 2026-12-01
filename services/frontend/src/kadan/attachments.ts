@@ -145,7 +145,7 @@ export class ChatAttachments {
       if (!this.current(item.id, generation)) return;
       const file = this.files.get(item.id);
       if (!file) {
-        this.patch(item.id, { status: "reselect", error: "Can't find this upload. Choose the original file again or remove it." });
+        this.patch(item.id, { status: "reselect", error: "Can't find this upload. Choose the original file again or remove the attachment." });
         return;
       }
       this.patch(item.id, { status: "uploading", error: undefined, detail: undefined });

@@ -25,7 +25,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import FolderPickerDialog from "./FolderPickerDialog";
 import Markdown from "./Markdown";
 import ModelPicker from "./ModelPicker";
-import { cantFind, retryable } from "./problem";
+import { retryable, SOMETHING_WENT_WRONG } from "./problem";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
@@ -782,7 +782,7 @@ export default function WorkThreadView({
     return (
       <div className="center-empty">
         <h2>Can't open this task</h2>
-        <ProblemMessage error={error || cantFind("task")} about={{ item: "task" }} />
+        <ProblemMessage error={error || SOMETHING_WENT_WRONG} about={{ item: "task" }} onRetry={error ? undefined : () => void load(true)} />
       </div>
     );
   }

@@ -101,7 +101,7 @@ test("uncertain save preserves the title and retry uses the same source identity
   const shown = view.find(node => node.type === "ProblemMessage").props.error;
   assert.equal(shown.message, "Can't confirm that this page was saved.");
   assert.equal(shown.detail, "Storage unavailable");
-  assert.equal(view.find(node => node.type === "button" && node.props.type === "submit").props.children, "Retry save");
+  assert.equal(view.find(node => node.type === "button" && node.props.type === "submit").props.children, "Try again");
   assert.equal(view.find(node => node.type === "input").props.value, "My result");
   const retry = view.submit();
   assert.equal(view.calls[0].path, view.calls[1].path);
