@@ -81,6 +81,7 @@ function renderSidebar(overrides = {}, stateOverrides = []) {
     "./settings/sections": sectionsExports,
     "./sidebarLabels": labelsExports,
     "./ui": { Button: "Button" },
+    "./ProblemMessage": { default: "ProblemMessage" },
   };
   const exports = {};
   runInNewContext(source, {
@@ -724,4 +725,39 @@ test("sidebar New button is labelled for the list it creates and search sits wit
   const bar = order.indexOf("sidebar-mode-bar");
   assert.ok(bar >= 0);
   assert.equal(order[bar + 1], "sidebar-search");
+});
+
+test("a failed first load of tasks shows only the problem with Try again, never No tasks yet", () => {
+  const retries = [];
+  const problem = Object.assign(new Error("offline"), { status: 0 });
+  const nodes = elements(renderSidebar({ tasksLoaded: false, tasksProblem: problem, onRetry: () => retries.push(true) }));
+  const tasks = nodes.find(node => node.props?.["aria-label"] === "Tasks");
+  const message = elements(tasks).find(node => node.type === "ProblemMessage");
+  assert.equal(message.props.error, problem);
+  message.props.onRetry();
+  assert.deepEqual(retries, [true]);
+  assert.equal(textOf(tasks).includes("No tasks yet"), false);
+  assert.equal(textOf(tasks).includes("Done"), false);
+});
+
+test("tasks that loaded empty still say No tasks yet", () => {
+  const nodes = elements(renderSidebar({ tasksLoaded: true, tasksProblem: "", workThreads: [] }));
+  const tasks = nodes.find(node => node.props?.["aria-label"] === "Tasks");
+  assert.ok(textOf(tasks).includes("No tasks yet"));
+  assert.equal(elements(tasks).some(node => node.type === "ProblemMessage"), false);
+});
+
+test("a failed first load of routines shows only the problem, never No routines yet", () => {
+  const problem = Object.assign(new Error("offline"), { status: 0 });
+  const nodes = elements(renderSidebar({ sidebarMode: "routines", routinesLoaded: false, routinesProblem: problem }));
+  const routines = nodes.find(node => node.props?.["aria-label"] === "Routines");
+  assert.equal(elements(routines).find(node => node.type === "ProblemMessage").props.error, problem);
+  assert.equal(textOf(routines).includes("No routines yet"), false);
+  assert.equal(textOf(routines).includes("Past runs"), false);
+});
+
+test("routines that loaded empty still say No routines yet", () => {
+  const nodes = elements(renderSidebar({ sidebarMode: "routines", routinesLoaded: true, routines: [] }));
+  const routines = nodes.find(node => node.props?.["aria-label"] === "Routines");
+  assert.ok(textOf(routines).includes("No routines yet"));
 });

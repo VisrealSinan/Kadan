@@ -54,6 +54,7 @@ import { Loading, Notice } from "./ui";
 import { describeProblem, hasProblem } from "./problem";
 import { useChatUnread, useDirectChats, useGroupChatSummary, useNavPreviews, useProfile } from "./community";
 import { saveProfile } from "./profile";
+import { useReloadOnReturn } from "./reloadOnReturn";
 
 /** Animate a view change, letting the agent's pet glide between layouts. */
 function transition(update: () => void) {
@@ -119,6 +120,11 @@ export default function App() {
   const [agentSettingsView, setAgentSettingsView] = useState<AgentSettingsView | null>(null);
   /** The person's pet editor was opened from their profile, which comes back when it closes. */
   const [userPetFromProfile, setUserPetFromProfile] = useState(false);
+  /** Until the task and routine lists load once, a failed load is shown as a problem, never as an empty list. */
+  const [tasksLoaded, setTasksLoaded] = useState(false);
+  const [tasksProblem, setTasksProblem] = useState<unknown>("");
+  const [routinesLoaded, setRoutinesLoaded] = useState(false);
+  const [routinesProblem, setRoutinesProblem] = useState<unknown>("");
   const userPetJob = usePetRefJob(profile.pet);
   const groupChat = useGroupChatSummary(!!agent, page.name === "group-chat");
   const navPreviews = useNavPreviews(key, page.name);
@@ -271,27 +277,41 @@ export default function App() {
     };
   }, [menu, mobile]);
 
-  async function refreshStatus() {
+  async function refreshStatus(quiet = false) {
     try {
       setStatus(await api<Status>("/status"));
     } catch {
+      // A quiet reload that fails keeps what is on screen.
+      if (quiet) return;
       setStatus({
         tsuchi: { state: "unavailable", message: "Can't connect to Kadan's storage." },
         hikari: { state: "unavailable", message: "Can't connect to Kadan's AI models.", model_id: null },
       });
     }
   }
-  async function refreshAgent() {
-    const revision = ++refreshRevision.current;
-    setError("");
-    setLoading(true);
+  async function refreshAgent(quiet = false) {
+    // A quiet reload never replaces a problem already on screen.
+    if (quiet && hasProblem(error)) return;
+    const revision = quiet ? refreshRevision.current : ++refreshRevision.current;
+    if (!quiet) {
+      setError("");
+      setLoading(true);
+    }
     try {
       const [first] = await api<Agent[]>("/agents");
       if (revision !== refreshRevision.current) return;
+      if (quiet) {
+        // The same agent updates in place; a different one switches over as before.
+        if ((first?.key ?? "") !== agentKey.current) return refreshAgent();
+        if (first) setAgent(first);
+        return;
+      }
       if (agentKey.current !== (first?.key ?? "")) {
         setBusy(false);
         setEditingPet(false);
         setRoutines([]);
+        setRoutinesLoaded(false);
+        setRoutinesProblem("");
         setRunningRoutineRuns([]);
         setSettledRoutineState(EMPTY_SETTLED_RUNS);
         setUnreadFailedRoutineRuns(0);
@@ -302,7 +322,7 @@ export default function App() {
       setResourceRevision((revision) => revision + 1);
       if (!first) setLoading(false);
     } catch (e) {
-      if (revision === refreshRevision.current) {
+      if (!quiet && revision === refreshRevision.current) {
         setError(e);
         setLoading(false);
       }
@@ -316,8 +336,11 @@ export default function App() {
       ]);
       setWorkThreads(threads);
       if (machines) setWorkMachinesCount(machines.length);
-    } catch {
-      // Ignore transient Work polling errors so chat stays uninterrupted.
+      setTasksLoaded(true);
+      setTasksProblem("");
+    } catch (error) {
+      // Once the list has loaded, polling errors are ignored so chat stays uninterrupted.
+      setTasksProblem(error);
     }
   }, []);
 
@@ -336,10 +359,22 @@ export default function App() {
       setRunningRoutineRuns(runningPage.items);
       setSettledRoutineState((prev) => mergeSettledRunsRefresh(prev, settledPage, resetSettled));
       setUnreadFailedRoutineRuns(settledPage.unread_failed_count);
-    } catch {
-      // Ignore transient routine polling errors so chat stays uninterrupted.
+      setRoutinesLoaded(true);
+      setRoutinesProblem("");
+    } catch (error) {
+      // Once routines have loaded, polling errors are ignored so chat stays uninterrupted.
+      if (currentAgentKey.current === activeKey) setRoutinesProblem(error);
     }
   }, []);
+
+  // Changes made elsewhere show up when the person comes back to Kadan, without
+  // loading states, and failures keep what is already on screen.
+  useReloadOnReturn(() => Promise.all([
+    refreshAgent(true),
+    refreshStatus(true),
+    refreshWorkThreads(),
+    refreshRoutines(),
+  ]));
 
   const loadMoreSettledRuns = useCallback(async () => {
     const activeKey = currentAgentKey.current;
@@ -664,6 +699,8 @@ export default function App() {
             }
           }}
           workThreads={workThreads}
+          tasksLoaded={tasksLoaded}
+          tasksProblem={tasksProblem}
           workMachinesCount={workMachinesCount}
           onOpenWorkThread={(threadId) => {
             if (typeof window !== "undefined") {
@@ -695,6 +732,8 @@ export default function App() {
           sidebarMode={sidebarMode}
           onSidebarModeChange={setSidebarMode}
           routines={routines}
+          routinesLoaded={routinesLoaded}
+          routinesProblem={routinesProblem}
           routineHostTimezone={routineHostTimezone}
           runningRoutineRuns={runningRoutineRuns}
           settledRoutineRuns={settledRoutineState.items}

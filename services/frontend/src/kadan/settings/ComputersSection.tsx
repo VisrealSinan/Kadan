@@ -40,6 +40,8 @@ export default function ComputersSection({
     id?: string;
     name?: string;
   }>({});
+  /** The list has loaded once; until then a failed load shows only the problem, never "No computers yet". */
+  const [loaded, setLoaded] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -51,6 +53,7 @@ export default function ComputersSection({
       setProjects(projList);
       setMachines(machineList);
       setDesktopComputer(localComp);
+      setLoaded(true);
       setError("");
     } catch (err) {
       setError(retryable(err, () => void refresh()));
@@ -185,7 +188,7 @@ export default function ComputersSection({
 
   return (
     <>
-      <ProblemMessage error={error} onDismiss={() => setError("")} />
+      <ProblemMessage error={error} onDismiss={loaded ? () => setError("") : undefined} />
 
       {desktopMode && onOpenServerSettings && (
         <section className="page-card settings-card" aria-labelledby="where-kadan-runs-title">
@@ -205,7 +208,7 @@ export default function ComputersSection({
         </section>
       )}
 
-      <ComputersSettings
+      {loaded && <ComputersSettings
         machines={machines}
         projects={projects}
         desktopComputer={desktopComputer}
@@ -218,7 +221,7 @@ export default function ComputersSection({
         onDeleteProject={handleDeleteProject}
         onToggleBackground={handleToggleBackground}
         onSignInAgain={onOpenServerSettings}
-      />
+      />}
 
       {folderDialogOpen && (
         <FolderPickerDialog

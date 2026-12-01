@@ -1669,6 +1669,50 @@ test("ComputersSettings shows the empty state with Add folder when there are no 
   assert.deepEqual(added, [true]);
 });
 
+function renderComputersSection(slots) {
+  const jsx = (type, props) => ({ type, props });
+  let cursor = 0;
+  const { default: ComputersSection } = loadTs("./settings/ComputersSection.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect: () => {},
+      useState: initial => {
+        const index = cursor++;
+        return [index in slots ? slots[index] : initial, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "../ComputersSettings": { default: "ComputersSettings" },
+    "../FolderPickerDialog": { default: "FolderPickerDialog" },
+    "../ProblemMessage": { default: "ProblemMessage" },
+    "../problem": { retryable: (cause, retry) => ({ cause, retry }) },
+    "../desktop": {},
+    "../work": {},
+  });
+  return ComputersSection({ desktopMode: false, desktopHost: "", status: null, onChanged() {} });
+}
+// ComputersSection state slots: 2 error, 7 loaded.
+const COMPUTERS_ERROR = 2, COMPUTERS_LOADED = 7;
+
+test("Computers & folders shows only the problem when its first load fails, never No computers yet", () => {
+  const problem = { cause: Object.assign(new Error("offline"), { status: 0 }), retry() {} };
+  const tree = renderComputersSection({ [COMPUTERS_ERROR]: problem });
+  const shown = elements(tree);
+  const message = shown.find(n => n.type === "ProblemMessage");
+  assert.equal(message.props.error, problem);
+  assert.equal(message.props.onDismiss, undefined);
+  assert.equal(shown.some(n => n.type === "ComputersSettings"), false);
+});
+
+test("Computers & folders keeps the list on screen when a later load fails", () => {
+  const problem = { cause: new Error("offline"), retry() {} };
+  const tree = renderComputersSection({ [COMPUTERS_ERROR]: problem, [COMPUTERS_LOADED]: true });
+  const shown = elements(tree);
+  assert.equal(typeof shown.find(n => n.type === "ProblemMessage").props.onDismiss, "function");
+  assert.ok(shown.some(n => n.type === "ComputersSettings"));
+});
+
 test("ComputerCard shows name and one status, coding tools summary, folder names, and the background choice", () => {
   const { ComputerCard } = loadComputersSettings();
   const toggled = [];

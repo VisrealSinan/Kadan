@@ -85,6 +85,7 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./ServerSettings": { default: "ServerSettings", runLocationLabel: (config) => config.mode === "connect" ? config.active_host : "This computer" },
     "./SettingsPage": { default: "SettingsPage" },
+    "./reloadOnReturn": { useReloadOnReturn: () => {} },
     "./settings/sections": { parseSettingsHash: () => null },
     "./WorkThreadView": { default: "WorkThreadView" },
     "./NewRoutineView": { default: "NewRoutineView" },
