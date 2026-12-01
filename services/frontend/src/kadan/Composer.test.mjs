@@ -99,7 +99,7 @@ test("Stop is offered while a reply runs and explains that background tasks keep
   props.onStop();
   assert.equal(stopped, 1);
   assert.equal(props.stopping, true);
-  assert.match(props.stopHint, /Background tasks keep running/);
+  assert.match(props.stopHint, /Other tasks keep running/);
   assert.equal(compose().onStop, undefined);
 });
 

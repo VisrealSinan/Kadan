@@ -97,7 +97,7 @@ export function imageStatus(job: ImageJob): ChatStatus | null {
     case "cancelling": return { text: "Stopping your picture…", tone: "busy" };
     case "cancelled": return { text: "Picture stopped.", tone: "muted" };
     case "failed": return { text: "Couldn't make your picture.", tone: "warn", detail: job.error || undefined };
-    case "completed": return job.delivered_message_id ? null : { text: "Your picture is almost ready…", tone: "busy" };
+    case "completed": return job.delivered_message_id ? null : { text: "Adding your picture to the chat…", tone: "busy" };
   }
 }
 

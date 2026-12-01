@@ -174,5 +174,5 @@ test("sizes read in MB, never bytes, and the limit matches the attach tooltip", 
   assert.equal(attachmentSize(1.5 * 1024 * 1024), "1.5 MB");
   assert.equal(attachmentSize(42.4 * 1024 * 1024), "42 MB");
   assert.equal(attachmentSize(MAX_ATTACHMENT_BYTES), "100 MB");
-  assert.equal(ATTACH_TITLE, "Attach files · up to 10 files, 100 MB");
+  assert.equal(ATTACH_TITLE, "Attach files · up to 10 files, 100 MB total");
 });

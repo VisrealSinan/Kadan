@@ -252,7 +252,7 @@ export function formatLastSeen(value: string | null, now = new Date()): string {
 }
 
 /** The chip on a message whose handoff waited for the person. */
-export const TURN_PAUSED = "Paused so you can catch up";
+export const TURN_PAUSED = "Reply paused";
 
 export function turnCapNotice(room: Pick<GroupChatRoom, "consecutive_agent_turns" | "max_consecutive_agent_turns">): string | null {
   if (room.consecutive_agent_turns < room.max_consecutive_agent_turns) return null;

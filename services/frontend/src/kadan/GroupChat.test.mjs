@@ -326,7 +326,7 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   assert.equal(articles.length, 2);
   assert.ok(textOf(articles[0]).includes("Tagged @dot"));
   assert.ok(textOf(articles[1]).includes("External"));
-  assert.ok(textOf(articles[1]).includes("Paused so you can catch up"));
+  assert.ok(textOf(articles[1]).includes("Reply paused"));
 
   // Discord-style rows: each sender block opens with an avatar and name; the user shows their profile name.
   assert.ok(articles.every(node => node.props.className.includes("starts-block")));

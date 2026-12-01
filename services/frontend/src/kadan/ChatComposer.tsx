@@ -65,13 +65,13 @@ export const DISCARDED_TITLE = "Message discarded.";
 
 export const VOICE_LABEL = {
   start: "Speak your message",
-  stop: "Stop and turn into text",
+  stop: "Stop and turn speech into text",
   hint: "Speak your message. Check the text before you send it.",
   discard: "Discard recording",
 };
 export const VOICE_STATUS: Record<VoiceState, string> = {
-  requesting: "Waiting for the microphone…",
-  recording: "Listening… (20 seconds max)",
+  requesting: "Waiting for microphone access…",
+  recording: "Listening for up to 20 seconds…",
   transcribing: "Turning speech into text…",
 };
 

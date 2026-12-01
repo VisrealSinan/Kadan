@@ -69,7 +69,7 @@ export class VoiceInput {
       this.stream = stream;
       this.recorder = new MediaRecorder(stream);
       this.recorder.ondataavailable = (event) => { if (!this.closed && event.data.size) this.chunks.push(event.data); };
-      this.recorder.onerror = () => this.done("The microphone stopped. Try again.");
+      this.recorder.onerror = () => this.done("Recording stopped. Try again.");
       this.recorder.onstop = () => { if (!this.closed) void this.transcribe(); };
       stream.getAudioTracks()[0].onended = () => this.done("The microphone disconnected. Try again.");
       this.recorder.start();

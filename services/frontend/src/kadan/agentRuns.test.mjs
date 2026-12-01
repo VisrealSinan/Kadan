@@ -154,7 +154,7 @@ test("message receipt transitions cleanly without cold-start flicker, offline fa
 });
 
 test("a completed image stays pending delivery until its message is saved", () => {
-  assert.equal(text(imageStatus({ status: "completed", delivered_message_id: null })), "Your picture is almost ready…");
+  assert.equal(text(imageStatus({ status: "completed", delivered_message_id: null })), "Adding your picture to the chat…");
   assert.equal(imageStatus({ status: "completed", delivered_message_id: "message" }), null);
 });
 

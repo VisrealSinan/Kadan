@@ -4,7 +4,7 @@ import { randomUuid } from "./uuid.ts";
 
 export const MAX_ATTACHMENTS = 10;
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
-export const ATTACH_TITLE = "Attach files · up to 10 files, 100 MB";
+export const ATTACH_TITLE = "Attach files · up to 10 files, 100 MB total";
 
 /** A file size for people: always in MB, never bytes. */
 export function attachmentSize(bytes: number): string {

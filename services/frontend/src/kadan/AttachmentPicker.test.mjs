@@ -72,6 +72,6 @@ test("blocked picker disables retry, reselection and removal", () => {
 test("each file shows a plain state and its size in MB", () => {
   const view = picker();
   const states = view.elements.filter(node => node.props?.role === "status").map(node => [node.props.children].flat().join(""));
-  assert.deepEqual(states, ["Couldn't upload. · 3 size", "Choose the file again. · 4 size"]);
+  assert.deepEqual(states, ["Couldn't upload. · 3 size", "Choose the same file again. · 4 size"]);
   assert.equal(view.elements.find(node => node.type === "input").props["aria-label"], "Choose notes.txt again");
 });

@@ -4,7 +4,7 @@ import { attachmentSize, type ChatAttachments } from "./attachments";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 
 export const ATTACHMENT_LABELS = { queued: "Uploading…", uploading: "Uploading…", checking: "Checking…",
-  ready: "Attached", error: "Couldn't upload.", reselect: "Choose the file again." };
+  ready: "Attached", error: "Couldn't upload.", reselect: "Choose the same file again." };
 
 export default function AttachmentPicker({ attachments, disabled }: { attachments: ChatAttachments; disabled: boolean }) {
   const [error, setError] = useState<unknown>("");

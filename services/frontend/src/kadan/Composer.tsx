@@ -72,7 +72,7 @@ export default function Composer({
       disabled={blocked || !ready.storage}
       onStop={onStop}
       stopping={stopping}
-      stopHint="Stops current and queued replies in this chat. Background tasks keep running."
+      stopHint="Stops this chat's replies, including ones waiting to start. Other tasks keep running."
       attach={{
         label: "Attach files",
         title: ATTACH_TITLE,
