@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Folder, Plus, Server, Trash2 } from "lucide-react";
-import ComputersSettings, { RemoveFolderDialog } from "../ComputersSettings";
+import { Server } from "lucide-react";
+import ComputersSettings from "../ComputersSettings";
 import FolderPickerDialog from "../FolderPickerDialog";
 import ProblemMessage from "../ProblemMessage";
 import { retryable } from "../problem";
@@ -40,7 +40,6 @@ export default function ComputersSection({
     id?: string;
     name?: string;
   }>({});
-  const [confirmRemoveFolder, setConfirmRemoveFolder] = useState<WorkProject | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -215,57 +214,11 @@ export default function ComputersSection({
         onRevokeMachine={handleRevokeMachine}
         onDeleteMachine={handleDeleteMachine}
         onAddFolderForMachine={(machine) => handleAddFolder(machine)}
+        onAddFolder={() => handleAddFolder()}
         onDeleteProject={handleDeleteProject}
         onToggleBackground={handleToggleBackground}
       />
 
-      {machines.length === 0 && (
-        <section className="page-card settings-card" aria-labelledby="projects-title">
-          <header className="settings-section-head">
-            <h2 id="projects-title">Projects</h2>
-            <button className="button" disabled={busy} onClick={() => void handleAddFolder()}>
-              <Plus size={14} />
-              Add folder
-            </button>
-          </header>
-
-          {projects.length === 0 ? (
-            <p className="field-hint">No project folders added yet.</p>
-          ) : (
-            <ul className="settings-list">
-              {projects.map((project) => (
-                <li key={project.id} className="settings-list-item">
-                  <div className="settings-row">
-                    <div className="settings-project-info">
-                      <Folder size={15} />
-                      <div className="settings-project-text">
-                        <strong>{project.title}</strong>
-                        <span className="field-hint">{project.root_path}</span>
-                      </div>
-                    </div>
-                    <button
-                      className="icon"
-                      aria-label={`Remove ${project.title}`}
-                      disabled={busy}
-                      onClick={() => setConfirmRemoveFolder(project)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {confirmRemoveFolder && (
-        <RemoveFolderDialog
-          project={confirmRemoveFolder}
-          onConfirm={() => handleDeleteProject(confirmRemoveFolder)}
-          onClose={() => setConfirmRemoveFolder(null)}
-        />
-      )}
       {folderDialogOpen && (
         <FolderPickerDialog
           machineId={folderDialogMachine.id}

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronUp, Folder, GitBranch, HardDrive, Monitor, X } from "lucide-react";
+import { ChevronRight, Folder, HardDrive, Monitor, X } from "lucide-react";
 import {
   browseWorkFilesystem,
   type FilesystemBrowseResponse,
   type WorkMachine,
 } from "./work";
 import ProblemMessage from "./ProblemMessage";
+import { folderBasename, folderCrumbs } from "./computers";
 
 interface Props {
   machineId?: string | null;
@@ -13,13 +14,6 @@ interface Props {
   machines?: WorkMachine[];
   onSelect: (path: string, machineId?: string) => void;
   onClose: () => void;
-}
-
-function folderBasename(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, "");
-  if (!trimmed) return path;
-  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
 }
 
 export default function FolderPickerDialog({
@@ -40,6 +34,8 @@ export default function FolderPickerDialog({
   const [browser, setBrowser] = useState<FilesystemBrowseResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>("");
+  /** The folder clicked in the list; empty means the folder that is open. */
+  const [selectedPath, setSelectedPath] = useState("");
 
   const activeMachineId = selectedMachineId || machineId || undefined;
   const activeMachine =
@@ -54,6 +50,7 @@ export default function FolderPickerDialog({
     async (path?: string, targetMachineId?: string) => {
       lastLoad.current = [path, targetMachineId];
       setLoading(true);
+      setSelectedPath("");
       try {
         const next = await browseWorkFilesystem(path, targetMachineId ?? activeMachineId);
         setBrowser(next);
@@ -77,8 +74,10 @@ export default function FolderPickerDialog({
   }, [activeMachineId, load]);
 
   const currentPath = browser?.current_path ?? "";
-  const label = currentPath ? folderBasename(currentPath) : "folder";
   const roots = browser?.roots ?? [];
+  const crumbs = folderCrumbs(currentPath);
+  const chosenPath = selectedPath || currentPath;
+  const chosenName = chosenPath ? folderBasename(chosenPath) : "";
 
   return (
     <dialog
@@ -126,7 +125,6 @@ export default function FolderPickerDialog({
                 type="button"
                 className={`work-root-chip ${currentPath === root.path ? "is-active" : ""}`}
                 disabled={loading}
-                title={root.path}
                 onClick={() => void load(root.path, activeMachineId)}
               >
                 <HardDrive size={12} aria-hidden="true" />
@@ -136,22 +134,32 @@ export default function FolderPickerDialog({
           </div>
         )}
 
-        <div className="work-folder-bar">
-          <span className="work-folder-current" title={currentPath}>
-            {currentPath || (loading ? "Loading…" : "Unavailable")}
-          </span>
-          {browser?.parent_path && (
-            <button
-              type="button"
-              className="button"
-              disabled={loading}
-              onClick={() => void load(browser.parent_path ?? undefined, activeMachineId)}
-            >
-              <ChevronUp size={14} />
-              Up
-            </button>
+        <nav className="folder-picker-crumbs" aria-label="Folder path">
+          {crumbs.length === 0 ? (
+            loading && <span className="field-hint">Loading…</span>
+          ) : (
+            crumbs.map((crumb, index) => {
+              const last = index === crumbs.length - 1;
+              const name = crumb.name ?? activeMachineName ?? "This computer";
+              return (
+                <span key={crumb.path} className="folder-picker-crumb">
+                  {index > 0 && <ChevronRight size={12} aria-hidden="true" />}
+                  {last ? (
+                    <strong aria-current="location">{name}</strong>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void load(crumb.path, activeMachineId)}
+                    >
+                      {name}
+                    </button>
+                  )}
+                </span>
+              );
+            })
           )}
-        </div>
+        </nav>
 
         <ProblemMessage
           error={error}
@@ -160,29 +168,39 @@ export default function FolderPickerDialog({
           onRetry={() => void load(...lastLoad.current)}
         />
 
-        <div className="work-folder-list" role="listbox" aria-label="Folders">
+        <ul className="work-folder-list" aria-label="Folders">
           {(browser?.entries ?? []).length === 0 && !loading ? (
-            error ? null : <p className="panel-hint work-empty-hint">No subfolders here</p>
+            error ? null : <li className="panel-hint work-empty-hint">No folders inside</li>
           ) : (
-            (browser?.entries ?? []).map((entry) => (
-              <button
-                key={entry.path}
-                type="button"
-                className="work-folder-entry"
-                onClick={() => void load(entry.path, activeMachineId)}
-              >
-                <Folder size={14} />
-                <span className="work-folder-entry-name">{entry.name}</span>
-                {entry.is_git_repo && (
-                  <span className="work-folder-git" title="Git repository">
-                    <GitBranch size={11} aria-hidden="true" />
-                    git
-                  </span>
-                )}
-              </button>
-            ))
+            (browser?.entries ?? []).map((entry) => {
+              const selected = entry.path === selectedPath;
+              return (
+                <li key={entry.path} className={`work-folder-entry-row ${selected ? "selected" : ""}`}>
+                  <button
+                    type="button"
+                    className="work-folder-entry"
+                    aria-pressed={selected}
+                    onClick={() => setSelectedPath(selected ? "" : entry.path)}
+                    onDoubleClick={() => void load(entry.path, activeMachineId)}
+                  >
+                    <Folder size={14} aria-hidden="true" />
+                    <span className="work-folder-entry-name">{entry.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon work-folder-open"
+                    aria-label={`Open ${entry.name}`}
+                    title="Open"
+                    disabled={loading}
+                    onClick={() => void load(entry.path, activeMachineId)}
+                  >
+                    <ChevronRight size={14} />
+                  </button>
+                </li>
+              );
+            })
           )}
-        </div>
+        </ul>
 
         <div className="form-actions">
           <button type="button" onClick={onClose}>
@@ -191,12 +209,13 @@ export default function FolderPickerDialog({
           <button
             type="button"
             className="primary"
-            disabled={!currentPath || loading}
+            aria-label={chosenName ? `Use ${chosenName}` : undefined}
+            disabled={!chosenPath || loading}
             onClick={() => {
-              if (currentPath) onSelect(currentPath, activeMachineId);
+              if (chosenPath) onSelect(chosenPath, activeMachineId);
             }}
           >
-            Select {label}
+            Use this folder
           </button>
         </div>
       </div>

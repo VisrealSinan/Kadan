@@ -89,7 +89,7 @@ export default function ProjectPicker({
         onClick={() => onAddFolder(firstOnline?.id !== "__default__" ? firstOnline?.id : undefined)}
       >
         <FolderPlus size={14} />
-        Add a project folder
+        Add folder
       </button>
     );
   }
@@ -98,7 +98,7 @@ export default function ProjectPicker({
     ? multiComputer && currentMachine
       ? `${current.title} · ${currentMachine.name}`
       : current.title
-    : "Choose project";
+    : "Choose folder";
 
   return (
     <div className="project-picker" ref={rootRef}>
@@ -107,8 +107,7 @@ export default function ProjectPicker({
         className={`work-meta-btn ${open ? "is-open" : ""} ${currentOffline ? "is-offline" : ""}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Project: ${triggerText}`}
-        title={current?.root_path}
+        aria-label={`Folder: ${triggerText}`}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >
@@ -142,7 +141,6 @@ export default function ProjectPicker({
                     role="menuitemradio"
                     aria-checked={p.id === value}
                     className={!group.online ? "is-muted" : ""}
-                    title={p.root_path}
                     onClick={() => {
                       onChange(p.id);
                       setOpen(false);
@@ -172,7 +170,7 @@ export default function ProjectPicker({
           ) : (
             <>
               <p className="menu-label">
-                {groups[0] && groups[0].id !== "__default__" ? groups[0].name : "Projects"}
+                {groups[0] && groups[0].id !== "__default__" ? groups[0].name : "Folders"}
               </p>
               {projects.map((p) => (
                 <button
@@ -180,7 +178,6 @@ export default function ProjectPicker({
                   type="button"
                   role="menuitemradio"
                   aria-checked={p.id === value}
-                  title={p.root_path}
                   onClick={() => {
                     onChange(p.id);
                     setOpen(false);
@@ -218,7 +215,7 @@ export default function ProjectPicker({
                 }}
               >
                 <Settings size={14} />
-                <span className="menu-text">Manage computers &amp; projects</span>
+                <span className="menu-text">Manage computers &amp; folders</span>
               </button>
             </>
           )}

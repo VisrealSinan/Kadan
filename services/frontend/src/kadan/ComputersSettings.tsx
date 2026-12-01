@@ -1,10 +1,12 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Check,
+  ChevronDown,
   Folder,
   FolderPlus,
   Laptop,
   Monitor,
+  MoreHorizontal,
   Pencil,
   Trash2,
   Unlink,
@@ -12,8 +14,10 @@ import {
 } from "lucide-react";
 import ConfirmDialog from "./ConfirmDialog";
 import ProblemMessage from "./ProblemMessage";
-import { StatusPill } from "./ui";
+import { Button, EmptyState, StatusPill } from "./ui";
 import ProviderIcon from "./ProviderIcon";
+import { usePopover } from "./popover";
+import { codingToolsSummary } from "./computers";
 import type { DesktopWorkComputer } from "./desktop";
 import {
   formatMachineOs,
@@ -31,6 +35,8 @@ interface Props {
   onRevokeMachine: (machine: WorkMachine) => Promise<void>;
   onDeleteMachine: (machine: WorkMachine) => Promise<void>;
   onAddFolderForMachine: (machine: WorkMachine) => Promise<void>;
+  /** Adds a folder when it does not belong to a listed computer. */
+  onAddFolder: () => Promise<void>;
   onDeleteProject: (project: WorkProject) => Promise<void>;
   onToggleBackground: (enabled: boolean) => Promise<void>;
 }
@@ -52,6 +58,281 @@ export function RemoveFolderDialog({ project, onConfirm, onClose }: {
   );
 }
 
+/** Folders listed by name. Their locations show only when `showLocations` is on. */
+export function FolderList({ projects, busy, showLocations, onRemove }: {
+  projects: WorkProject[];
+  busy: boolean;
+  showLocations: boolean;
+  onRemove: (project: WorkProject) => void;
+}) {
+  if (projects.length === 0) return <p className="field-hint">No folders yet</p>;
+  return (
+    <ul className="computer-project-list">
+      {projects.map((project) => (
+        <li key={project.id} className="computer-project-item">
+          <div className="settings-project-info">
+            <Folder size={14} aria-hidden="true" />
+            <div className="settings-project-text">
+              <strong>{project.title}</strong>
+              {showLocations && <span className="field-hint">{project.root_path}</span>}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="icon"
+            aria-label={`Remove ${project.title}`}
+            title="Remove folder"
+            disabled={busy}
+            onClick={() => onRemove(project)}
+          >
+            <Trash2 size={14} />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The "…" menu on a computer row: Rename, Disconnect (connected computers), Remove (offline computers). */
+export function ComputerMenu({ machine, busy, onRename, onDisconnect, onRemove }: {
+  machine: WorkMachine;
+  busy: boolean;
+  onRename: () => void;
+  onDisconnect: () => void;
+  onRemove: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  usePopover(open, close, rootRef, 140);
+  const run = (action: () => void) => () => {
+    setOpen(false);
+    action();
+  };
+
+  return (
+    <div className="computer-menu" ref={rootRef}>
+      <button
+        type="button"
+        className="icon"
+        aria-label={`More options for ${machine.display_name}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={busy}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <MoreHorizontal size={16} />
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <button type="button" role="menuitem" onClick={run(onRename)}>
+            <Pencil size={14} />
+            <span className="menu-text">Rename</span>
+          </button>
+          {machine.role === "remote" && (
+            <button type="button" role="menuitem" onClick={run(onDisconnect)}>
+              <Unlink size={14} />
+              <span className="menu-text">Disconnect</span>
+            </button>
+          )}
+          {!machine.online && (
+            <button type="button" role="menuitem" className="danger" onClick={run(onRemove)}>
+              <Trash2 size={14} />
+              <span className="menu-text">Remove</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One computer: name and status up front; kind, system, coding tools and folder locations under the details line. */
+export function ComputerCard({
+  machine,
+  projects,
+  isThisComputer,
+  desktopComputer,
+  busy,
+  onRename,
+  onDisconnect,
+  onRemove,
+  onAddFolder,
+  onRemoveFolder,
+  onToggleBackground,
+}: {
+  machine: WorkMachine;
+  projects: WorkProject[];
+  isThisComputer: boolean;
+  desktopComputer: DesktopWorkComputer | null;
+  busy: boolean;
+  onRename: (displayName: string) => Promise<void>;
+  onDisconnect: () => void;
+  onRemove: () => void;
+  onAddFolder: () => void;
+  onRemoveFolder: (project: WorkProject) => void;
+  onToggleBackground: (enabled: boolean) => Promise<void>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const showBackgroundToggle = isThisComputer && desktopComputer?.role === "remote";
+  const detailsId = `computer-details-${machine.id}`;
+
+  async function submitRename() {
+    const trimmed = renameDraft.trim();
+    if (trimmed && trimmed !== machine.display_name) await onRename(trimmed);
+    setRenaming(false);
+  }
+
+  return (
+    <li className="settings-list-item computer-card">
+      <div className="settings-row computer-card-head">
+        <div className="settings-row-main computer-card-identity">
+          {machine.role === "host" ? (
+            <Monitor size={17} aria-hidden="true" />
+          ) : (
+            <Laptop size={17} aria-hidden="true" />
+          )}
+          {renaming ? (
+            <form
+              className="computer-rename-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitRename();
+              }}
+            >
+              <input
+                type="text"
+                value={renameDraft}
+                aria-label="Computer name"
+                autoFocus
+                maxLength={120}
+                disabled={busy}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setRenaming(false);
+                }}
+              />
+              <button
+                type="submit"
+                className="icon"
+                aria-label="Save name"
+                disabled={busy || !renameDraft.trim()}
+              >
+                <Check size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon"
+                aria-label="Cancel"
+                disabled={busy}
+                onClick={() => setRenaming(false)}
+              >
+                <X size={14} />
+              </button>
+            </form>
+          ) : (
+            <>
+              <strong>{machine.display_name}</strong>
+              <StatusPill tone={machine.online ? "ok" : "muted"}>
+                {machine.online ? "Online" : "Offline"}
+              </StatusPill>
+              {isThisComputer && <StatusPill>This computer</StatusPill>}
+            </>
+          )}
+        </div>
+        {!renaming && (
+          <div className="settings-row-actions">
+            <ComputerMenu
+              machine={machine}
+              busy={busy}
+              onRename={() => {
+                setRenameDraft(machine.display_name);
+                setRenaming(true);
+              }}
+              onDisconnect={onDisconnect}
+              onRemove={onRemove}
+            />
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        className="computer-details-toggle"
+        aria-expanded={expanded}
+        aria-controls={detailsId}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <span>{codingToolsSummary(machine.harnesses)}</span>
+        <ChevronDown size={13} aria-hidden="true" className={expanded ? "is-open" : ""} />
+      </button>
+
+      {expanded && (
+        <div className="computer-details" id={detailsId}>
+          <p className="field-hint">
+            {machine.role === "host" ? "Runs Kadan" : "Connected"} · {formatMachineOs(machine.os)}
+          </p>
+          {machine.harnesses.length === 0 ? (
+            <p className="field-hint">No coding tools found</p>
+          ) : (
+            <ul className="computer-harnesses" aria-label="Coding tools">
+              {machine.harnesses.map((harness) => {
+                const st = harnessMachineStatus(harness);
+                return (
+                  <li key={harness.id} className={`computer-harness-row is-${st.tone}`}>
+                    <ProviderIcon harness={harness.id} size={13} />
+                    <span>{harness.display_name}</span>
+                    <span className="computer-harness-state">{st.label}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div className="computer-projects">
+        <FolderList
+          projects={projects}
+          busy={busy}
+          showLocations={expanded}
+          onRemove={onRemoveFolder}
+        />
+        {machine.online && (
+          <button
+            type="button"
+            className="button computer-add-folder"
+            disabled={busy}
+            onClick={onAddFolder}
+          >
+            <FolderPlus size={13} />
+            Add folder
+          </button>
+        )}
+      </div>
+
+      {showBackgroundToggle && (
+        <label className="computer-background-toggle">
+          <input
+            type="checkbox"
+            checked={desktopComputer.keep_available_in_background}
+            disabled={busy}
+            onChange={(e) => void onToggleBackground(e.target.checked)}
+          />
+          <span className="computer-background-text">
+            <strong>Keep this computer available when the window is closed</strong>
+            <span className="field-hint">
+              Kadan stays in the system tray so you can start tasks here from other devices.
+            </span>
+          </span>
+        </label>
+      )}
+    </li>
+  );
+}
+
 export default function ComputersSettings({
   machines,
   projects,
@@ -61,14 +342,14 @@ export default function ComputersSettings({
   onRevokeMachine,
   onDeleteMachine,
   onAddFolderForMachine,
+  onAddFolder,
   onDeleteProject,
   onToggleBackground,
 }: Props) {
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
   const [confirmRemove, setConfirmRemove] = useState<WorkMachine | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<WorkMachine | null>(null);
   const [confirmRemoveFolder, setConfirmRemoveFolder] = useState<WorkProject | null>(null);
+  const [showOtherLocations, setShowOtherLocations] = useState(false);
 
   const sortedMachines = useMemo(
     () =>
@@ -80,244 +361,110 @@ export default function ComputersSettings({
     [machines],
   );
 
-  const projectsByMachine = useMemo(() => {
+  const { projectsByMachine, otherProjects } = useMemo(() => {
+    const known = new Set(machines.map((machine) => machine.id));
     const map = new Map<string, WorkProject[]>();
+    const other: WorkProject[] = [];
     for (const project of projects) {
-      if (!project.machine_id) continue;
+      if (!project.machine_id || !known.has(project.machine_id)) {
+        other.push(project);
+        continue;
+      }
       const list = map.get(project.machine_id) ?? [];
       list.push(project);
       map.set(project.machine_id, list);
     }
-    return map;
-  }, [projects]);
+    return { projectsByMachine: map, otherProjects: other };
+  }, [machines, projects]);
 
-  async function submitRename(machine: WorkMachine) {
-    const trimmed = renameDraft.trim();
-    if (!trimmed || trimmed === machine.display_name) {
-      setRenamingId(null);
-      return;
-    }
-    await onRenameMachine(machine, trimmed);
-    setRenamingId(null);
-  }
+  const noComputers = sortedMachines.length === 0;
 
   return (
     <section className="page-card settings-card" aria-labelledby="computers-title">
       <header className="settings-section-head">
         <div>
           <h2 id="computers-title">Computers</h2>
-          <p className="field-hint">
-            Run coding threads and browse folders on any online computer connected to Kadan.
-          </p>
+          <p className="field-hint">Tasks run in folders on these computers.</p>
         </div>
       </header>
 
       {desktopComputer?.auth_revoked && (
-        <ProblemMessage error="This computer’s access was revoked. Sign in again to reconnect it for Work." />
+        <ProblemMessage error="This computer was disconnected. Sign in again to connect it." />
       )}
 
-      {sortedMachines.length === 0 ? (
-        <p className="field-hint">
-          No computers registered yet. Open Kadan Desktop on this computer or another computer to
-          make it available for Work.
-        </p>
+      {noComputers && otherProjects.length === 0 ? (
+        <EmptyState
+          action={
+            <Button disabled={busy} onClick={() => void onAddFolder()}>
+              <FolderPlus size={13} />
+              Add folder
+            </Button>
+          }
+        >
+          No computers yet. Open Kadan on a computer to add it.
+        </EmptyState>
       ) : (
         <ul className="settings-list computers-list">
-          {sortedMachines.map((machine) => {
-            const isThisComputer = desktopComputer?.machine_id === machine.id;
-            const machineProjects = projectsByMachine.get(machine.id) ?? [];
-            const isRenaming = renamingId === machine.id;
-            const showBackgroundToggle =
-              isThisComputer && desktopComputer?.role === "remote";
-
-            return (
-              <li key={machine.id} className="settings-list-item computer-card">
-                <div className="settings-row computer-card-head">
-                  <div className="settings-row-main computer-card-identity">
-                    {machine.role === "host" ? (
-                      <Monitor size={17} aria-hidden="true" />
-                    ) : (
-                      <Laptop size={17} aria-hidden="true" />
-                    )}
-                    {isRenaming ? (
-                      <form
-                        className="computer-rename-form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void submitRename(machine);
-                        }}
-                      >
-                        <input
-                          type="text"
-                          value={renameDraft}
-                          aria-label="Computer name"
-                          autoFocus
-                          maxLength={120}
-                          disabled={busy}
-                          onChange={(e) => setRenameDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") setRenamingId(null);
-                          }}
-                        />
-                        <button
-                          type="submit"
-                          className="icon"
-                          aria-label="Save name"
-                          disabled={busy || !renameDraft.trim()}
-                        >
-                          <Check size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon"
-                          aria-label="Cancel rename"
-                          disabled={busy}
-                          onClick={() => setRenamingId(null)}
-                        >
-                          <X size={14} />
-                        </button>
-                      </form>
-                    ) : (
-                      <>
-                        <strong>{machine.display_name}</strong>
-                        <StatusPill tone={machine.online ? "ok" : "muted"}>
-                          {machine.online ? "Online" : "Offline"}
-                        </StatusPill>
-                        <StatusPill>
-                          {machine.role === "host" ? "Host" : "Connected"}
-                        </StatusPill>
-                        <span className="field-hint">{formatMachineOs(machine.os)}</span>
-                        {isThisComputer && <StatusPill>This computer</StatusPill>}
-                      </>
-                    )}
-                  </div>
-
-                  {!isRenaming && (
-                    <div className="settings-row-actions">
-                      <button
-                        type="button"
-                        className="icon"
-                        aria-label={`Rename ${machine.display_name}`}
-                        title="Rename computer"
-                        disabled={busy}
-                        onClick={() => {
-                          setRenamingId(machine.id);
-                          setRenameDraft(machine.display_name);
-                        }}
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      {machine.role === "remote" && (
-                        <button
-                          type="button"
-                          className="button"
-                          disabled={busy}
-                          onClick={() => setConfirmRevoke(machine)}
-                        >
-                          <Unlink size={13} />
-                          Disconnect
-                        </button>
-                      )}
-                      {!machine.online && (
-                        <button
-                          type="button"
-                          className="icon is-danger"
-                          aria-label={`Remove ${machine.display_name}`}
-                          title="Remove offline computer"
-                          disabled={busy}
-                          onClick={() => setConfirmRemove(machine)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
-                  )}
+          {sortedMachines.map((machine) => (
+            <ComputerCard
+              key={machine.id}
+              machine={machine}
+              projects={projectsByMachine.get(machine.id) ?? []}
+              isThisComputer={desktopComputer?.machine_id === machine.id}
+              desktopComputer={desktopComputer}
+              busy={busy}
+              onRename={(name) => onRenameMachine(machine, name)}
+              onDisconnect={() => setConfirmRevoke(machine)}
+              onRemove={() => setConfirmRemove(machine)}
+              onAddFolder={() => void onAddFolderForMachine(machine)}
+              onRemoveFolder={setConfirmRemoveFolder}
+              onToggleBackground={onToggleBackground}
+            />
+          ))}
+          {(noComputers || otherProjects.length > 0) && (
+            <li className="settings-list-item computer-card">
+              <div className="settings-row computer-card-head">
+                <div className="settings-row-main computer-card-identity">
+                  <Folder size={17} aria-hidden="true" />
+                  <strong>{noComputers ? "Folders" : "Other folders"}</strong>
                 </div>
-
-                {showBackgroundToggle && (
-                  <label className="computer-background-toggle">
-                    <input
-                      type="checkbox"
-                      checked={desktopComputer.keep_available_in_background}
-                      disabled={busy}
-                      onChange={(e) => void onToggleBackground(e.target.checked)}
-                    />
-                    <span className="computer-background-text">
-                      <strong>Keep this computer available for Work in the background</strong>
-                      <span className="field-hint">
-                        Closing the window keeps Kadan in the system tray so you can run work here
-                        from other devices.
-                      </span>
-                    </span>
-                  </label>
+              </div>
+              {otherProjects.length > 0 && (
+                <button
+                  type="button"
+                  className="computer-details-toggle"
+                  aria-expanded={showOtherLocations}
+                  onClick={() => setShowOtherLocations((value) => !value)}
+                >
+                  <span>{showOtherLocations ? "Hide locations" : "Show locations"}</span>
+                  <ChevronDown
+                    size={13}
+                    aria-hidden="true"
+                    className={showOtherLocations ? "is-open" : ""}
+                  />
+                </button>
+              )}
+              <div className="computer-projects">
+                <FolderList
+                  projects={otherProjects}
+                  busy={busy}
+                  showLocations={showOtherLocations}
+                  onRemove={setConfirmRemoveFolder}
+                />
+                {noComputers && (
+                  <button
+                    type="button"
+                    className="button computer-add-folder"
+                    disabled={busy}
+                    onClick={() => void onAddFolder()}
+                  >
+                    <FolderPlus size={13} />
+                    Add folder
+                  </button>
                 )}
-
-                {machine.harnesses.length > 0 && (
-                  <div className="computer-harnesses" aria-label="Coding assistants on this computer">
-                    {machine.harnesses.map((harness) => {
-                      const st = harnessMachineStatus(harness);
-                      return (
-                        <span
-                          key={harness.id}
-                          className={`computer-harness-chip is-${st.tone}`}
-                          title={`${harness.display_name}: ${st.label}`}
-                        >
-                          <ProviderIcon harness={harness.id} size={13} />
-                          <span>{harness.display_name}</span>
-                          <span className="computer-harness-state">{st.label}</span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="computer-projects">
-                  <div className="computer-projects-head">
-                    <span className="field-hint">
-                      {machineProjects.length === 0
-                        ? "No project folders yet"
-                        : `${machineProjects.length} ${machineProjects.length === 1 ? "project" : "projects"}`}
-                    </span>
-                    {machine.online && (
-                      <button
-                        type="button"
-                        className="button computer-add-folder"
-                        disabled={busy}
-                        onClick={() => void onAddFolderForMachine(machine)}
-                      >
-                        <FolderPlus size={13} />
-                        Add folder
-                      </button>
-                    )}
-                  </div>
-                  {machineProjects.length > 0 && (
-                    <ul className="computer-project-list">
-                      {machineProjects.map((project) => (
-                        <li key={project.id} className="computer-project-item">
-                          <div className="settings-project-info">
-                            <Folder size={14} aria-hidden="true" />
-                            <div className="settings-project-text">
-                              <strong>{project.title}</strong>
-                              <span className="field-hint">{project.root_path}</span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            className="icon"
-                            aria-label={`Remove ${project.title}`}
-                            disabled={busy}
-                            onClick={() => setConfirmRemoveFolder(project)}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </li>
-            );
-          })}
+              </div>
+            </li>
+          )}
         </ul>
       )}
 
