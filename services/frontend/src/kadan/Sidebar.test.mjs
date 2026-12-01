@@ -576,7 +576,7 @@ test("sidebar shows Tasks/Routines toggle with unread failed dot and renders Run
   assert.ok(textOf(routineBuckets[1]).includes("In about 42 min"), "fuzzy routines say about");
   assert.ok(elements(routineBuckets[1]).some(n => n.props?.["aria-label"] === "Repeating"));
   const whenNode = elements(routineBuckets[1]).find(n => n.props?.className?.includes?.("routine-row-when"));
-  assert.equal(whenNode.props.title, "Every day at 8:00 AM (around ±10 min)");
+  assert.equal(whenNode.props.title, "Every day around 8:00 AM");
   assert.ok(textOf(routineBuckets[2]).includes("Monthly budget review"));
   assert.ok(textOf(routineBuckets[3]).includes("Past runs4"));
   assert.ok(elements(routineBuckets[3]).some(n => n.props?.className === "routine-run-error-badge"));
@@ -633,7 +633,7 @@ test("sidebar routine row tooltips use plain language for once_exact instead of 
     ["", { working: true, snoozed: false, settled: false }, 25, [], "routines", { running: true, settled: false }],
   );
   const whenNode = elements(tree).find(n => n.props?.className?.includes?.("routine-row-when"));
-  assert.equal(whenNode.props.title, "Once on Dec 1 at 8:00 PM");
+  assert.match(whenNode.props.title, /^Once, .+ at 8:00 PM$/);
   assert.equal(whenNode.props.title.includes("2026-12-01T"), false);
   assert.equal(whenNode.props.title.includes("America/New_York"), false);
 });

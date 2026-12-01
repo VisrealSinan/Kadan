@@ -43,15 +43,12 @@ export default function NewRoutineView({
     <div className="routine-view routine-new-view">
       <div className="routine-new-stage">
         {headerSlot}
-        <h1 className="work-new-title">Schedule a routine</h1>
-        <p className="work-new-sub">
-          Tell {agentName} what to handle automatically on a timer or repeating schedule.
-        </p>
+        <h1 className="work-new-title">What would you like done?</h1>
+        <p className="work-new-sub">{agentName} will do it on a schedule.</p>
         <div className="routine-new-card">
           <RoutineForm
             hostTimezone={hostTimezone}
-            submitLabel="Create routine"
-            submittingLabel="Creating…"
+            submitLabel="Save routine"
             busy={busy}
             externalError={error}
             onSubmit={handleSubmit}

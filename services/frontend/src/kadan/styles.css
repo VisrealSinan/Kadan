@@ -6784,8 +6784,7 @@ dialog.server-settings {
   flex-direction: column;
   gap: 6px;
 }
-.routine-field label,
-.routine-sublabel {
+.routine-field label {
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
@@ -6794,7 +6793,8 @@ dialog.server-settings {
 .routine-field input,
 .routine-inline-field input,
 .routine-inline-field select,
-.routine-fuzzy-window input {
+.routine-field select,
+.routine-vary-amount input {
   width: 100%;
   padding: 9px 12px;
   border-radius: var(--r-sm);
@@ -6812,17 +6812,6 @@ dialog.server-settings {
   border-radius: var(--r);
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 55%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.routine-schedule-box legend {
-  padding: 0 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-}
-.routine-schedule-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -6855,18 +6844,6 @@ dialog.server-settings {
   flex: 1;
   min-width: 110px;
 }
-.routine-weekday-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.routine-fuzzy-box {
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 .routine-checkbox {
   display: flex;
   align-items: flex-start;
@@ -6896,20 +6873,34 @@ dialog.server-settings {
   font-size: 12px;
   line-height: 1.4;
 }
-.routine-fuzzy-detail {
+.routine-more summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.routine-more[open] summary {
+  margin-bottom: 12px;
+}
+.routine-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.routine-vary {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-left: 25px;
 }
-.routine-fuzzy-window {
+.routine-vary-amount {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  padding-left: 25px;
   font-size: 13px;
   color: var(--text);
 }
-.routine-fuzzy-window input {
+.routine-vary-amount input {
   width: 72px;
   padding: 5px 8px;
 }
@@ -7000,12 +6991,6 @@ dialog.server-settings {
   color: var(--accent);
   font-size: 11px;
 }
-.routine-history-error {
-  margin: 0;
-  color: var(--error);
-  font-size: 12.5px;
-  line-height: 1.4;
-}
 .routine-history-chevron {
   position: absolute;
   right: 10px;
@@ -7035,11 +7020,6 @@ dialog.server-settings {
   background: var(--accent-soft);
   border-color: var(--accent-line);
 }
-.routine-failure-text {
-  flex-basis: 100%;
-  margin: 0;
-  font-size: 13.5px;
-}
 .routine-run-meta-bar {
   display: flex;
   flex-wrap: wrap;
@@ -7058,38 +7038,64 @@ dialog.server-settings {
 .routine-instructions-disclosure[open] summary {
   margin-bottom: 8px;
 }
-.routine-audit-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.routine-section-heading {
-  margin: 4px 0 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-.routine-audit-list {
+.routine-outcome {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 .routine-audit-message {
-  padding: 14px 16px;
-  border-radius: var(--r);
-  background: var(--surface);
-  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
-.routine-audit-entry-head {
+.routine-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.routine-steps-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.routine-steps-toggle svg {
+  transition: transform 0.15s ease;
+}
+.routine-steps-toggle svg.is-open {
+  transform: rotate(90deg);
+}
+.routine-step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.routine-step {
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+.routine-step-line {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 6px;
-  font-size: 12px;
-  color: var(--muted);
+  gap: 8px;
+  font-size: 13px;
+}
+.routine-step-line svg {
+  color: var(--ok);
+  flex-shrink: 0;
+}
+.routine-step.is-error .routine-step-line svg {
+  color: var(--error);
+}
+.routine-step .problem-details {
+  margin-top: 6px;
 }
 .routine-step-time {
   margin-left: auto;

@@ -199,6 +199,31 @@ export const WEEKDAY_CHIPS: readonly { day: number; short: string; label: string
   { day: 6, short: "Sun", label: "Sunday" },
 ];
 
+/** The one "When" choice on the routine form. */
+export type RoutineWhen = RecurringCadence | "once_exact" | "once_timer";
+
+export const ROUTINE_WHEN_OPTIONS: readonly { value: RoutineWhen; label: string }[] = [
+  { value: "daily", label: "Every day" },
+  { value: "weekdays", label: "Every weekday" },
+  { value: "weekly", label: "Every week" },
+  { value: "monthly", label: "Every month" },
+  { value: "interval", label: "Every few hours" },
+  { value: "once_exact", label: "Once, on a date" },
+  { value: "once_timer", label: "Once, after a wait" },
+];
+
+export function routineWhen(form: RoutineScheduleFormState): RoutineWhen {
+  return form.mode === "recurring" ? form.cadence : form.mode;
+}
+
+export function withRoutineWhen(
+  form: RoutineScheduleFormState,
+  when: RoutineWhen,
+): RoutineScheduleFormState {
+  if (when === "once_exact" || when === "once_timer") return { ...form, mode: when };
+  return { ...form, mode: "recurring", cadence: when };
+}
+
 export const DEFAULT_FUZZY_JITTER_MINUTES = 10;
 const MAX_TIMER_SECONDS = 31_536_000;
 const MAX_INTERVAL_MINUTES = 43_200;
@@ -295,6 +320,82 @@ export function getHeartbeatState(agentKey: string): Promise<AgentHeartbeatView>
   return api<AgentHeartbeatView>(`${agentPath(agentKey)}/heartbeat`);
 }
 
+// ── Run Results ──────────────────────────────────────────────────────────────
+
+/** One step a run took, in plain words. `detail` holds the technical record for Details. */
+export interface RoutineRunStep {
+  label: string;
+  failed: boolean;
+  at: string;
+  detail: string;
+}
+
+function technicalText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function hasContent(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return String(value).trim().length > 0;
+}
+
+function isResultError(data: RoutineAuditEntry["data"]): boolean {
+  if (!data || Array.isArray(data)) return false;
+  if (data.ok === false || data.is_error === true) return true;
+  return typeof data.error === "string" && data.error.trim().length > 0;
+}
+
+/** What the agent wrote during a run, in order. */
+export function routineRunNotes(transcript: RoutineAuditEntry[]): RoutineAuditEntry[] {
+  return transcript.filter((entry) => entry.kind === "assistant" && entry.content?.trim());
+}
+
+/** Every step a run took, with each action and its result joined into one line. */
+export function routineRunSteps(transcript: RoutineAuditEntry[]): RoutineRunStep[] {
+  const steps: RoutineRunStep[] = [];
+  const byCall = new Map<string, RoutineRunStep>();
+  for (const entry of transcript) {
+    if (entry.kind === "assistant") continue;
+    if (entry.kind === "tool_result" && entry.call_id && byCall.has(entry.call_id)) {
+      const step = byCall.get(entry.call_id)!;
+      step.failed = isResultError(entry.data);
+      if (hasContent(entry.data)) {
+        step.detail = [step.detail, technicalText(entry.data)].filter(Boolean).join("\n\n");
+      }
+      continue;
+    }
+    const step: RoutineRunStep = {
+      label:
+        entry.kind === "event"
+          ? entry.content?.trim() || formatAuditToolName(entry.name)
+          : formatAuditToolName(entry.kind === "observation" ? entry.name : entry.tool),
+      failed: entry.kind === "tool_result" && isResultError(entry.data),
+      at: entry.created_at,
+      detail: technicalText(
+        entry.kind === "tool_call"
+          ? hasContent(entry.arguments) ? entry.arguments : null
+          : hasContent(entry.data) ? entry.data : null,
+      ),
+    };
+    if (entry.kind === "tool_call" && entry.call_id) byCall.set(entry.call_id, step);
+    steps.push(step);
+  }
+  return steps;
+}
+
+/** "Show 1 step" / "Show 3 steps". */
+export function showStepsLabel(count: number): string {
+  return `Show ${count} ${count === 1 ? "step" : "steps"}`;
+}
+
 // ── Pure Status & Schedule Helpers ───────────────────────────────────────────
 
 export function isRoutineRunActive(status: RoutineRunStatus): boolean {
@@ -312,7 +413,7 @@ export function isFuzzySchedule(schedule: RoutineSchedule): boolean {
 export function routineRunStatusLabel(status: RoutineRunStatus): string {
   switch (status) {
     case "queued":
-      return "Queued";
+      return "Waiting to start";
     case "running":
       return "Running";
     case "completed":
@@ -320,26 +421,26 @@ export function routineRunStatusLabel(status: RoutineRunStatus): string {
     case "failed":
       return "Failed";
     case "cancelled":
-      return "Cancelled";
+      return "Stopped";
   }
 }
 
 export function routineSourceLabel(source: RoutineRunSource): string {
-  return source === "heartbeat" ? "Heartbeat" : "Scheduled routine";
+  return source === "heartbeat" ? "Automatic check-in" : "Routine";
 }
 
 export function routineEventKindLabel(kind: RoutineRunEventKind): string {
   switch (kind) {
     case "work":
-      return "Work update";
-    case "t3":
       return "Task update";
+    case "t3":
+      return "Coding tool update";
     case "image":
       return "Image update";
     case "group_chat":
-      return "Group chat update";
+      return "Group Chat update";
     case "system":
-      return "System update";
+      return "Kadan update";
   }
 }
 
@@ -546,68 +647,75 @@ export function formatRunTimestamp(
   return `${formatShortDateInZone(target, !sameYear, displayTz)} · ${clock}`;
 }
 
+/** "today at 3:30 PM", "tomorrow at 9:00 AM", or "Fri, Dec 4 at 9:00 AM", in this computer's time. */
+function onceAtLabel(target: Date, now: number): string {
+  const today = new Date(now);
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const clock = formatClock12h(formatTimeHm(target));
+  if (sameDay(target, today)) return `today at ${clock}`;
+  if (sameDay(target, tomorrow)) return `tomorrow at ${clock}`;
+  const date = target.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(target.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
+  });
+  return `${date} at ${clock}`;
+}
+
+function ordinal(day: number): string {
+  const teen = day % 100 >= 11 && day % 100 <= 13;
+  const suffix = teen ? "th" : (["th", "st", "nd", "rd"][day % 10] ?? "th");
+  return `${day}${suffix}`;
+}
+
 /** Plain-language summary of any schedule, free of cron syntax or raw ISO strings. */
-export function formatPlainScheduleSummary(schedule: RoutineSchedule): string {
+export function formatPlainScheduleSummary(schedule: RoutineSchedule, now = Date.now()): string {
   if (schedule.kind === "once_exact") {
     const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(schedule.local_datetime);
     if (!match) return "Once";
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    const clock = formatClock12h(`${match[4]}:${match[5]}`);
-    const dateObj = new Date(year, month - 1, day);
-    const sameYear = year === new Date().getFullYear();
-    const dateLabel = dateObj.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      ...(sameYear ? {} : { year: "numeric" }),
-    });
-    return `Once on ${dateLabel} at ${clock}`;
+    const target = new Date(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      Number(match[4]),
+      Number(match[5]),
+    );
+    return `Once, ${onceAtLabel(target, now)}`;
   }
-
   if (schedule.kind === "once_timer") {
-    const seconds = schedule.duration_seconds;
-    if (seconds >= 3600 && seconds % 3600 === 0) {
-      const hours = seconds / 3600;
-      return `Once in ${hours} ${hours === 1 ? "hour" : "hours"}`;
-    }
-    if (seconds >= 60 && seconds % 60 === 0) {
-      const minutes = seconds / 60;
-      return `Once in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
-    }
-    return `Once in ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+    const runAt = schedule.run_at ? new Date(schedule.run_at) : null;
+    const target =
+      runAt && !Number.isNaN(runAt.getTime())
+        ? runAt
+        : new Date(now + schedule.duration_seconds * 1000);
+    return `Once, ${onceAtLabel(target, now)}`;
   }
-
-  const fuzzySuffix =
-    schedule.kind === "recurring_fuzzy"
-      ? ` (around ±${schedule.jitter_minutes} min)`
-      : "";
-
+  const fuzzy = schedule.kind === "recurring_fuzzy";
   if (schedule.cadence === "interval") {
     const mins = schedule.interval_minutes ?? 60;
-    const base =
+    const every =
       mins >= 60 && mins % 60 === 0
-        ? `Every ${mins / 60} ${mins / 60 === 1 ? "hour" : "hours"}`
-        : `Every ${mins} ${mins === 1 ? "minute" : "minutes"}`;
-    return `${base}${fuzzySuffix}`;
+        ? `every ${mins / 60 === 1 ? "hour" : `${mins / 60} hours`}`
+        : `every ${mins === 1 ? "minute" : `${mins} minutes`}`;
+    return fuzzy ? `About ${every}` : every.replace(/^e/, "E");
   }
-
   const clock = schedule.time_of_day ? formatClock12h(schedule.time_of_day) : "";
-  if (schedule.cadence === "daily") {
-    return `Every day at ${clock}${fuzzySuffix}`;
-  }
-  if (schedule.cadence === "weekdays") {
-    return `Weekdays at ${clock}${fuzzySuffix}`;
-  }
+  const at = `${fuzzy ? "around" : "at"} ${clock}`;
+  if (schedule.cadence === "daily") return `Every day ${at}`;
+  if (schedule.cadence === "weekdays") return `Every weekday ${at}`;
   if (schedule.cadence === "weekly") {
-    const days = (schedule.weekdays ?? [])
+    const names = (schedule.weekdays ?? [])
       .map((day) => WEEKDAY_CHIPS[day]?.short)
-      .filter(Boolean)
-      .join(", ");
-    return `Every ${days || "week"} at ${clock}${fuzzySuffix}`;
+      .filter(Boolean);
+    const days =
+      names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+    return `Every ${days || "week"} ${at}`;
   }
-  const dayOfMonth = schedule.day_of_month ?? 1;
-  return `Monthly on day ${dayOfMonth} at ${clock}${fuzzySuffix}`;
+  return `Every month on the ${ordinal(schedule.day_of_month ?? 1)} ${at}`;
 }
 
 export interface GroupedRoutines {
@@ -760,10 +868,10 @@ export function buildSchedulePayload(
 
   if (form.mode === "once_exact") {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) {
-      return { error: "Choose a valid date." };
+      return { error: "Choose a date." };
     }
     if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(form.time)) {
-      return { error: "Choose a valid time." };
+      return { error: "Choose a time." };
     }
     const schedule: OnceExactSchedule = {
       kind: "once_exact",
@@ -775,12 +883,12 @@ export function buildSchedulePayload(
 
   if (form.mode === "once_timer") {
     if (!Number.isInteger(form.timerAmount) || form.timerAmount < 1) {
-      return { error: "Enter a whole number of minutes or hours for the timer." };
+      return { error: "Enter a whole number of minutes or hours." };
     }
     const durationSeconds =
       form.timerUnit === "hours" ? form.timerAmount * 3600 : form.timerAmount * 60;
     if (durationSeconds < 1 || durationSeconds > MAX_TIMER_SECONDS) {
-      return { error: "Timers can be set up to one year from now." };
+      return { error: "Choose a wait of one year or less." };
     }
     const schedule: OnceTimerSchedule = {
       kind: "once_timer",
@@ -795,18 +903,18 @@ export function buildSchedulePayload(
       form.jitterMinutes < 1 ||
       form.jitterMinutes > MAX_JITTER_MINUTES
     ) {
-      return { error: "The around-this-time window must be between 1 and 180 minutes." };
+      return { error: "Vary the time by 1 to 180 minutes." };
     }
   }
 
   if (form.cadence === "interval") {
     if (!Number.isInteger(form.intervalAmount) || form.intervalAmount < 1) {
-      return { error: "Enter how often this routine should repeat." };
+      return { error: "Enter the time between runs." };
     }
     const intervalMinutes =
       form.intervalUnit === "hours" ? form.intervalAmount * 60 : form.intervalAmount;
     if (intervalMinutes < 1 || intervalMinutes > MAX_INTERVAL_MINUTES) {
-      return { error: "Repeating intervals can be between 1 minute and 30 days." };
+      return { error: "Choose a time between runs from 1 minute to 30 days." };
     }
     if (form.fuzzy) {
       const schedule: RecurringFuzzySchedule = {
@@ -826,7 +934,7 @@ export function buildSchedulePayload(
   }
 
   if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(form.time)) {
-    return { error: "Choose what time of day this routine should run." };
+    return { error: "Choose a time." };
   }
 
   if (form.cadence === "weekly") {
@@ -834,7 +942,7 @@ export function buildSchedulePayload(
       .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
       .sort((a, b) => a - b);
     if (weekdays.length === 0) {
-      return { error: "Pick at least one day of the week." };
+      return { error: "Choose at least one day." };
     }
     if (form.fuzzy) {
       const schedule: RecurringFuzzySchedule = {
@@ -859,7 +967,7 @@ export function buildSchedulePayload(
 
   if (form.cadence === "monthly") {
     if (!Number.isInteger(form.dayOfMonth) || form.dayOfMonth < 1 || form.dayOfMonth > 31) {
-      return { error: "Pick a day of the month between 1 and 31." };
+      return { error: "Choose a day from 1 to 31." };
     }
     if (form.fuzzy) {
       const schedule: RecurringFuzzySchedule = {
