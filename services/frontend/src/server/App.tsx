@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
-import { Activity, Cpu, ExternalLink, Home, Settings } from "lucide-react";
+import { Cpu, ExternalLink, Home, SlidersHorizontal } from "lucide-react";
 import PetAvatar from "../kadan/PetAvatar";
 import { PetContext, useAgentPet } from "../kadan/PetContext";
 import { agentHue } from "../kadan/pet";
@@ -8,11 +8,9 @@ import ProblemMessage from "../kadan/ProblemMessage";
 import { Loading } from "../kadan/ui";
 import type { PetJob } from "../kadan/types";
 import { getJson, kadanPath, type Agent } from "./api";
-import ActivityPage from "./ActivityPage";
 import AgentPage from "./AgentPage";
 import HomePage from "./HomePage";
 import { movedSection, settingsAddress } from "./movedToSettings";
-import SettingsPage from "./SettingsPage";
 
 /** When this page is embedded in the app there is nowhere to go back to, so links to the app are hidden. */
 const embedded = typeof window !== "undefined" && window.self !== window.top;
@@ -83,8 +81,10 @@ export default function ServerApp() {
               <span>AI models</span>
             </a>
             {agent && <AgentNavItem agent={agent} current={section === "agent"} />}
-            <NavItem to="/server/activity" current={section === "activity"} icon={<Activity size={16} />}>Activity</NavItem>
-            <NavItem to="/server/settings" current={section === "settings"} icon={<Settings size={16} />}>Settings</NavItem>
+            <a className="srv-nav-link" href={settingsAddress("advanced")}>
+              <SlidersHorizontal size={16} />
+              <span>Advanced</span>
+            </a>
           </nav>
           {!embedded && (
             <a className="srv-nav-link srv-open-kadan" href="/">
@@ -100,8 +100,6 @@ export default function ServerApp() {
           <Routes>
             <Route index element={<HomePage agent={agent} />} />
             <Route path="agent/*" element={agent ? <AgentPage agent={agent} /> : <Loading>Loading your agent…</Loading>} />
-            <Route path="activity" element={<ActivityPage />} />
-            <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<HomePage agent={agent} />} />
           </Routes>
         </main>

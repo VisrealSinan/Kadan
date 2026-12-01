@@ -329,15 +329,19 @@ test("old /server addresses for moved pages open the matching Settings section",
   const moved = load("./movedToSettings.ts", { "../kadan/settings/sections": sections });
   assert.equal(moved.movedSection("/server/models"), "ai-models");
   assert.equal(moved.movedSection("/server/models/extra"), "ai-models");
+  assert.equal(moved.movedSection("/server/activity"), "advanced");
+  assert.equal(moved.movedSection("/server/settings"), "advanced");
+  assert.equal(moved.movedSection("/server/settings/"), "advanced");
   assert.equal(moved.movedSection("/server"), null);
   assert.equal(moved.movedSection("/server/agent/memories"), null);
   assert.equal(moved.movedSection("/server/toString"), null);
   assert.equal(moved.settingsAddress("ai-models"), "/#settings/ai-models");
+  assert.equal(moved.settingsAddress("advanced"), "/#settings/advanced");
 });
 
 test("Activity and memory labels avoid technical terms", () => {
   const stub = new Proxy({}, { get: () => () => null });
-  const activity = load("./ActivityPage.tsx", { react: { useState: (v) => [v, () => {}] }, "react/jsx-runtime": stub, "./api": stub, "./common": stub });
+  const activity = load("./Activity.tsx", { react: { useState: (v) => [v, () => {}] }, "react/jsx-runtime": stub, "./api": stub, "../kadan/ui": stub });
   assert.equal(activity.REQUEST_LABEL.LLM, "Chat reply");
   assert.equal(activity.REQUEST_LABEL.STT, "Dictation");
   assert.equal(activity.requestOutcome({ status: 200 }).label, "Done");
@@ -346,19 +350,115 @@ test("Activity and memory labels avoid technical terms", () => {
   assert.equal(activity.duration(2400), "2.4 s");
   assert.equal(activity.duration(125000), "2 min 5 s");
 
-  const home = load("./HomePage.tsx", { "react-router": stub, "lucide-react": stub, "react/jsx-runtime": stub });
-  assert.equal(home.meterLabel("GPU 0 memory used"), "Graphics card 1 memory");
-  assert.equal(home.meterLabel("System RAM used"), "Computer memory");
+  const meters = load("./MemoryMeters.tsx", { "react/jsx-runtime": stub, "./api": stub, "../kadan/ui": stub });
+  assert.equal(meters.meterLabel("GPU 0 memory used"), "Graphics card 1 memory");
+  assert.equal(meters.meterLabel("System RAM used"), "Computer memory");
 });
 
-test("This computer summarizes Kadan's services in one line", () => {
-  const stub = new Proxy({}, { get: () => () => null });
-  const page = load("./ThisComputer.tsx", { react: { useState: (v) => [v, () => {}], useEffect() {}, useCallback: (f) => f }, "react/jsx-runtime": stub, "lucide-react": stub, "../kadan/desktop": stub, "./common": stub });
+/** Loads ThisComputer with fake hooks; `states` are the component's useState values in call order. */
+function thisComputer(states, desktop = {}) {
+  let index = 0;
+  const jsx = (type, props) => ({ type, props });
+  const module = load("./ThisComputer.tsx", {
+    react: {
+      useState: (initial) => {
+        const slot = index++;
+        if (!(slot in states)) states[slot] = initial;
+        return [states[slot], (next) => { states[slot] = typeof next === "function" ? next(states[slot]) : next; }];
+      },
+      useEffect() {},
+      useCallback: (f) => f,
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": { ChevronRight: "ChevronRight", FolderOpen: "FolderOpen" },
+    "../kadan/desktop": desktop,
+    "../kadan/ConfirmDialog": { default: "ConfirmDialog" },
+    "../kadan/problem": problemModule,
+    "../kadan/ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "../kadan/ui": { Button: "Button", Choice: "Choice", Loading: "Loading", Notice: "Notice", StatusPill: "StatusPill" },
+  });
+  return { module, render: (props) => { index = 0; return module.default(props); } };
+}
+
+const hostStatus = (overrides = {}) => ({
+  mode: "host",
+  status: {
+    running: true,
+    services: [
+      { id: "api", label: "Main service", phase: "running", message: "" },
+      { id: "runner", label: "Agent", phase: "running", message: "" },
+      { id: "worker", label: "AI models", phase: "running", message: "" },
+    ],
+    server_local_url: "", worker_binary_found: true, python_runtime_found: true,
+  },
+  settings: { bind_all_interfaces: false, server_port: 8000, worker_token: "k", data_dir: "/home/me/Kadan", auto_start_server: true, launch_at_login: false },
+  hardware: { hostname: "desk", lan_ip: null, cpu_cores: 8, total_ram_mb: 0, available_ram_mb: 0, gpus: [{ name: "RTX", total_vram_mb: 0, free_vram_mb: 0 }] },
+  ...overrides,
+});
+
+test("Advanced on this computer summarizes Kadan in one line", () => {
+  const { module } = thisComputer([]);
   const status = (running, ...phases) => ({ running, services: phases.map((phase) => ({ phase })) });
-  assert.equal(page.hostSummary(status(true, "running", "running", "running")).label, "Running on this computer");
-  assert.equal(page.hostSummary(status(true, "running", "starting", "stopped")).label, "Starting…");
-  assert.equal(page.hostSummary(status(false, "stopped", "stopped", "stopped")).label, "Stopped");
-  assert.equal(page.hostSummary(status(true, "running", "error", "running")).tone, "problem");
+  assert.equal(module.hostSummary(status(true, "running", "running", "running")).label, "Kadan is running on this computer");
+  assert.equal(module.hostSummary(status(true, "running", "starting", "stopped")).label, "Kadan is starting…");
+  assert.equal(module.hostSummary(status(false, "stopped", "stopped", "stopped")).label, "Kadan is stopped");
+  assert.equal(module.hostSummary(status(true, "running", "error", "running")).tone, "problem");
+  assert.equal(module.folderName("/home/me/Kadan Data/"), "Kadan Data");
+  assert.equal(module.folderName("C:\\Users\\me\\Kadan"), "Kadan");
+  assert.equal(module.folderName("/"), "/");
+});
+
+test("Advanced opens to one status line with Restart and keeps every control reachable", async () => {
+  const calls = [];
+  const states = [hostStatus(), "", "", 0, false];
+  const { render } = thisComputer(states, {
+    startHost: async () => { calls.push("start"); },
+    stopHost: async () => { calls.push("stop"); },
+    restartHostService: async (id) => { calls.push(`restart ${id}`); },
+  });
+  let tree = render({ troubleshooting: "extras" });
+  const all = (node) => findNodes(node, () => true);
+  const pill = findNodes(tree, (node) => node.type === "StatusPill")[0];
+  assert.equal(textContent(pill), "Kadan is running on this computer");
+  const restart = findNodes(tree, (node) => node.type === "Button" && textContent(node) === "Restart" && !node.props["aria-label"])[0];
+  assert.equal(restart.props.variant, "primary");
+  await restart.props.onClick();
+  assert.deepEqual(calls, ["start"]);
+
+  // The start-up choices are visible; troubleshooting and More options are collapsed components.
+  const choices = findNodes(tree, (node) => typeof node.type === "function" && node.type.name === "StartupChoices")[0];
+  const labels = all(choices.type(choices.props)).filter((node) => node.type === "label").map(textContent);
+  assert.ok(labels.includes("Open Kadan when I sign in to this computer"));
+  assert.ok(labels.includes("Start Kadan automatically"));
+  const troubleshooting = findNodes(tree, (node) => typeof node.type === "function" && node.type.name === "Troubleshooting")[0];
+  assert.ok(troubleshooting);
+  assert.ok(JSON.stringify(troubleshooting.props.children).includes("extras"));
+
+  // Stop asks first.
+  const parts = findNodes(troubleshooting.props.children, (node) => typeof node.type === "function" && node.type.name === "Parts")[0];
+  const partsTree = parts.type(parts.props);
+  const stop = findNodes(partsTree, (node) => node.type === "Button" && textContent(node) === "Stop Kadan")[0];
+  stop.props.onClick();
+  tree = render({ troubleshooting: "extras" });
+  const confirm = findNodes(tree, (node) => node.type === "ConfirmDialog")[0];
+  assert.equal(confirm.props.title, "Stop Kadan?");
+  assert.equal(confirm.props.confirm, "Stop");
+  await confirm.props.onConfirm();
+  assert.deepEqual(calls, ["start", "stop"]);
+
+  const restartPart = findNodes(partsTree, (node) => node.props?.["aria-label"] === "Restart AI models")[0];
+  await restartPart.props.onClick();
+  assert.equal(calls.at(-1), "restart worker");
+});
+
+test("Advanced explains in one sentence when Kadan runs on another computer", () => {
+  let opened = false;
+  const { render } = thisComputer([hostStatus({ mode: "connect" }), "", "", 0, false]);
+  const tree = render({ troubleshooting: null, onOpenServerSettings: () => { opened = true; } });
+  assert.ok(textContent(tree).includes("Kadan is running on another computer."));
+  const change = findNodes(tree, (node) => node.type === "Button" && textContent(node) === "Change")[0];
+  change.props.onClick();
+  assert.equal(opened, true);
 });
 
 test("Kadan names where it runs in plain words", () => {

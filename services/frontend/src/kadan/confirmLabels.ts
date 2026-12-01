@@ -11,6 +11,7 @@ const PROGRESSIVE: Record<string, string> = {
   move: "Moving",
   remove: "Removing",
   replace: "Replacing",
+  restart: "Restarting",
   restore: "Restoring",
   save: "Saving",
   send: "Sending",

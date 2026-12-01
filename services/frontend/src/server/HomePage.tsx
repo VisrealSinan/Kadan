@@ -1,11 +1,9 @@
 import { useNavigate } from "react-router";
 import { ChevronRight } from "lucide-react";
-import type { MetricsResponse } from "../hikari/api/generated/types.gen";
 import PetAvatar from "../kadan/PetAvatar";
 import { useAgentPet } from "../kadan/PetContext";
-import ProblemMessage from "../kadan/ProblemMessage";
 import { formatBytes, storagePath, usePoll, type Agent } from "./api";
-import { Meter, PageHeader } from "./common";
+import { PageHeader } from "./common";
 
 interface Stats {
   resources: Record<string, number>;
@@ -13,14 +11,6 @@ interface Stats {
   database_bytes: number;
   trashed_resources: number;
   trashed_assets: number;
-}
-
-/** Plain names for memory meters; graphics cards are numbered from one for people. */
-export function meterLabel(label: string): string {
-  const gpu = /GPU (\d+)/i.exec(label);
-  if (gpu) return `Graphics card ${Number(gpu[1]) + 1} memory`;
-  if (/ram|system/i.test(label)) return "Computer memory";
-  return label.replace(/ used$/i, "");
 }
 
 function AgentCard({ agent }: { agent: Agent }) {
@@ -44,29 +34,11 @@ function AgentCard({ agent }: { agent: Agent }) {
 }
 
 export default function HomePage({ agent }: { agent: Agent | null }) {
-  const metrics = usePoll<MetricsResponse>("/hikari/v1/metrics", 5000);
-
   return (
     <div className="srv-page">
       <PageHeader title="Home" />
-
       <div className="srv-two">
         {agent && <AgentCard agent={agent} />}
-        <section className="srv-card">
-          <header className="srv-card-head">
-            <h2>Memory in use</h2>
-            <p>Includes everything running on this computer, not only Kadan.</p>
-          </header>
-          {metrics.data?.resources.length ? (
-            metrics.data.resources.map((meter) => (
-              <Meter key={meter.label} label={meterLabel(meter.label)} used={meter.used} total={meter.total} unit="GB" />
-            ))
-          ) : (
-            metrics.error
-              ? <ProblemMessage error={metrics.error} onRetry={metrics.reload} />
-              : <p className="field-hint">Checking memory…</p>
-          )}
-        </section>
       </div>
     </div>
   );
