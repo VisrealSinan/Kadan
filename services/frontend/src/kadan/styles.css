@@ -5400,25 +5400,43 @@ dialog.server-settings {
   flex-direction: column;
   gap: 8px;
 }
-.work-folder-bar {
+.folder-picker-crumbs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 2px;
+  min-height: 32px;
+  padding: 4px 8px;
   border-radius: var(--r-sm);
   background: var(--panel);
   border: 1px solid var(--line);
+  font-size: 13px;
 }
-.work-folder-current {
-  font-family: var(--mono);
-  font-size: 12px;
+.folder-picker-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  color: var(--faint);
+}
+.folder-picker-crumb button {
+  min-height: 24px;
+  padding: 2px 6px;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 13px;
+}
+.folder-picker-crumb button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.folder-picker-crumb strong {
+  padding: 2px 6px;
+  color: var(--text);
+  font-weight: 500;
 }
 .work-folder-list {
+  list-style: none;
+  margin: 0;
   max-height: 220px;
   overflow-y: auto;
   border: 1px solid var(--line);
@@ -5428,16 +5446,30 @@ dialog.server-settings {
   flex-direction: column;
   padding: 4px;
 }
+.work-folder-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--r-sm);
+}
+.work-folder-entry-row.selected {
+  background: var(--raised);
+}
 .work-folder-entry {
+  flex: 1;
+  min-width: 0;
   justify-content: flex-start;
   min-height: 32px;
   padding: 4px 10px;
   font-size: 13px;
   color: var(--muted);
 }
-.work-folder-entry.selected {
-  background: var(--raised);
+.work-folder-entry-row.selected .work-folder-entry {
   color: var(--text);
+  font-weight: 500;
+}
+.work-folder-open {
+  flex-shrink: 0;
 }
 .work-project-list {
   list-style: none;
@@ -7078,17 +7110,6 @@ dialog.server-settings {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.work-folder-git {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  font-size: 11px;
-  color: var(--faint);
-}
 
 .computers-list {
   display: flex;
@@ -7136,53 +7157,78 @@ dialog.server-settings {
   gap: 2px;
   font-size: 13px;
 }
-.computer-harnesses {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.computer-menu {
+  position: relative;
 }
-.computer-harness-chip {
+.computer-menu .menu {
+  right: 0;
+  min-width: 160px;
+}
+.computer-details-toggle {
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  font-size: 12px;
+  gap: 4px;
+  min-height: 24px;
+  margin-top: -6px;
+  padding: 2px 6px;
+  margin-left: 19px;
   color: var(--muted);
+  font-size: 12.5px;
 }
-.computer-harness-chip.is-ok {
-  border-color: color-mix(in srgb, var(--ok, #3fb950) 35%, var(--line));
+.computer-details-toggle:hover {
   color: var(--text);
 }
-.computer-harness-chip.is-warn {
-  border-color: color-mix(in srgb, var(--warn, #d29922) 40%, var(--line));
+.computer-details-toggle svg {
+  transition: transform 160ms var(--out);
+}
+.computer-details-toggle svg.is-open {
+  transform: rotate(180deg);
+}
+.computer-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--panel);
+}
+.computer-details p {
+  margin: 0;
+}
+.computer-harnesses {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.computer-harness-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text);
 }
 .computer-harness-state {
+  margin-left: auto;
   color: var(--faint);
-  font-size: 11px;
+  font-size: 12px;
 }
-.computer-harness-chip.is-ok .computer-harness-state {
+.computer-harness-row.is-ok .computer-harness-state {
   color: var(--ok, #3fb950);
 }
-.computer-harness-chip.is-warn .computer-harness-state {
+.computer-harness-row.is-warn .computer-harness-state {
   color: var(--warn, #d29922);
 }
 .computer-projects {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
-}
-.computer-projects-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 .computer-add-folder {
+  align-self: flex-start;
   min-height: 28px;
   padding: 3px 9px;
   font-size: 12.5px;
