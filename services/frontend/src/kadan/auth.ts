@@ -115,6 +115,18 @@ export function revokeAllOwnerSessions(
   return api<{ revoked: number }>(`/auth/sessions${query}`, undefined, "DELETE");
 }
 
+/** A signed-in device's second line: when it was last used. */
+export function lastActiveLabel(session: Pick<OwnerSession, "last_used_at">): string {
+  const when = formatSessionWhen(session.last_used_at);
+  return when ? `Last active ${when}` : "";
+}
+
+/** The notice after signing devices out. */
+export function signedOutLabel(count: number): string {
+  if (count === 0) return "No other devices were signed in.";
+  return `Signed out ${count} ${count === 1 ? "device" : "devices"}.`;
+}
+
 export function formatSessionWhen(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";

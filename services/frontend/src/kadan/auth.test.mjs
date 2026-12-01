@@ -144,3 +144,42 @@ test("password problems get plain wording instead of the generic sign-in sentenc
   const other = Object.assign(new Error("boom"), { status: 500 });
   assert.equal(describePasswordProblem(other), other);
 });
+
+test("device lines and sign-out notices read plainly", () => {
+  const auth = loadTs("./auth.ts");
+  assert.match(auth.lastActiveLabel({ last_used_at: "2026-11-30T10:00:00Z" }), /^Last active /);
+  assert.equal(auth.lastActiveLabel({ last_used_at: "not a date" }), "");
+  assert.equal(auth.signedOutLabel(0), "No other devices were signed in.");
+  assert.equal(auth.signedOutLabel(1), "Signed out 1 device.");
+  assert.equal(auth.signedOutLabel(3), "Signed out 3 devices.");
+});
+
+test("the sign-in screen says Kadan password and Change computer", async () => {
+  const React = (await import("react")).default;
+  const jsxRuntime = await import("react/jsx-runtime");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const icons = new Proxy({}, { get: () => () => null });
+  const { default: OwnerSignIn } = loadTs("./OwnerSignIn.tsx", {
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    "lucide-react": icons,
+    "./auth": loadTs("./auth.ts"),
+    "./ProblemMessage": { default: () => null, ProblemDetails: () => null },
+    "./desktop": { isDesktopApp: () => true },
+    "./ServerSettings": { default: () => null },
+  });
+  // Visible text only: class names keep their old "owner-auth" prefix.
+  const render = (mode) => renderToStaticMarkup(
+    React.createElement(OwnerSignIn, { mode, onAuthenticated() {}, onRetry() {} }),
+  ).replace(/<[^>]*>/g, " ");
+  const signin = render("signin");
+  assert.match(signin, /Kadan password/);
+  assert.match(signin, /Change computer/);
+  assert.doesNotMatch(signin, /owner|Change server/i);
+  const setup = render("not_configured");
+  assert.match(setup, /Create a Kadan password first/);
+  assert.match(setup, /Access from other devices/);
+  assert.match(setup, /Check now/);
+  assert.doesNotMatch(setup, /owner|Remote access/i);
+  assert.match(render("connecting"), /Change computer/);
+});

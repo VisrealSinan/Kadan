@@ -96,129 +96,233 @@ test("remoteAccess helpers call expected API endpoints", async () => {
   ]);
 });
 
-test("deriveTailscaleSetupSteps and badges reflect every guided setup stage", () => {
+const iconStub = new Proxy({}, { get: () => () => null });
+
+function loadUi() {
+  return loadTs("./ui.tsx", {
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    "lucide-react": iconStub,
+    "./confirmLabels": loadTs("./confirmLabels.ts"),
+  });
+}
+
+function loadProblemMessage() {
+  return loadTs("./ProblemMessage.tsx", {
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    "lucide-react": iconStub,
+    "./problem": loadTs("./problem.ts"),
+    "./ui": loadUi(),
+  });
+}
+
+test("the guided setup shows only the first unfinished step and one badge", () => {
   const mod = loadTs("./remoteAccess.ts");
+  const at = (passwordSet, overrides) => {
+    const progress = mod.remoteAccessProgress(passwordSet, makeStatus(overrides));
+    return [progress.current, progress.stage, plain(mod.remoteAccessBadge(progress))];
+  };
 
-  // 1. Missing owner password.
-  const noPassword = makeStatus({
-    root: { owner_password_configured: false },
-    tailscale: { installed: false, state: "not_installed", https_url: null },
-  });
-  assert.deepEqual(plain(mod.remoteAccessOverallBadge(noPassword)), {
-    label: "Password needed",
-    tone: "warn",
-  });
-  assert.deepEqual(
-    plain(mod.deriveTailscaleSetupSteps(noPassword)).map((s) => [s.id, s.state]),
-    [
-      ["password", "current"],
-      ["install", "upcoming"],
-      ["signin", "upcoming"],
-      ["sharing", "upcoming"],
-    ],
-  );
-
-  // 2. Password set, Tailscale not installed.
-  const notInstalled = makeStatus({
-    tailscale: { installed: false, state: "not_installed", https_url: null },
-  });
-  assert.deepEqual(plain(mod.remoteAccessOverallBadge(notInstalled)), {
-    label: "Install Tailscale",
-    tone: "",
-  });
-  assert.equal(mod.deriveTailscaleSetupSteps(notInstalled)[1].state, "current");
-
-  // 3. Installed, needs sign-in.
-  const needsLogin = makeStatus({
-    tailscale: { state: "needs_login", https_url: null },
-  });
-  assert.deepEqual(plain(mod.remoteAccessOverallBadge(needsLogin)), {
-    label: "Finish setup",
-    tone: "warn",
-  });
-  assert.equal(mod.deriveTailscaleSetupSteps(needsLogin)[2].state, "current");
-
-  // 4. Connected, sharing off.
-  const readyToEnable = makeStatus();
-  assert.deepEqual(plain(mod.remoteAccessOverallBadge(readyToEnable)), {
-    label: "Ready to turn on",
-    tone: "warn",
-  });
-  assert.equal(mod.deriveTailscaleSetupSteps(readyToEnable)[3].state, "current");
-  assert.equal(mod.activeRemoteAddress(readyToEnable), null);
-
-  // 5. Private Tailnet access enabled.
-  const tailnetOn = makeStatus({
-    tailscale: { serve_enabled: true, sharing_mode: "tailnet" },
-  });
-  assert.deepEqual(plain(mod.remoteAccessOverallBadge(tailnetOn)), {
-    label: "Private access on",
-    tone: "ok",
-  });
-  assert.deepEqual(
-    plain(mod.deriveTailscaleSetupSteps(tailnetOn)).map((s) => s.state),
-    ["done", "done", "done", "done"],
-  );
-  assert.equal(mod.activeRemoteAddress(tailnetOn), "https://home-pc.tail1234.ts.net");
-
-  // 6. Public Funnel enabled.
-  const funnelOn = makeStatus({
-    tailscale: { serve_enabled: true, funnel_enabled: true, sharing_mode: "funnel" },
-  });
-  assert.deepEqual(plain(mod.remoteAccessOverallBadge(funnelOn)), {
-    label: "Public link on",
-    tone: "ok",
-  });
-
-  // 7. Sharing active after password was removed -> warning state on step 4.
-  const unprotected = makeStatus({
-    root: { owner_password_configured: false },
-    tailscale: { serve_enabled: true, funnel_enabled: true, sharing_mode: "funnel" },
-  });
-  assert.equal(mod.deriveTailscaleSetupSteps(unprotected)[3].state, "warning");
+  assert.deepEqual(at(false, { tailscale: { installed: false, state: "not_installed" } }), [
+    "password", "off", { label: "Off", tone: "muted" },
+  ]);
+  assert.deepEqual(at(true, { tailscale: { installed: false, state: "not_installed" } }), [
+    "install", "underway", { label: "Not finished", tone: "warn" },
+  ]);
+  assert.deepEqual(at(true, { tailscale: { state: "needs_login" } }), [
+    "signin", "underway", { label: "Not finished", tone: "warn" },
+  ]);
+  assert.deepEqual(at(true, {}), ["sharing", "underway", { label: "Not finished", tone: "warn" }]);
+  assert.deepEqual(at(true, { tailscale: { serve_enabled: true, sharing_mode: "tailnet" } }), [
+    null, "on", { label: "On", tone: "ok" },
+  ]);
+  // Sharing left on after the password was removed: setup goes back to the password.
+  assert.deepEqual(at(false, { tailscale: { serve_enabled: true, funnel_enabled: true, sharing_mode: "funnel" } }), [
+    "password", "underway", { label: "Not finished", tone: "warn" },
+  ]);
+  // Without the Tailscale status, the Tailscale steps count as not done.
+  assert.equal(mod.remoteAccessProgress(true, null).current, "install");
 });
 
-test("TailscaleSetupSection renders plain-language heading and initial check state", () => {
+test("setup steps, sharing choices and the finished line use the agreed words", () => {
+  const mod = loadTs("./remoteAccess.ts");
+  assert.deepEqual([...mod.SETUP_STEPS], ["password", "install", "signin", "sharing"]);
+  assert.deepEqual(plain(mod.SETUP_STEP_TITLES.password), {
+    todo: "Create a Kadan password",
+    done: "Kadan password created",
+  });
+  assert.deepEqual(plain(mod.SHARING_CHOICES).map((c) => [c.value, c.label]), [
+    ["tailnet", "My devices only"],
+    ["funnel", "My devices and apps I connect"],
+  ]);
+  const words = [
+    ...Object.values(mod.SETUP_STEP_TITLES).flatMap((t) => [t.todo, t.done]),
+    ...mod.SHARING_CHOICES.flatMap((c) => [c.label, c.hint]),
+  ].join(" ");
+  assert.doesNotMatch(words, /tailnet|HTTPS|router|owner/i);
+  assert.equal(mod.sharingStatusLine("tailnet"), "Your devices can reach Kadan.");
+  assert.equal(mod.sharingStatusLine("funnel"), "Your devices and the apps you connect can reach Kadan.");
+
+  const on = makeStatus({ tailscale: { serve_enabled: true, sharing_mode: "tailnet" } });
+  assert.equal(mod.activeRemoteAddress(on), "https://home-pc.tail1234.ts.net");
+  assert.equal(mod.activeRemoteAddress(makeStatus()), null);
+});
+
+test("the sign-in step has one plain hint and one action for each Tailscale state", () => {
+  const mod = loadTs("./remoteAccess.ts");
+  const view = (state, extra = {}, waiting = false) =>
+    plain(mod.signinStepView(makeStatus({ tailscale: { state, ...extra } }).tailscale, waiting));
+
+  assert.deepEqual(view("needs_login"), {
+    hint: "Use the same account on your phone and other devices.",
+    action: "signin",
+  });
+  assert.equal(view("needs_login", {}, true).hint, "Finish signing in in your browser.");
+  assert.deepEqual(view("service_stopped"), { hint: "Open the Tailscale app on this computer.", action: "none" });
+  assert.equal(view("needs_approval").action, "none");
+  assert.equal(view("needs_approval", { activation_url: "https://login.tailscale.com/admin" }).action, "approve");
+  assert.deepEqual(view("stopped"), { hint: "Tailscale is paused on this computer.", action: "resume" });
+  assert.equal(view("starting").action, "none");
+  assert.deepEqual(view("error", { message: "tailscaled: backend error 0x2" }), {
+    hint: "Can't check Tailscale.",
+    action: "signin",
+    detail: "tailscaled: backend error 0x2",
+  });
+});
+
+function renderStep(props) {
   const remoteAccessMod = loadTs("./remoteAccess.ts");
-  const iconStub = new Proxy(
-    {},
-    {
-      get: () => () => null,
-    },
+  const { default: TailscaleSetupSection } = loadTs("./TailscaleSetupSection.tsx", {
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    "lucide-react": iconStub,
+    "./remoteAccess": remoteAccessMod,
+    "./ProblemMessage": loadProblemMessage(),
+    "./ui": loadUi(),
+  });
+  const noop = () => {};
+  return renderToStaticMarkup(
+    React.createElement(TailscaleSetupSection, {
+      status: makeStatus(),
+      busy: null,
+      checking: false,
+      waitingForSignIn: false,
+      authUrl: null,
+      activation: null,
+      sharingChoice: "tailnet",
+      onSharingChoice: noop,
+      onSignIn: noop,
+      onTurnOn: noop,
+      onCheckNow: noop,
+      ...props,
+    }),
   );
-  const { default: TailscaleSetupSection } = loadTs(
-    "./TailscaleSetupSection.tsx",
-    {
-      react: React,
-      "react/jsx-runtime": jsxRuntime,
-      "lucide-react": iconStub,
-      "./remoteAccess": {
-        ...remoteAccessMod,
-        getRemoteAccessStatus: async () => makeStatus(),
-      },
-      "./ProblemMessage": loadTs("./ProblemMessage.tsx", {
-        "react/jsx-runtime": jsxRuntime,
-        "lucide-react": iconStub,
-        "./problem": loadTs("./problem.ts"),
-      }),
-      "./problem": loadTs("./problem.ts"),
-    },
-  );
+}
 
-  const html = renderToStaticMarkup(
-    React.createElement(TailscaleSetupSection, { ownerPasswordConfigured: true }),
-  );
-  assert.match(html, /Access from other devices &amp; external apps/);
-  assert.match(html, /Check again/);
-  assert.match(html, /Tailscale is a free app/);
+test("each Tailscale step shows one main action and at most one Check now", () => {
+  const install = renderStep({
+    step: "install",
+    status: makeStatus({ tailscale: { installed: false, state: "not_installed" } }),
+  });
+  assert.match(install, /Download Tailscale/);
+  assert.match(install, /href="https:\/\/tailscale.com\/download\/linux"/);
+  assert.equal(install.match(/Check now/g).length, 1);
+  assert.equal(install.match(/class="button primary"/g).length, 1);
+
+  const signin = renderStep({ step: "signin", status: makeStatus({ tailscale: { state: "needs_login" } }) });
+  assert.match(signin, /Sign in to Tailscale/);
+  assert.equal(signin.match(/Check now/g).length, 1);
+
+  const waiting = renderStep({
+    step: "signin",
+    status: makeStatus({ tailscale: { state: "needs_login" } }),
+    waitingForSignIn: true,
+    authUrl: "https://login.tailscale.com/a/abc",
+  });
+  assert.match(waiting, /Finish signing in in your browser\./);
+  assert.match(waiting, /Open sign-in page/);
+  assert.match(waiting, /Get a new link/);
+  assert.equal(waiting.match(/class="button primary"/g).length, 1);
+
+  const sharing = renderStep({ step: "sharing" });
+  assert.match(sharing, /My devices only/);
+  assert.match(sharing, /My devices and apps I connect/);
+  assert.match(sharing, />Turn on</);
+  assert.doesNotMatch(sharing, /Check now|HTTPS|router|tailnet</i);
+
+  const busy = renderStep({ step: "sharing", busy: "tailnet" });
+  assert.match(busy, /Turning on…/);
+
+  const activation = renderStep({
+    step: "sharing",
+    activation: { url: "https://login.tailscale.com/f/funnel", kind: "funnel", retryMode: "funnel", message: "Funnel not enabled" },
+  });
+  assert.match(activation, /Finish one step in your Tailscale account, then try again\./);
+  assert.match(activation, /Open Tailscale/);
+  assert.match(activation, /Try again/);
+  assert.doesNotMatch(activation, /My devices only/);
 });
 
-test("a Tailscale error shows a plain sentence and keeps its own text for Details", () => {
-  const mod = loadTs("./remoteAccess.ts");
-  const failing = makeStatus({
-    tailscale: { installed: true, state: "error", message: "tailscaled: backend error 0x2" },
+function loadSettings(overrides = {}) {
+  return loadTs("./RemoteAccessSettings.tsx", {
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    "lucide-react": iconStub,
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./ProblemMessage": loadProblemMessage(),
+    "./problem": loadTs("./problem.ts"),
+    "./ui": loadUi(),
+    "./TailscaleSetupSection": { default: "TailscaleSetupSection" },
+    "./remoteAccess": loadTs("./remoteAccess.ts"),
+    "./auth": loadTs("./auth.ts"),
+    ...overrides,
   });
-  const signin = plain(mod.deriveTailscaleSetupSteps(failing))[2];
-  assert.equal(signin.detail, "Can't check the Tailscale connection.");
-  assert.equal(signin.problemDetail, "tailscaled: backend error 0x2");
+}
+
+test("the section opens with one sentence and Back to Group Chat when linked from there", () => {
+  const { default: RemoteAccessSettings } = loadSettings();
+  const html = renderToStaticMarkup(
+    React.createElement(RemoteAccessSettings, { onBackToGroupChat: () => {} }),
+  );
+  assert.match(html, /Use Kadan from your phone or another computer\./);
+  assert.match(html, /Back to Group Chat/);
+  assert.match(html, /Loading…/);
+  assert.doesNotMatch(html, /owner|Remote access/i);
+});
+
+test("signed-in devices show the name and when they were last active, never an address", () => {
+  const { DeviceList } = loadSettings();
+  const sessions = [
+    { id: "a", label: "Phone", client_ip: "100.64.0.7", created_at: "", last_used_at: "2026-11-30T10:00:00Z", expires_at: "", current: false },
+    { id: "b", label: "Laptop", client_ip: "100.64.0.8", created_at: "", last_used_at: "2026-11-30T11:00:00Z", expires_at: "", current: true },
+  ];
+  const html = renderToStaticMarkup(
+    React.createElement(DeviceList, { sessions, isLocal: true, busy: false, onSignOut() {}, onSignOutAll() {} }),
+  );
+  assert.match(html, /Phone/);
+  assert.match(html, /This device/);
+  assert.match(html, /Last active/);
+  assert.match(html, /Sign out all devices/);
+  assert.doesNotMatch(html, /100\.64/);
+
+  const remote = renderToStaticMarkup(
+    React.createElement(DeviceList, { sessions, isLocal: false, busy: false, onSignOut() {}, onSignOutAll() {} }),
+  );
+  assert.match(remote, /Sign out other devices/);
+
+  const empty = renderToStaticMarkup(
+    React.createElement(DeviceList, { sessions: [], isLocal: true, busy: false, onSignOut() {}, onSignOutAll() {} }),
+  );
+  assert.match(empty, /No other devices are signed in\./);
+});
+
+test("the address card is called Connect Kadan and copies the address", () => {
+  const { AddressCard } = loadSettings();
+  const html = renderToStaticMarkup(
+    React.createElement(AddressCard, { address: "http://192.168.1.50:8000" }, "Paste it."),
+  );
+  assert.match(html, /Connect Kadan/);
+  assert.match(html, /aria-label="Copy address"/);
+  assert.match(html, /http:\/\/192\.168\.1\.50:8000/);
 });

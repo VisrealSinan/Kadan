@@ -67,18 +67,6 @@ export interface RemoteAccessActionResult {
   status: RemoteAccessStatus;
 }
 
-export type SetupStepId = "password" | "install" | "signin" | "sharing";
-export type SetupStepState = "done" | "current" | "upcoming" | "warning";
-
-export interface SetupStepSummary {
-  id: SetupStepId;
-  title: string;
-  state: SetupStepState;
-  detail: string;
-  /** The service's own text, shown only under Details. */
-  problemDetail?: string;
-}
-
 export function getRemoteAccessStatus(): Promise<RemoteAccessStatus> {
   return api<RemoteAccessStatus>("/remote-access/status");
 }
@@ -97,122 +85,120 @@ export function setTailscaleSharing(
   );
 }
 
-export function remoteAccessOverallBadge(status: RemoteAccessStatus): {
+/** The guided setup, in order. Only the first unfinished step is shown. */
+export type SetupStepId = "password" | "install" | "signin" | "sharing";
+export const SETUP_STEPS: readonly SetupStepId[] = ["password", "install", "signin", "sharing"];
+
+/** The current step's heading, and the ticked line it collapses to once finished. */
+export const SETUP_STEP_TITLES: Record<SetupStepId, { todo: string; done: string }> = {
+  password: { todo: "Create a Kadan password", done: "Kadan password created" },
+  install: { todo: "Install Tailscale", done: "Tailscale installed" },
+  signin: { todo: "Sign in to Tailscale", done: "Signed in to Tailscale" },
+  sharing: { todo: "Choose who can reach Kadan", done: "Sharing is on" },
+};
+
+export type SharingChoice = Exclude<TailscaleSharingMode, "off">;
+
+export const SHARING_CHOICES: readonly { value: SharingChoice; label: string; hint: string }[] = [
+  {
+    value: "tailnet",
+    label: "My devices only",
+    hint: "Your phone and computers signed in to Tailscale.",
+  },
+  {
+    value: "funnel",
+    label: "My devices and apps I connect",
+    hint: "Also lets apps like ChatGPT reach Group Chat. Everything else stays private.",
+  },
+];
+
+/** The one line shown once setup is finished. */
+export function sharingStatusLine(mode: TailscaleSharingMode): string {
+  return mode === "funnel"
+    ? "Your devices and the apps you connect can reach Kadan."
+    : "Your devices can reach Kadan.";
+}
+
+export function sharingIsOn(status: RemoteAccessStatus | null): boolean {
+  const ts = status?.tailscale;
+  return !!ts && ts.state === "connected" && (ts.serve_enabled || ts.funnel_enabled);
+}
+
+export interface RemoteAccessProgress {
+  done: Record<SetupStepId, boolean>;
+  /** The step to show, or null once setup is finished. */
+  current: SetupStepId | null;
+  /** off: nothing set up yet; underway: some steps done; on: other devices can reach Kadan. */
+  stage: "off" | "underway" | "on";
+}
+
+/** Where the guided setup stands. `passwordSet` comes from the sign-in status. */
+export function remoteAccessProgress(
+  passwordSet: boolean,
+  status: RemoteAccessStatus | null,
+): RemoteAccessProgress {
+  const ts = status?.tailscale;
+  const sharing = sharingIsOn(status);
+  const done: Record<SetupStepId, boolean> = {
+    password: passwordSet,
+    install: !!ts?.installed,
+    signin: ts?.state === "connected",
+    sharing,
+  };
+  const current = SETUP_STEPS.find((step) => !done[step]) ?? null;
+  const stage = current === null ? "on" : !passwordSet && !sharing ? "off" : "underway";
+  return { done, current, stage };
+}
+
+/** The single status badge for the whole feature. */
+export function remoteAccessBadge(progress: RemoteAccessProgress): {
   label: string;
-  tone: "ok" | "warn" | "";
+  tone: "ok" | "warn" | "muted";
 } {
-  if (!status.owner_password_configured) {
-    return { label: "Password needed", tone: "warn" };
-  }
-  if (status.tailscale.state === "connected") {
-    if (status.tailscale.funnel_enabled) {
-      return { label: "Public link on", tone: "ok" };
-    }
-    if (status.tailscale.serve_enabled) {
-      return { label: "Private access on", tone: "ok" };
-    }
-    return { label: "Ready to turn on", tone: "warn" };
-  }
-  if (!status.tailscale.installed) {
-    return { label: "Install Tailscale", tone: "" };
-  }
-  return { label: "Finish setup", tone: "warn" };
+  if (progress.stage === "on") return { label: "On", tone: "ok" };
+  if (progress.stage === "off") return { label: "Off", tone: "muted" };
+  return { label: "Not finished", tone: "warn" };
 }
 
-export function deriveTailscaleSetupSteps(
-  status: RemoteAccessStatus,
-): SetupStepSummary[] {
-  const passwordDone = status.owner_password_configured;
-  const installed = status.tailscale.installed;
-  const connected = status.tailscale.state === "connected";
-  const sharingOn =
-    connected &&
-    (status.tailscale.serve_enabled || status.tailscale.funnel_enabled);
-
-  const passwordStep: SetupStepSummary = {
-    id: "password",
-    title: "Set your Kadan password",
-    state: passwordDone ? "done" : "current",
-    detail: passwordDone
-      ? "Your Kadan password is set."
-      : "Create an owner password above before turning on remote access.",
-  };
-
-  const installStep: SetupStepSummary = {
-    id: "install",
-    title: "Install Tailscale",
-    state: installed ? "done" : passwordDone ? "current" : "upcoming",
-    detail: installed
-      ? "Tailscale is installed on this computer."
-      : "Install the free Tailscale app on this computer, then click Check again.",
-  };
-
-  let signinDetail = "Sign in to Tailscale to connect this computer.";
-  let signinState: SetupStepState = "upcoming";
-  let signinProblem: string | undefined;
-  if (connected) {
-    signinState = "done";
-    signinDetail = status.tailscale.account_name
-      ? `Connected as ${status.tailscale.account_name}.`
-      : status.tailscale.tailnet_name
-        ? `Connected to ${status.tailscale.tailnet_name}.`
-        : "Connected to Tailscale.";
-  } else if (installed) {
-    signinState = passwordDone ? "current" : "upcoming";
-    if (status.tailscale.state === "service_stopped") {
-      signinDetail =
-        "Tailscale is installed, but it isn't running yet. Open the Tailscale app on this computer and click Check again.";
-    } else if (status.tailscale.state === "needs_approval") {
-      signinDetail =
-        "This computer is waiting for approval in your Tailscale account.";
-    } else if (status.tailscale.state === "stopped") {
-      signinDetail = "Tailscale is paused on this computer. Turn it back on to connect.";
-    } else if (status.tailscale.state === "starting") {
-      signinDetail = "Tailscale is connecting…";
-    } else if (status.tailscale.state === "error") {
-      signinDetail = "Can't check the Tailscale connection.";
-      signinProblem = status.tailscale.message || undefined;
-    }
-  }
-
-  const signinStep: SetupStepSummary = {
-    id: "signin",
-    title: "Sign in to Tailscale",
-    state: signinState,
-    detail: signinDetail,
-    ...(signinProblem ? { problemDetail: signinProblem } : {}),
-  };
-
-  let sharingState: SetupStepState = "upcoming";
-  let sharingDetail =
-    "Choose private access for your own devices, or also turn on a public link for external apps like ChatGPT.";
-  if (sharingOn && !passwordDone) {
-    sharingState = "warning";
-    sharingDetail =
-      "Tailscale sharing is on, but remote access is blocked until you set a Kadan password above.";
-  } else if (sharingOn) {
-    sharingState = "done";
-    sharingDetail = status.tailscale.funnel_enabled
-      ? "Private access and the public link for external apps are active."
-      : "Private access for your own Tailscale devices is active.";
-  } else if (connected && passwordDone) {
-    sharingState = "current";
-    if (status.tailscale.conflict_target) {
-      sharingDetail =
-        "Another app on this computer is currently using Tailscale's main address. Turning on Kadan remote access will switch it to Kadan.";
-    }
-  }
-
-  const sharingStep: SetupStepSummary = {
-    id: "sharing",
-    title: "Turn on remote access",
-    state: sharingState,
-    detail: sharingDetail,
-  };
-
-  return [passwordStep, installStep, signinStep, sharingStep];
+export interface SigninStepView {
+  hint: string;
+  /** signin: start (or restart) the browser sign-in; resume: turn Tailscale back on; approve: open the approval page. */
+  action: "signin" | "resume" | "approve" | "none";
+  /** The service's own text, shown only under Details. */
+  detail?: string;
 }
 
+/** What the "Sign in to Tailscale" step says, and its main action, for each Tailscale state. */
+export function signinStepView(ts: TailscaleStatus, waiting: boolean): SigninStepView {
+  switch (ts.state) {
+    case "service_stopped":
+      return { hint: "Open the Tailscale app on this computer.", action: "none" };
+    case "needs_approval":
+      return {
+        hint: "Approve this computer in your Tailscale account.",
+        action: ts.activation_url ? "approve" : "none",
+      };
+    case "stopped":
+      return { hint: "Tailscale is paused on this computer.", action: "resume" };
+    case "starting":
+      return { hint: "Connecting…", action: "none" };
+    case "error":
+      return {
+        hint: "Can't check Tailscale.",
+        action: "signin",
+        ...(ts.message ? { detail: ts.message } : {}),
+      };
+    default:
+      return {
+        hint: waiting
+          ? "Finish signing in in your browser."
+          : "Use the same account on your phone and other devices.",
+        action: "signin",
+      };
+  }
+}
+
+/** The address other devices use through Tailscale, or the last one Kadan saved. */
 export function activeRemoteAddress(status: RemoteAccessStatus): string | null {
   if (
     status.tailscale.state === "connected" &&
@@ -222,4 +208,14 @@ export function activeRemoteAddress(status: RemoteAccessStatus): string | null {
     return status.tailscale.https_url;
   }
   return status.saved.public_url || status.saved.tailnet_url || null;
+}
+
+/** A one-time step the person must finish in their Tailscale account before sharing can turn on. */
+export interface TailscaleActivation {
+  url: string;
+  kind: TailscaleActivationKind | null;
+  /** The sharing choice to try again once the step is done. */
+  retryMode: TailscaleSharingMode | null;
+  /** The service's own text, shown only under Details. */
+  message: string;
 }
