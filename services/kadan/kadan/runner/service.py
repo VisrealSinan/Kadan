@@ -15,6 +15,7 @@ from ..work.runner import WorkRunner
 from .agent_runs import AgentRuns
 from .compaction import IdleCompactor
 from .config import RunnerSettings
+from .dreaming import DreamingRunner
 from .group_chat_events import GroupChatWebhookEvents
 from .heartbeat import AgentHeartbeat
 from .image_jobs import ImageJobs
@@ -52,7 +53,10 @@ class RunnerServices(LocalServices):
         self.work_reconciler = WorkCentralReconciler(self)
         self.compactor = IdleCompactor(self)
         self.memory_queue = MemoryQueue(self)
-        self.sleep = SleepLifecycleManager(self)
+        self.dreaming_runner = DreamingRunner(self, owner=owner, runner_id=runner_id)
+        self.sleep = SleepLifecycleManager(
+            self, on_wake_early=lambda _key: self.dreaming_runner.preempt()
+        )
 
 
 class AgentRunner:
@@ -192,6 +196,7 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
     services.compactor.set_agent_keys_provider(lambda: runner.assigned_keys)
     services.memory_queue.set_agent_keys_provider(lambda: runner.assigned_keys)
     services.heartbeat.set_agent_keys_provider(lambda: runner.assigned_keys)
+    services.dreaming_runner.set_agent_keys_provider(lambda: runner.assigned_keys)
     services.images.start()
     services.pets.start()
     services.t3.start()
@@ -199,6 +204,7 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
     services.routine_scheduler.start()
     services.routine_runs.start()
     services.heartbeat.start()
+    services.dreaming_runner.start()
     run_server_work_runner = os.environ.get(
         "KADAN_SERVER_WORK_RUNNER", ""
     ).strip().lower() in {"1", "true", "yes"}
@@ -213,6 +219,7 @@ async def serve(client, settings, runner_settings: RunnerSettings, stop: asyncio
         await services.runs.expressions.close()
         await services.memory_queue.close()
         await services.compactor.close()
+        await services.dreaming_runner.close()
         await services.heartbeat.close()
         await services.work_reconciler.close()
         if run_server_work_runner:
