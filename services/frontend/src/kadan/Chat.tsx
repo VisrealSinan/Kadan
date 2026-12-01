@@ -726,7 +726,7 @@ export default function Chat({
         </>}>
           <strong>Earlier unsent message</strong>
           <p>{unassigned.content}</p>
-          <p>The chat for this message wasn't saved. It will send as a new message.</p>
+          <p>Its chat wasn't saved. Copy it to your draft to send it as a new message.</p>
         </Notice>
       )}
       <Composer
