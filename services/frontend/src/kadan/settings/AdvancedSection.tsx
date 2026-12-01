@@ -27,7 +27,7 @@ export default function AdvancedSection({ desktopMode, onOpenServerSettings }: S
     <>
       <section className="page-card settings-card">
         <p className="settings-elsewhere-text">
-          To restart or stop Kadan, open the Kadan app on the computer it runs on.
+          To start, stop, or restart Kadan, open the Kadan app on the computer where it runs.
         </p>
       </section>
       <Troubleshooting>

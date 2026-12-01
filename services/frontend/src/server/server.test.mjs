@@ -429,7 +429,7 @@ test("Advanced opens to one status line with Restart and keeps every control rea
   const choices = findNodes(tree, (node) => typeof node.type === "function" && node.type.name === "StartupChoices")[0];
   const labels = all(choices.type(choices.props)).filter((node) => node.type === "label").map(textContent);
   assert.ok(labels.includes("Open Kadan when I sign in to this computer"));
-  assert.ok(labels.includes("Start Kadan automatically"));
+  assert.ok(labels.includes("Start Kadan when I open the app"));
   const troubleshooting = findNodes(tree, (node) => typeof node.type === "function" && node.type.name === "Troubleshooting")[0];
   assert.ok(troubleshooting);
   assert.ok(JSON.stringify(troubleshooting.props.children).includes("extras"));
@@ -456,7 +456,7 @@ test("Advanced explains in one sentence when Kadan runs on another computer", ()
   const { render } = thisComputer([hostStatus({ mode: "connect" }), "", "", 0, false]);
   const tree = render({ troubleshooting: null, onOpenServerSettings: () => { opened = true; } });
   assert.ok(textContent(tree).includes("Kadan is running on another computer."));
-  const change = findNodes(tree, (node) => node.type === "Button" && textContent(node) === "Change")[0];
+  const change = findNodes(tree, (node) => node.type === "Button" && textContent(node) === "Change where Kadan runs")[0];
   change.props.onClick();
   assert.equal(opened, true);
 });

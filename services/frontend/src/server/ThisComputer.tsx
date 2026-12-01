@@ -21,7 +21,7 @@ import { Button, Choice, Loading, Notice, StatusPill, type StatusTone } from "..
 /** Plain names for the parts of Kadan, by the id the desktop app reports. */
 export const PART_NAME: Record<HostService["id"], string> = {
   api: "Main service",
-  runner: "Agent",
+  runner: "AI agent",
   worker: "AI models",
 };
 
@@ -97,7 +97,7 @@ function Logs() {
       <Choice label="Show logs from" value={service} options={LOG_SOURCES} onChange={setService} />
       <ProblemMessage error={error} onRetry={load} />
       <pre className="advanced-logs" aria-live="off">
-        {logs?.length ? logs.slice(-300).map((entry) => `${entry.service}: ${entry.line}`).join("\n") : "Nothing yet."}
+        {logs?.length ? logs.slice(-300).map((entry) => `${entry.service}: ${entry.line}`).join("\n") : "No logs to show."}
       </pre>
     </>
   );
@@ -129,7 +129,7 @@ function StartupChoices({ settings, onSaved }: { settings: HostSettings; onSaved
           onChange={(event) => void save({ launch_at_login: event.target.checked })} />
       </label>
       <label className="switch-row">
-        <span>Start Kadan automatically</span>
+        <span>Start Kadan when I open the app</span>
         <input type="checkbox" role="switch" checked={settings.auto_start_server} disabled={saving}
           onChange={(event) => void save({ auto_start_server: event.target.checked })} />
       </label>
@@ -191,7 +191,7 @@ function MoreOptions({ settings, running, onSaved }: { settings: HostSettings; r
             {folderName(draft.data_dir)}
           </span>
         </div>
-        <button type="button" className="button" disabled={saving} onClick={() => void choose()}>Choose…</button>
+        <button type="button" className="button" disabled={saving} onClick={() => void choose()}>Choose folder</button>
       </div>
       <ProblemMessage error={pickError} onDismiss={() => setPickError("")} />
       <label className="switch-row">
@@ -205,7 +205,7 @@ function MoreOptions({ settings, running, onSaved }: { settings: HostSettings; r
           onChange={(event) => setDraft({ ...draft, server_port: Number(event.target.value) || 8000 })} />
       </label>
       <p className="field-hint settings-row-note">
-        Changing these restarts Kadan. Moving the folder doesn't move what's already saved.
+        Saving restarts Kadan if it's running. Files already saved stay in the old folder.
       </p>
       <ProblemMessage error={error} retrying={saving} />
       {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
@@ -270,7 +270,7 @@ function Hardware({ hardware }: { hardware: HostStatus["hardware"] }) {
         <div><dt>Name</dt><dd>{hardware.hostname}</dd></div>
         <div>
           <dt>Graphics card</dt>
-          <dd>{gpus || "None found. AI models may run slowly or not at all."}</dd>
+          <dd>{gpus || "No graphics card found. AI models may run slowly or fail to run."}</dd>
         </div>
       </dl>
     </section>
@@ -281,7 +281,7 @@ function Hardware({ hardware }: { hardware: HostStatus["hardware"] }) {
 export function Troubleshooting({ children }: { children: ReactNode }) {
   return (
     <section className="page-card settings-card advanced-troubleshooting">
-      <Collapsible title="Troubleshooting" hint="Restart parts of Kadan, see logs, activity and memory use.">
+      <Collapsible title="Troubleshooting" hint="Restart parts of Kadan or see what the AI models did.">
         {children}
       </Collapsible>
     </section>
@@ -346,7 +346,7 @@ export default function ThisComputer({ onOpenServerSettings, troubleshooting }: 
         <section className="page-card settings-card">
           <div className="settings-row advanced-status">
             <p className="settings-elsewhere-text">Kadan is running on another computer.</p>
-            {onOpenServerSettings && <Button onClick={onOpenServerSettings}>Change</Button>}
+            {onOpenServerSettings && <Button onClick={onOpenServerSettings}>Change where Kadan runs</Button>}
           </div>
         </section>
         <Troubleshooting>{troubleshooting}</Troubleshooting>
@@ -369,7 +369,7 @@ export default function ThisComputer({ onOpenServerSettings, troubleshooting }: 
           </Button>
         </div>
         {!host.status.python_runtime_found && (
-          <ProblemMessage error="Part of Kadan is missing, so it can't run on this computer. Reinstall Kadan." />
+          <ProblemMessage error="Part of Kadan is missing. Reinstall Kadan." />
         )}
         <ProblemMessage error={error} onDismiss={() => setError("")} />
         <StartupChoices settings={host.settings} onSaved={reload} />
@@ -380,7 +380,7 @@ export default function ThisComputer({ onOpenServerSettings, troubleshooting }: 
       </section>
       <Troubleshooting>
         <Parts host={host} busy={busy} act={act} onStop={() => setConfirmStop(true)} />
-        <Collapsible title="Logs" hint="What Kadan has recorded recently.">
+        <Collapsible title="Logs" hint="Recent messages from Kadan.">
           <Logs />
         </Collapsible>
         <Hardware hardware={host.hardware} />

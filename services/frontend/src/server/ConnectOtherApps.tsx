@@ -8,7 +8,7 @@ function CopyAddress({ value }: { value: string }) {
   return (
     <div className="settings-copy">
       <code>{value}</code>
-      <button type="button" className="button" aria-label="Copy AI address" onClick={() => {
+      <button type="button" className="button" aria-label="Copy address for other apps" onClick={() => {
         navigator.clipboard.writeText(value).then(() => {
           setCopied(true);
           setFailed(false);
@@ -30,12 +30,12 @@ export default function ConnectOtherApps() {
     <section className="advanced-group" aria-labelledby="advanced-connect-apps">
       <h4 id="advanced-connect-apps">Connect other apps</h4>
       <p className="field-hint settings-row-note">
-        Apps that work with OpenAI-style AI services can use Kadan's AI models. Give them this address. No key is needed.
+        If an app works with OpenAI, enter this address to use Kadan's AI models. Leave the API key blank.
       </p>
       {address && <CopyAddress value={`${address}/hikari/v1`} />}
       <a className="button advanced-link" href="/hikari/docs" target="_blank" rel="noreferrer">
         <ExternalLink size={14} />
-        Technical reference for developers
+        Read the developer reference
       </a>
     </section>
   );

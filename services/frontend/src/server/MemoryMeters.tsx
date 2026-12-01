@@ -32,7 +32,7 @@ export default function MemoryMeters() {
   return (
     <section className="advanced-group" aria-labelledby="advanced-memory">
       <h4 id="advanced-memory">Memory in use</h4>
-      <p className="field-hint settings-row-note">Includes other apps, not only Kadan.</p>
+      <p className="field-hint settings-row-note">Shows total memory use on the computer running Kadan.</p>
       {metrics.data?.resources.length ? (
         metrics.data.resources.map((meter) => (
           <Meter key={meter.label} label={meterLabel(meter.label)} used={meter.used} total={meter.total} unit="GB" />

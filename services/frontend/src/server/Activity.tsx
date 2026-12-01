@@ -29,9 +29,9 @@ function Details({ request }: { request: RequestRecord }) {
   const facts: [string, string][] = [];
   if (request.model) facts.push(["Model", request.model]);
   const firstWord = request.stream_ttft_ms ?? request.generation_ttft_ms;
-  if (firstWord != null) facts.push(["First words after", duration(firstWord)]);
-  if (request.decode_tokens_per_second != null) facts.push(["Speed", `${request.decode_tokens_per_second.toFixed(1)} word pieces per second`]);
-  if (request.output_tokens != null) facts.push(["Length", `${request.output_tokens} word pieces`]);
+  if (firstWord != null) facts.push(["Time to start replying", duration(firstWord)]);
+  if (request.decode_tokens_per_second != null) facts.push(["Reply speed", `${request.decode_tokens_per_second.toFixed(1)} word pieces per second`]);
+  if (request.output_tokens != null) facts.push(["Reply length", `${request.output_tokens} word pieces`]);
   facts.push(["Request ID", request.id]);
   return (
     <div className="advanced-request-details">
@@ -68,7 +68,7 @@ export default function Activity() {
         onChange={(value) => { setType(value); setOffset(0); setOpen(null); }} />
       <ProblemMessage error={error} onRetry={reload} />
       {!data && !error && <Loading>Loading activity…</Loading>}
-      {data && data.requests.length === 0 && <EmptyState>Your agent's activity will appear here.</EmptyState>}
+      {data && data.requests.length === 0 && <EmptyState>No activity yet.</EmptyState>}
       {data && data.requests.length > 0 && (
         <ul className="advanced-activity">
           {data.requests.map((request) => {
