@@ -293,7 +293,7 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
-    "./ComputersSettings": { default: () => null },
+    "./ComputersSettings": { default: () => null, RemoveFolderDialog: "RemoveFolderDialog" },
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
@@ -1349,7 +1349,7 @@ test("ComputersSettings renders machines, harness readiness, Connect-mode tray t
   assert.ok(fullText.includes("Keep this computer available for Work in the background"));
   assert.ok(fullText.includes("Not installed"));
   assert.ok(fullText.includes("Not signed in"));
-  assert.ok(fullText.includes("Revoke"));
+  assert.ok(fullText.includes("Disconnect"));
 
   const checkbox = elements(tree).find(n => n.type === "input" && n.props?.type === "checkbox");
   assert.ok(checkbox);

@@ -9,6 +9,7 @@ import {
   type SavedServer,
   type ServerTestResult,
 } from "./desktop";
+import ConfirmDialog from "./ConfirmDialog";
 
 /** What the sidebar shows for where Kadan runs. */
 export function runLocationLabel(config: Pick<DesktopServerConfig, "mode" | "active_host">): string {
@@ -30,6 +31,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<ServerTestResult | null>(null);
   const [error, setError] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState<SavedServer | null>(null);
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -237,7 +239,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
                     type="button"
                     className="icon"
                     aria-label={`Remove ${server.label}`}
-                    onClick={() => void removeSaved(server.id)}
+                    onClick={() => setConfirmRemove(server)}
                   >
                     <Trash2 size={14} />
                   </button>
@@ -274,6 +276,15 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
           </button>
         </div>
       </form>
+      {confirmRemove && (
+        <ConfirmDialog
+          title={`Remove "${confirmRemove.label}"?`}
+          message="This only takes it off your saved list."
+          confirm="Remove"
+          onConfirm={() => removeSaved(confirmRemove.id)}
+          onClose={() => setConfirmRemove(null)}
+        />
+      )}
     </dialog>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Eye, Pencil, X } from "lucide-react";
 import { agentPath, api } from "./api";
+import ConfirmDialog from "./ConfirmDialog";
 import Markdown from "./Markdown";
 import type { Resource } from "./types";
 
@@ -25,6 +26,7 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [latest, setLatest] = useState<Resource | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const dirty = !loading && markdown !== (saved?.markdown ?? "");
 
@@ -54,7 +56,14 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
 
   function close() {
     if (pending.current) return;
-    if (dirty && !window.confirm("Discard unsaved persona changes?")) return;
+    if (dirty) {
+      setConfirmDiscard(true);
+      return;
+    }
+    closeNow();
+  }
+
+  function closeNow() {
     active.current = false;
     onClose();
   }
@@ -230,6 +239,15 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
           </button>
         </div>
       </form>
+      {confirmDiscard && (
+        <ConfirmDialog
+          title={`Discard changes to ${agentName}'s personality?`}
+          message="Your changes won't be saved."
+          confirm="Discard"
+          onConfirm={closeNow}
+          onClose={() => setConfirmDiscard(false)}
+        />
+      )}
     </dialog>
   );
 }

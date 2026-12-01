@@ -11,7 +11,7 @@ import {
   Trash2,
   ExternalLink,
 } from "lucide-react";
-import ComputersSettings from "./ComputersSettings";
+import ComputersSettings, { RemoveFolderDialog } from "./ComputersSettings";
 import FolderPickerDialog from "./FolderPickerDialog";
 import ProviderIcon from "./ProviderIcon";
 import RemoteAccessSettings from "./RemoteAccessSettings";
@@ -79,6 +79,7 @@ export default function SettingsPage({
     id?: string;
     name?: string;
   }>({});
+  const [confirmRemoveFolder, setConfirmRemoveFolder] = useState<WorkProject | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -558,7 +559,7 @@ export default function SettingsPage({
                         className="icon"
                         aria-label={`Remove ${project.title}`}
                         disabled={busy}
-                        onClick={() => void handleDeleteProject(project)}
+                        onClick={() => setConfirmRemoveFolder(project)}
                       >
                         <Trash2 size={14} />
                       </button>
@@ -604,6 +605,13 @@ export default function SettingsPage({
         </section>
       </div>
 
+      {confirmRemoveFolder && (
+        <RemoveFolderDialog
+          project={confirmRemoveFolder}
+          onConfirm={() => handleDeleteProject(confirmRemoveFolder)}
+          onClose={() => setConfirmRemoveFolder(null)}
+        />
+      )}
       {folderDialogOpen && (
         <FolderPickerDialog
           machineId={folderDialogMachine.id}

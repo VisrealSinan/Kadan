@@ -109,7 +109,7 @@ test("buildDeleteMessagePayload forwards resource fields and keeps compaction/me
   assert.equal(historyHelpers.buildDeleteMessagePayload(baseChat, "missing"), null);
 });
 
-test("AgentHistory requires inline confirmation before deleting and updates counts and empty state", async () => {
+test("AgentHistory asks with the confirmation dialog before deleting and updates counts and empty state", async () => {
   const system = { id: "system", role: "system", content: "Instructions", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
   const first = { id: "first", role: "user", content: "Hi", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
   const second = { id: "second", role: "assistant", content: "Hello", created_at: "", resource_ids: [], attachment_ids: [], sources: [] };
@@ -131,6 +131,7 @@ test("AgentHistory requires inline confirmation before deleting and updates coun
       useEffect() {},
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
+    "../kadan/ConfirmDialog": { default: "ConfirmDialog" },
     "./history": historyHelpers,
     "./api": {
       formatWhen: () => "",
@@ -154,26 +155,30 @@ test("AgentHistory requires inline confirmation before deleting and updates coun
     return AgentHistory({ agent });
   };
 
-  // Clicking trash opens inline confirmation without sending a PUT yet.
+  const dialogOf = (tree) => findNodes(tree, (n) => n.type === "ConfirmDialog")[0];
+
+  // Clicking trash opens the confirmation dialog without sending a PUT yet.
   let tree = render();
+  assert.equal(dialogOf(tree), undefined);
   const [firstDeleteIcon] = findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message");
   firstDeleteIcon.props.onClick();
   assert.equal(requests.length, 0);
 
-  // Clicking Cancel closes confirmation without sending a PUT.
+  // Closing the dialog sends nothing.
   tree = render();
-  const [cancelBtn] = findNodes(tree, (n) => n.type === "button" && textContent(n) === "Cancel");
-  assert.ok(cancelBtn);
-  cancelBtn.props.onClick();
+  const dialog = dialogOf(tree);
+  assert.equal(dialog.props.title, "Delete this message?");
+  assert.equal(dialog.props.message, "It's deleted from your chat with Mi. This can't be undone.");
+  assert.equal(dialog.props.confirm, "Delete");
+  dialog.props.onClose();
+  tree = render();
+  assert.equal(dialogOf(tree), undefined);
   assert.equal(requests.length, 0);
 
   // Confirming Delete sends the PUT and updates the list and singular message count.
-  tree = render();
   findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message")[0].props.onClick();
   tree = render();
-  const [confirmBtn] = findNodes(tree, (n) => n.type === "button" && textContent(n) === "Delete");
-  confirmBtn.props.onClick();
-  await pending;
+  await dialogOf(tree).props.onConfirm();
   await flushAsync();
 
   assert.equal(requests.length, 1);
@@ -198,8 +203,7 @@ test("AgentHistory requires inline confirmation before deleting and updates coun
   // Deleting the last remaining visible message shows the empty chat state.
   findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message")[0].props.onClick();
   tree = render();
-  findNodes(tree, (n) => n.type === "button" && textContent(n) === "Delete")[0].props.onClick();
-  await pending;
+  await dialogOf(tree).props.onConfirm();
   await flushAsync();
   tree = render();
   assert.match(textContent(tree), /No messages in this chat\./);
@@ -225,6 +229,7 @@ test("AgentHistory shows an inline Reload button on delete conflict and reloads 
       useEffect() {},
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
+    "../kadan/ConfirmDialog": { default: "ConfirmDialog" },
     "./history": historyHelpers,
     "./api": {
       formatWhen: () => "",
@@ -256,8 +261,7 @@ test("AgentHistory shows an inline Reload button on delete conflict and reloads 
   let tree = render();
   findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "Delete message")[0].props.onClick();
   tree = render();
-  findNodes(tree, (n) => n.type === "button" && textContent(n) === "Delete")[0].props.onClick();
-  await pending;
+  await findNodes(tree, (n) => n.type === "ConfirmDialog")[0].props.onConfirm();
   await flushAsync();
 
   tree = render();

@@ -1,17 +1,28 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { confirmBusyLabel } from "./confirmLabels";
 
 interface Props {
+  /** Names the item: `Delete "Weekly report"?` */
   title: string;
+  /** One sentence on what happens: "It won't run again. This can't be undone." */
   message: string;
+  /** The verb on the confirm button: "Delete", "Remove", "Disconnect", "Move to Trash". */
   confirm: string;
-  onConfirm: () => Promise<void>;
+  /** Shown on the confirm button while `onConfirm` runs. Defaults from the verb ("Deleting…"). */
+  busyLabel?: string;
+  /** "danger" (default) for permanent or destructive actions; "primary" otherwise. */
+  tone?: "danger" | "primary";
+  /** Runs the action. The dialog closes when it resolves and shows the error when it throws. */
+  onConfirm: () => void | Promise<void>;
+  /** Closes the dialog without doing anything (Cancel, Escape, or after `onConfirm`). */
   onClose: () => void;
 }
 
-/** Ask before an action that cannot be undone from Kadan. */
-export default function ConfirmDialog({ title, message, confirm, onConfirm, onClose }: Props) {
+/** The one confirmation dialog: the item in the title, one sentence, Cancel and the verb. */
+export default function ConfirmDialog({ title, message, confirm, busyLabel, tone = "danger", onConfirm, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const active = useRef(true);
+  const titleId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -20,6 +31,7 @@ export default function ConfirmDialog({ title, message, confirm, onConfirm, onCl
     return () => { active.current = false; };
   }, []);
   async function run() {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -32,15 +44,22 @@ export default function ConfirmDialog({ title, message, confirm, onConfirm, onCl
     }
   }
   return (
-    <dialog ref={dialog} className="confirm-dialog" aria-labelledby="confirm-title"
-      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
-      <form onSubmit={(event) => { event.preventDefault(); void run(); }}>
-        <h2 id="confirm-title">{title}</h2>
+    <dialog ref={dialog} className="confirm-dialog" aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        // Keep Escape from also closing a dialog this one was opened from.
+        event.stopPropagation();
+        if (!busy) onClose();
+      }}>
+      <form onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); void run(); }}>
+        <h2 id={titleId}>{title}</h2>
         <p>{message}</p>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="form-actions">
           <button type="button" autoFocus disabled={busy} onClick={onClose}>Cancel</button>
-          <button className="primary danger" disabled={busy}>{busy ? "Working…" : confirm}</button>
+          <button className={tone === "danger" ? "primary danger" : "primary"} disabled={busy}>
+            {busy ? busyLabel ?? confirmBusyLabel(confirm) : confirm}
+          </button>
         </div>
       </form>
     </dialog>

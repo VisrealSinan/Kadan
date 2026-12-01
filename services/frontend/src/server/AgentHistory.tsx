@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
+import ConfirmDialog from "../kadan/ConfirmDialog";
 import Markdown from "../kadan/Markdown";
 import type { ConversationSummary, Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
@@ -93,28 +94,15 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
             <header>
               <strong>{message.role === "user" ? "You" : agent.name}</strong>
               <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
-              {confirmingId === message.id ? (
-                <span className="srv-history-confirm">
-                  <span className="field-hint">Delete this message?</span>
-                  <button type="button" className="button" disabled={action.busy} onClick={() => setConfirmingId(null)}>
-                    Cancel
-                  </button>
-                  <button type="button" className="button danger-button" disabled={action.busy}
-                    onClick={() => void deleteMessage(message.id)}>
-                    {action.busy ? "Deleting…" : "Delete"}
-                  </button>
-                </span>
-              ) : (
-                <button type="button" className="icon" aria-label="Delete message" title="Delete message"
-                  disabled={action.busy}
-                  onClick={() => {
-                    action.setError("");
-                    setFailedMessageId(null);
-                    setConfirmingId(message.id);
-                  }}>
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
-              )}
+              <button type="button" className="icon" aria-label="Delete message" title="Delete message"
+                disabled={action.busy}
+                onClick={() => {
+                  action.setError("");
+                  setFailedMessageId(null);
+                  setConfirmingId(message.id);
+                }}>
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
             </header>
             <Markdown>{message.content}</Markdown>
             {action.error && failedMessageId === message.id && (
@@ -126,6 +114,15 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
           </li>
         ))}
       </ol>
+      {confirmingId && (
+        <ConfirmDialog
+          title="Delete this message?"
+          message={`It's deleted from your chat with ${agent.name}. This can't be undone.`}
+          confirm="Delete"
+          onConfirm={() => deleteMessage(confirmingId)}
+          onClose={() => setConfirmingId(null)}
+        />
+      )}
     </div>
   );
 }
