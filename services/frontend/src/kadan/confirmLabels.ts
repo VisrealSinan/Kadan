@@ -21,6 +21,7 @@ const PROGRESSIVE: Record<string, string> = {
   start: "Starting",
   stop: "Stopping",
   turn: "Turning",
+  undo: "Undoing",
   update: "Updating",
 };
 
