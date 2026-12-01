@@ -6018,8 +6018,6 @@ dialog.server-settings {
   font-size: 16px;
 }
 .gc-connection-box,
-.gc-credential-card,
-.gc-add-form,
 .gc-participant-card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -6027,16 +6025,6 @@ dialog.server-settings {
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-.gc-credential-card {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-.gc-credential-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
 .gc-copy-row {
@@ -6061,9 +6049,7 @@ dialog.server-settings {
   flex-direction: column;
   gap: 10px;
 }
-.gc-connection-box h3,
-.gc-participants-list h3,
-.gc-add-form h3 {
+.gc-connection-box h3 {
   font-size: 13px;
   font-weight: 600;
   color: var(--muted);
@@ -6082,6 +6068,20 @@ dialog.server-settings {
 }
 .gc-connection-title h3 {
   margin: 0;
+}
+.gc-connection-line {
+  margin: 0;
+  font-size: 12.5px;
+}
+.gc-connection-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  font-size: 12.5px;
+}
+.gc-readiness-details .gc-readiness-list {
+  margin-top: 6px;
 }
 .gc-readiness-list {
   list-style: none;
@@ -6112,34 +6112,11 @@ dialog.server-settings {
   color: var(--muted);
   flex: 0 0 auto;
 }
-.gc-readiness-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.gc-step-count {
+  margin: 0;
 }
-.gc-readiness-actions button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 12.5px;
-}
-.gc-plugin-steps {
-  margin: 2px 0 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--muted);
-}
-.gc-plugin-steps strong {
-  color: var(--text);
-}
-.gc-step-with-block .gc-copy-row,
-.gc-step-with-block .gc-prompt-box {
-  margin-top: 6px;
+.gc-chatgpt-dialog p {
+  margin: 0;
 }
 .gc-prompt-box {
   display: flex;
@@ -6190,22 +6167,23 @@ dialog.server-settings {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.gc-participant-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-top: 4px;
+.gc-card-menu {
+  position: relative;
+  flex-shrink: 0;
 }
-.gc-participant-actions button {
-  min-height: 30px;
-  padding: 4px 8px;
+.gc-card-menu .menu.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.gc-add-agent {
+  align-self: flex-start;
+}
+.gc-code-dialog .gc-copy-row button,
+.gc-chatgpt-dialog .gc-copy-row button {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 3px 10px;
   font-size: 12px;
-  border: 1px solid var(--line-strong);
-}
-.gc-edit-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 @media (max-width: 900px) {
   .group-chat-body.with-drawer {
