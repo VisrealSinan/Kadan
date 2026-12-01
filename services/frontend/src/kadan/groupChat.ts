@@ -251,9 +251,12 @@ export function formatLastSeen(value: string | null, now = new Date()): string {
   return `Last seen ${days}d ago`;
 }
 
+/** The chip on a message whose handoff waited for the person. */
+export const TURN_PAUSED = "Paused so you can catch up";
+
 export function turnCapNotice(room: Pick<GroupChatRoom, "consecutive_agent_turns" | "max_consecutive_agent_turns">): string | null {
   if (room.consecutive_agent_turns < room.max_consecutive_agent_turns) return null;
-  return `Agent replies are paused after reaching the ${room.max_consecutive_agent_turns}-turn limit. Send a message to continue.`;
+  return "The agents paused so you can catch up. Send a message to continue.";
 }
 
 /** Messages from the same sender this close together read as one block, like Discord or Slack. */

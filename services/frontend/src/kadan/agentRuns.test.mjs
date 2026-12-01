@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns.ts";
+import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, readinessStatus, replyStatus, CHAT_FIX_LABEL, visibleImageJobs } from "./agentRuns.ts";
 
 test("failed responses are never shown as chat outcomes; stopped responses remain historical after newer work", () => {
   const conversation = { id: "chat", messages: [] };
@@ -26,63 +26,61 @@ test("only queued and running responses offer cancellation", () => {
   for (const status of ["completed", "failed", "cancelled"]) assert.equal(activeRun({ status }), false);
 });
 
-test("response progress clears when work completes, fails or stops", () => {
+const text = (status) => status?.text ?? null;
+
+test("reply status clears when work completes, fails or stops", () => {
   for (const status of ["completed", "failed", "cancelled"]) {
-    assert.equal(responseProgress([{ status }], { state: "ready", model_state: "loading" }), null);
+    assert.equal(replyStatus("Dot", [{ status }], { state: "ready", model_state: "loading" }), null);
   }
-  assert.equal(responseProgress([], { state: "model_required", download_state: "downloading" }), null);
+  assert.equal(replyStatus("Dot", [], { state: "model_required", download_state: "downloading" }), null);
 });
 
-test("queued work is distinguishable from a running response", () => {
-  assert.equal(responseProgress([{ status: "queued" }], undefined), "Response queued…");
-  assert.equal(responseProgress([{ status: "queued" }], { state: "ready", model_state: "loading" }), "Response queued…");
-  assert.equal(responseProgress([{ status: "completed" }, { status: "running" }], undefined), "Waiting for response…");
-});
-
-test("downloading is shown only for a reported active language model download", () => {
-  const runs = [{ status: "running" }];
-  assert.equal(responseProgress(runs, { state: "model_required", download_state: "downloading" }), "Kadan Server is downloading the chat model…");
-  for (const download_state of [undefined, null, "not_downloaded", "cancelling", "cancelled", "failed", "complete"]) {
-    assert.equal(responseProgress(runs, { state: "model_required", download_state }), "Waiting for response…");
-  }
-  assert.equal(responseProgress(runs, { state: "unavailable", download_state: "downloading" }), "Waiting for response…");
-});
-
-test("loading clears without treating a resident model as proof of prompt processing", () => {
-  const runs = [{ status: "running" }];
-  assert.equal(responseProgress(runs, { state: "ready", model_state: "loading" }), "Getting the chat model ready…");
-  for (const model_state of [undefined, null, "unloaded", "ready", "offloaded", "unloading", "error"]) {
-    assert.equal(responseProgress(runs, { state: "ready", model_state }), "Waiting for response…");
-  }
-  assert.equal(responseProgress(runs, { state: "unavailable", model_state: "loading" }), "Waiting for response…");
-});
-
-test("Reading… is shown only while a running response has a ready model in the reading stage", () => {
+test("queued work and a loading or downloading model read as getting ready", () => {
   const running = [{ status: "running" }];
-  assert.equal(
-    responseProgress(running, { state: "ready", model_state: "ready", inference_stage: "reading" }),
-    "Reading…",
-  );
-  assert.equal(
-    responseProgress(running, { state: "ready", model_state: "ready", inference_stage: "responding" }),
-    "Waiting for response…",
-  );
-  assert.equal(
-    responseProgress(running, { state: "ready", model_state: "loading", inference_stage: "reading" }),
-    "Getting the chat model ready…",
-  );
-  assert.equal(
-    responseProgress(running, { state: "ready", model_state: "unloaded", inference_stage: "reading" }),
-    "Waiting for response…",
-  );
-  assert.equal(
-    responseProgress([{ status: "queued" }], { state: "ready", model_state: "ready", inference_stage: "reading" }),
-    "Response queued…",
-  );
-  assert.equal(
-    responseProgress(running, { state: "unavailable", model_state: "ready", inference_stage: "reading" }),
-    "Waiting for response…",
-  );
+  assert.equal(text(replyStatus("Dot", [{ status: "queued" }], undefined)), "Dot is getting ready…");
+  assert.equal(text(replyStatus("Dot", [{ status: "queued" }], { state: "ready", model_state: "ready", inference_stage: "reading" })), "Dot is getting ready…");
+  assert.equal(text(replyStatus("Dot", running, { state: "ready", model_state: "loading" })), "Dot is getting ready…");
+  assert.equal(text(replyStatus("Dot", running, { state: "model_required", download_state: "downloading" })), "Dot is getting ready…");
+  assert.equal(replyStatus("Dot", running, { state: "ready", model_state: "loading" }).tone, "busy");
+});
+
+test("a running reply reads as replying whatever stage the service reports", () => {
+  const runs = [{ status: "completed" }, { status: "running" }];
+  for (const hikari of [
+    undefined,
+    { state: "ready", model_state: "ready", inference_stage: "reading" },
+    { state: "ready", model_state: "ready", inference_stage: "responding" },
+    { state: "ready", model_state: "unloaded" },
+    { state: "unavailable", model_state: "loading" },
+    { state: "model_required", download_state: "failed" },
+  ]) assert.equal(text(replyStatus("Dot", runs, hikari)), "Dot is replying…");
+});
+
+test("readiness asks for help with a way forward, or says the agent is getting ready while it downloads", () => {
+  const ready = { tsuchi: { state: "ready", message: "" }, hikari: { state: "ready", message: "" } };
+  assert.equal(readinessStatus("Dot", null), null);
+  assert.equal(readinessStatus("Dot", ready), null);
+
+  const storage = readinessStatus("Dot", { ...ready, tsuchi: { state: "unavailable", message: "database locked" } });
+  assert.equal(storage.text, "Dot needs your help to reply.");
+  assert.equal(storage.fix, "settings");
+  assert.equal(storage.detail, "database locked");
+
+  const model = (download_state) => readinessStatus("Dot", { ...ready, hikari: { state: "model_required", message: "No model", download_state } });
+  assert.equal(model("downloading").text, "Dot is getting ready…");
+  assert.equal(model("downloading").fix, undefined);
+  for (const state of [undefined, null, "not_downloaded", "complete"]) {
+    assert.equal(model(state).text, "Dot needs your help to reply.");
+    assert.equal(model(state).fix, "set-up");
+  }
+  for (const state of ["failed", "cancelled", "cancelling"]) assert.equal(model(state).fix, "finish-setup");
+
+  const offline = readinessStatus("Dot", { ...ready, hikari: { state: "unavailable", message: "worker crashed" } });
+  assert.equal(offline.text, "Dot needs your help to reply.");
+  assert.equal(offline.fix, "settings");
+  assert.equal(offline.detail, "worker crashed");
+  for (const status of [storage, model(undefined), offline]) assert.equal(CHAT_FIX_LABEL[status.fix].length > 0, true);
+  assert.deepEqual(CHAT_FIX_LABEL, { "set-up": "Set up chat", "finish-setup": "Finish setup", settings: "Open Settings" });
 });
 
 test("message receipt transitions cleanly without cold-start flicker, offline false reads, or failed-run false reads", () => {
@@ -156,14 +154,17 @@ test("message receipt transitions cleanly without cold-start flicker, offline fa
 });
 
 test("a completed image stays pending delivery until its message is saved", () => {
-  assert.equal(imageStatus({ status: "completed", delivered_message_id: null }), "Image ready · awaiting delivery");
+  assert.equal(text(imageStatus({ status: "completed", delivered_message_id: null })), "Your picture is almost ready…");
   assert.equal(imageStatus({ status: "completed", delivered_message_id: "message" }), null);
 });
 
 test("image failure and cancellation remain visible without offering another cancellation", () => {
-  assert.equal(imageStatus({ status: "failed", error: "Worker unavailable" }), "Image failed: Worker unavailable");
-  assert.equal(imageStatus({ status: "cancelling" }), "Stopping image…");
-  assert.equal(imageStatus({ status: "cancelled" }), "Image cancelled");
+  const failed = imageStatus({ status: "failed", error: "Worker unavailable" });
+  assert.equal(failed.text, "Couldn't make your picture.");
+  assert.equal(failed.detail, "Worker unavailable");
+  assert.equal(text(imageStatus({ status: "cancelling" })), "Stopping your picture…");
+  assert.equal(text(imageStatus({ status: "cancelled" })), "Picture stopped.");
+  for (const status of ["queued", "running"]) assert.equal(text(imageStatus({ status })), "Making your picture…");
   for (const status of ["cancelling", "cancelled", "failed", "completed"]) {
     assert.equal(cancellableImage({ status }), false);
   }

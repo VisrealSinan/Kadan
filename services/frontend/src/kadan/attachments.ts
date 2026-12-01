@@ -4,6 +4,14 @@ import { randomUuid } from "./uuid.ts";
 
 export const MAX_ATTACHMENTS = 10;
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+export const ATTACH_TITLE = "Attach files · up to 10 files, 100 MB";
+
+/** A file size for people: always in MB, never bytes. */
+export function attachmentSize(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  if (mb < 0.1) return "Under 0.1 MB";
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}
 export interface DraftAttachment {
   id: string;
   name: string;
@@ -49,7 +57,7 @@ export class ChatAttachments {
         && new Set(saved.map(item => item.id)).size === saved.length
         && saved.reduce((total, item) => total + item.size, 0) <= MAX_ATTACHMENT_BYTES) {
         this.entries = saved.map(item => ({ id: item.id, name: item.name, size: item.size,
-          status: item.status === "ready" ? "ready" : "reselect", error: item.status === "ready" ? undefined : "Checking the earlier upload before asking for the file again." }));
+          status: item.status === "ready" ? "ready" : "reselect" }));
       }
     } catch { /* A malformed attachment draft cannot become a submission. */ }
   }
@@ -100,7 +108,7 @@ export class ChatAttachments {
   reselect(id: string, file: File) {
     const item = this.entries.find(item => item.id === id);
     if (!item) return;
-    if (file.name !== item.name || file.size !== item.size) throw new PlainError(`Choose the original file, ${item.name}.`);
+    if (file.name !== item.name || file.size !== item.size) throw new PlainError(`Choose the same file: ${item.name}.`);
     this.files.set(id, file);
     this.enqueue(id, true);
   }
@@ -156,7 +164,7 @@ export class ChatAttachments {
       if (!this.current(item.id, generation)) return;
       const file = this.files.get(item.id);
       if (!file) {
-        this.patch(item.id, { status: "reselect", error: "Can't find this upload. Choose the original file again or remove the attachment." });
+        this.patch(item.id, { status: "reselect", error: undefined });
         return;
       }
       this.patch(item.id, { status: "uploading", error: undefined, detail: undefined });
@@ -168,7 +176,7 @@ export class ChatAttachments {
     } catch (error) {
       const problem = describeProblem(error);
       if (this.current(item.id, generation)) this.patch(item.id, {
-        status: "error", error: "Can't confirm this upload.", detail: problem.detail ?? problem.message,
+        status: "error", error: undefined, detail: problem.detail ?? problem.message,
       });
     } finally {
       this.running = null;

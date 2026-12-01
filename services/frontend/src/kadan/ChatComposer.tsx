@@ -63,10 +63,16 @@ export interface DiscardedMessage {
 export const UNSENT_TITLE = "This message didn't send.";
 export const DISCARDED_TITLE = "Message discarded.";
 
+export const VOICE_LABEL = {
+  start: "Speak your message",
+  stop: "Stop and turn into text",
+  hint: "Speak your message. Check the text before you send it.",
+  discard: "Discard recording",
+};
 export const VOICE_STATUS: Record<VoiceState, string> = {
-  requesting: "Waiting for microphone permission…",
-  recording: "Recording · up to 20 seconds. Stop to transcribe.",
-  transcribing: "Transcribing…",
+  requesting: "Waiting for the microphone…",
+  recording: "Listening… (20 seconds max)",
+  transcribing: "Turning speech into text…",
 };
 
 /**
@@ -330,8 +336,8 @@ export default function ChatComposer({
               <button
                 className="icon"
                 type="button"
-                aria-label={recording === "recording" ? "Stop recording and transcribe" : "Record a voice message"}
-                title={microphoneProblem ?? "Record a voice message · review the text before sending"}
+                aria-label={recording === "recording" ? VOICE_LABEL.stop : VOICE_LABEL.start}
+                title={microphoneProblem ?? VOICE_LABEL.hint}
                 disabled={voiceOff || recording === "requesting" || recording === "transcribing" || !!microphoneProblem}
                 onClick={record}
               >
@@ -339,7 +345,7 @@ export default function ChatComposer({
               </button>
             )}
             {recording && (
-              <button className="icon" type="button" aria-label="Discard recording" onClick={discardRecording}>
+              <button className="icon" type="button" aria-label={VOICE_LABEL.discard} title={VOICE_LABEL.discard} onClick={discardRecording}>
                 <X size={16} aria-hidden="true" />
               </button>
             )}

@@ -63,6 +63,7 @@ function chat(chain, storageValues = {}) {
     "./Markdown": { default: "Markdown" },
     "./RequestReferences": { default: "RequestReferences" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ChatStatusLine": { default: "ChatStatusLine" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
     "./ChatComposer": { useUndoDiscard: restore => {
       const [held, hold] = react.useState(null);

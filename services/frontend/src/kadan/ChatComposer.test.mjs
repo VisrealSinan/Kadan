@@ -133,7 +133,7 @@ test("attach comes first on the left, then voice, then the screen's tools", () =
   });
   const left = elements(tree).find(node => node.props?.className === "composer-tools").props.children.flat().filter(Boolean);
   assert.equal(left[0].props["aria-label"], "Attach files");
-  assert.equal(left[1].props["aria-label"], "Record a voice message");
+  assert.equal(left[1].props["aria-label"], "Speak your message");
   assert.equal(left.at(-1), "tools");
   const input = elements(tree).find(node => node.type === "input");
   assert.equal(input.props.accept, "image/png");
@@ -142,13 +142,13 @@ test("attach comes first on the left, then voice, then the screen's tools", () =
   assert.deepEqual(chosen, [["a.png"]]);
   assert.equal(target.value, "");
   assert.equal(named(render(), "Attach files"), undefined);
-  assert.equal(named(render(), "Record a voice message"), undefined);
+  assert.equal(named(render(), "Speak your message"), undefined);
 });
 
 test("voice is unavailable while the box is locked or a message is sending", () => {
-  assert.equal(named(render({ voice: true, disabled: true }), "Record a voice message").props.disabled, true);
-  assert.equal(named(render({ voice: true, sending: true }), "Record a voice message").props.disabled, true);
-  assert.equal(named(render({ voice: true }), "Record a voice message").props.disabled, false);
+  assert.equal(named(render({ voice: true, disabled: true }), "Speak your message").props.disabled, true);
+  assert.equal(named(render({ voice: true, sending: true }), "Speak your message").props.disabled, true);
+  assert.equal(named(render({ voice: true }), "Speak your message").props.disabled, false);
 });
 
 test("extra actions and More options come before Stop and Send", () => {

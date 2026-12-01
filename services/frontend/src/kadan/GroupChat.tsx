@@ -36,6 +36,7 @@ import {
   pluginReadinessSummary,
   resolveTaggedParticipantIds,
   turnCapNotice,
+  TURN_PAUSED,
   type ActiveMention,
   type ChatGptPluginReadiness,
   type GroupChatCreateParticipantResponse,
@@ -857,7 +858,7 @@ export default function GroupChat({
                             )}
                             {msg.handoff_suppressed && (
                               <span className="gc-handoff-chip suppressed">
-                                Handoff paused (agent turn limit reached)
+                                {TURN_PAUSED}
                               </span>
                             )}
                           </footer>

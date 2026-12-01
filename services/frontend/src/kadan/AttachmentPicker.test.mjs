@@ -15,6 +15,7 @@ function picker(disabled = false) {
     react: { useState: initial => [initial, value => errors.push(value)] },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": { X: "X" },
+    "./attachments": { attachmentSize: bytes => `${bytes} size` },
     "./ProblemMessage": { default: function ProblemMessage() {}, ProblemDetails: function ProblemDetails() {} },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
@@ -43,7 +44,7 @@ function picker(disabled = false) {
 
 test("retry and removal target the selected draft entry without deleting storage", () => {
   const view = picker();
-  view.elements.find(node => node.props?.children === "Retry").props.onClick();
+  view.elements.find(node => node.props?.children === "Try again").props.onClick();
   view.elements.find(node => node.props?.["aria-label"] === "Remove report.pdf").props.onClick();
   assert.deepEqual(view.calls, [["retry", "uncertain"], ["remove", "uncertain"]]);
 });
@@ -66,4 +67,11 @@ test("blocked picker disables retry, reselection and removal", () => {
   const controls = picker(true).elements.filter(node => ["button", "input"].includes(node.type));
   assert.equal(controls.length, 4);
   assert.ok(controls.every(node => node.props.disabled));
+});
+
+test("each file shows a plain state and its size in MB", () => {
+  const view = picker();
+  const states = view.elements.filter(node => node.props?.role === "status").map(node => [node.props.children].flat().join(""));
+  assert.deepEqual(states, ["Couldn't upload. · 3 size", "Choose the file again. · 4 size"]);
+  assert.equal(view.elements.find(node => node.type === "input").props["aria-label"], "Choose notes.txt again");
 });

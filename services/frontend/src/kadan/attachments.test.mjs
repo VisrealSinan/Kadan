@@ -12,7 +12,7 @@ const loader = registerHooks({ load(target, context, next) {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   }).outputText };
 } });
-const { ChatAttachments, MAX_ATTACHMENT_BYTES } = await import(url);
+const { ATTACH_TITLE, attachmentSize, ChatAttachments, MAX_ATTACHMENT_BYTES } = await import(url);
 loader.deregister();
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const file = (name = "report.txt", content = "abc") => new File([content], name);
@@ -50,7 +50,7 @@ test("lost upload response is checked by the same ID before retry and confirmed 
   manager.add([file()]);
   requests[0].reject(new Error("connection lost"));
   await tick();
-  assert.equal(manager.entries[0].error, "Can't confirm this upload.");
+  assert.equal(manager.entries[0].error, undefined);
   assert.equal(manager.entries[0].detail, "connection lost");
   manager.retry("file-1");
   manager.retry("file-1");
@@ -89,7 +89,7 @@ test("reload recovers saved uploads but requires original bytes when an unconfir
   await tick();
   assert.equal(next.manager.entries[1].status, "reselect");
   assert.equal(next.manager.ready, false);
-  assert.throws(() => next.manager.reselect("file-2", file("wrong.txt")), /Choose the original file/);
+  assert.throws(() => next.manager.reselect("file-2", file("wrong.txt")), /Choose the same file: second\.txt\./);
   next.manager.reselect("file-2", file("second.txt"));
   next.requests[2].reject(new ApiError("missing", 404));
   await tick();
@@ -166,4 +166,13 @@ test("restoring an edited message puts its uploaded files back as ready without 
   assert.throws(() => manager.restore(Array.from({ length: 10 }, (_, i) => ({ id: `f${i}`, name: "a", size: 1 }))), /up to 10 files/);
   assert.throws(() => manager.restore([{ id: "big", name: "big", size: MAX_ATTACHMENT_BYTES }]), /100 MB/);
   assert.deepEqual(manager.ids(), ["kept"]);
+});
+
+test("sizes read in MB, never bytes, and the limit matches the attach tooltip", () => {
+  assert.equal(attachmentSize(0), "Under 0.1 MB");
+  assert.equal(attachmentSize(2048), "Under 0.1 MB");
+  assert.equal(attachmentSize(1.5 * 1024 * 1024), "1.5 MB");
+  assert.equal(attachmentSize(42.4 * 1024 * 1024), "42 MB");
+  assert.equal(attachmentSize(MAX_ATTACHMENT_BYTES), "100 MB");
+  assert.equal(ATTACH_TITLE, "Attach files · up to 10 files, 100 MB");
 });

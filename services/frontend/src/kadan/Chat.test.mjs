@@ -100,6 +100,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     "./attachments": { ChatAttachments: class { constructor() { return attachments; } } },
     "./uuid": { randomUuid: () => "sent-message" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ChatStatusLine": { default: "ChatStatusLine" },
     "./ChatComposer": { useUndoDiscard: restore => {
       const [held, hold] = react.useState(null);
       return {
@@ -150,7 +151,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       agentKey: "guide", agentName: "Guide", chain: selectedChain, status: currentStatus,
       entrance: "idle", onChange(value) { selectedChain = value; }, onBusy() {}, onEditPet() {},
       onEditPersona() { personaEdits++; }, onRename() { renames++; }, onDeleteAgent() { deletes++; }, onAgentName(name) { agentNames.push(name); },
-      blocked: false, refreshStatus: async () => {},
+      blocked: false, refreshStatus: async () => {}, onOpenSettings: callOptions.onOpenSettings,
     });
     effects.splice(0).forEach(effect => effect());
   }
@@ -183,7 +184,10 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     retry: () => elements().find(node => node.type === "Composer").props.unsent.onRetry(),
     unsent: () => elements().find(node => node.type === "Composer").props.unsent,
     discarded: () => elements().find(node => node.type === "Composer").props.discarded,
-    notices: () => elements().filter(node => node.props?.className === "chat-status-line").map(node => node.props.children),
+    notices: () => {
+      const line = elements().find(node => node.type === "Composer").props.statusLine?.props.status;
+      return line ? [line.text] : [];
+    },
     alerts: () => elements().filter(node => node.props?.role === "alert").map(node => node.props.children[0]),
     problems: () => elements().filter(node => node.type === "ProblemMessage" && problem.hasProblem(node.props.error))
       .map(node => problem.describeProblem(node.props.error, node.props.about)),
@@ -193,6 +197,8 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       .map(node => elements(node).find(child => child.type === "time")?.props?.children ?? ""),
     petState: () => elements().find(node => node.type === "Pet")?.props?.state ?? null,
     composer: () => elements().find(node => node.type === "Composer").props,
+    statusLine: () => elements().find(node => node.type === "Composer").props.statusLine.props,
+    liveRegions: () => elements().filter(node => node.props?.role === "status"),
     setStatus(next) {
       currentStatus = next;
       render();
@@ -233,7 +239,7 @@ test("failed responses never show a failure notice in chat", async () => {
 test("cancelled notice clears once newer queued, running or completed responses arrive", async () => {
   const previous = run("previous", "cancelled");
   const view = await chat([previous]);
-  assert.deepEqual(view.notices(), ["Response stopped"]);
+  assert.deepEqual(view.notices(), ["Reply stopped."]);
   for (const next of ["queued", "running", "completed"]) {
     await view.poll([previous, run("newer", next)]);
     assert.ok(!view.notices().some(text => /failed|stopped/.test(text)));
@@ -264,7 +270,7 @@ test("only the current stop is repeated beside Messages; failed runs stay hidden
     run("old-failure", "failed", "Old error"), run("old-stop", "cancelled"),
     run("latest-failure", "failed", "Current error"), run("latest-stop", "cancelled"),
   ]);
-  assert.deepEqual(view.notices(), ["Response stopped"]);
+  assert.deepEqual(view.notices(), ["Reply stopped."]);
   await view.poll([
     run("latest-stop", "cancelled"), run("latest-failure", "failed"),
   ]);
@@ -278,7 +284,7 @@ test("Stop updates queued and running responses", async () => {
   view.composer().onStop();
   await settle();
   view.render();
-  assert.deepEqual(view.notices(), ["Response stopped"]);
+  assert.deepEqual(view.notices(), ["Reply stopped."]);
   assert.equal(view.composer().onStop, undefined);
   assert.deepEqual(view.requests.filter(item => item.path.endsWith("/cancel")).map(item => item.path), [
     "/agents/guide/runs/running/cancel", "/agents/guide/runs/queued/cancel",
@@ -287,7 +293,7 @@ test("Stop updates queued and running responses", async () => {
 
 test("active and successful histories show no failure or stopped outcome", async () => {
   const view = await chat([run("done", "completed"), run("queued", "queued")]);
-  assert.deepEqual(view.notices(), ["Response queued…"]);
+  assert.deepEqual(view.notices(), ["Guide is getting ready…"]);
   await view.poll([run("done", "completed")]);
   assert.deepEqual(view.notices(), []);
 });
@@ -358,14 +364,14 @@ test("confirmed messages transition Delivered → Read without cold-start flicke
     hikari: { ...coldStatus.hikari, model_state: "loading", inference_stage: null },
   });
   assert.deepEqual(view.receipts(), ["Delivered"]);
-  assert.deepEqual(view.notices(), ["Getting the chat model ready…"]);
+  assert.deepEqual(view.notices(), ["Guide is getting ready…"]);
   // Model finishes loading and begins prompt prefill: flips cleanly once to Read + Reading….
   view.setStatus({
     ...coldStatus,
     hikari: { ...coldStatus.hikari, model_state: "ready", inference_stage: "reading" },
   });
   assert.deepEqual(view.receipts(), ["Read"]);
-  assert.deepEqual(view.notices(), ["Reading…"]);
+  assert.deepEqual(view.notices(), ["Guide is replying…"]);
   // Normal completion persists Read.
   await view.poll([run("answer", "completed", null, question.id, "2026-10-23T10:00:01Z")], {
     ...chain, version: 2, messages: [question, message("reply", "assistant", "An answer")],
@@ -623,4 +629,36 @@ test("an earlier unsent message from an unsaved chat sends here as a new message
   assert.equal(storage.has("kadan.draft.guide.pending"), false);
   finish({ run: run("queued", "queued"), conversation: { ...chain, version: 2, messages: [message("sent-message", "user", "Hello again")] } });
   await settle();
+});
+
+test("chat that can't reply yet shows one plain line with a way to fix it, ahead of reply progress", async () => {
+  let opened = 0;
+  const status = {
+    tsuchi: { state: "ready", message: "Connected" },
+    hikari: { state: "model_required", message: "Download the model", model_id: null, download_state: "not_downloaded" },
+  };
+  const view = await chat([run("queued", "queued")], chain, null, { status, onOpenSettings: () => opened++ });
+  assert.deepEqual(view.notices(), ["Guide needs your help to reply."]);
+  const line = view.statusLine();
+  assert.equal(line.status.fix, "set-up");
+  assert.equal(line.status.detail, "Download the model");
+  line.onFix();
+  assert.equal(opened, 1);
+
+  view.setStatus({ ...status, hikari: { ...status.hikari, download_state: "downloading" } });
+  assert.deepEqual(view.notices(), ["Guide is getting ready…"]);
+  assert.equal(view.statusLine().status.fix, undefined);
+
+  view.setStatus({ ...status, hikari: { ...status.hikari, state: "ready", model_state: "ready" } });
+  await view.poll([run("running", "running")]);
+  assert.deepEqual(view.notices(), ["Guide is replying…"]);
+  assert.deepEqual(view.liveRegions().filter(node => node.props.className !== "receipt"), [],
+    "reply progress is not repeated beside the pet or in the messages");
+});
+
+test("a picture in progress shows in the one status line with Stop picture", async () => {
+  const view = await chat([]);
+  await view.poll([], chain, null, { images: [{ id: "img", conversation_id: chain.id, status: "running", created_at: "2026-10-23T10:00:00Z" }] });
+  assert.deepEqual(view.notices(), ["Making your picture…"]);
+  assert.equal(view.statusLine().action.props.children, "Stop picture");
 });

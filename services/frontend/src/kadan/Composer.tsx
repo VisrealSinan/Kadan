@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { ChatAttachments } from "./attachments";
+import { ATTACH_TITLE, type ChatAttachments } from "./attachments";
 import AttachmentPicker from "./AttachmentPicker";
 import ChatComposer, { type DiscardedMessage, type UnsentMessage } from "./ChatComposer";
 import ProblemMessage from "./ProblemMessage";
@@ -8,23 +8,6 @@ import type { Status } from "./types";
 export function readiness(status: Status | null) {
   const storage = status?.tsuchi.state === "ready";
   return { storage, chat: storage && status?.hikari.state === "ready" };
-}
-
-function attention(status: Status | null) {
-  if (!status) return null;
-  if (status.tsuchi.state !== "ready")
-    return { label: "Storage offline · check Kadan Server", detail: status.tsuchi.message };
-  const hikari = status.hikari;
-  if (hikari.state === "ready") return null;
-  return {
-    label:
-      hikari.state === "model_required"
-        ? hikari.download_state === "downloading"
-          ? "Downloading model in Kadan Server · notes only"
-          : "Download a model in Kadan Server · notes only"
-        : "Server inference offline · notes only",
-    detail: hikari.message,
-  };
 }
 
 interface Props {
@@ -38,6 +21,8 @@ interface Props {
   stopping?: boolean;
   blocked: boolean;
   status: Status | null;
+  /** The chat's one status line (readiness, reply progress, pictures). */
+  statusLine?: ReactNode;
   pet: ReactNode;
   autoFocus?: boolean;
   onDictating: (active: boolean) => void;
@@ -59,6 +44,7 @@ export default function Composer({
   stopping,
   blocked,
   status,
+  statusLine,
   pet,
   autoFocus,
   onDictating,
@@ -68,7 +54,6 @@ export default function Composer({
 }: Props) {
   const [attachmentError, setAttachmentError] = useState<unknown>("");
   const ready = readiness(status);
-  const issue = attention(status);
   const empty = !value.trim();
   const sendLocked = sending || blocked || !attachments.ready;
   return (
@@ -90,7 +75,7 @@ export default function Composer({
       stopHint="Stops current and queued replies in this chat. Background tasks keep running."
       attach={{
         label: "Attach files",
-        title: "Attach files · up to 10 files, 100 MiB total",
+        title: ATTACH_TITLE,
         disabled: blocked || !ready.storage,
         onFiles: (files) => {
           try { attachments.add(files); setAttachmentError(""); }
@@ -112,12 +97,7 @@ export default function Composer({
       </>}
       unsent={unsent}
       discarded={discarded}
-      status={issue && (
-        <p className="attention" role="status" title={issue.detail}>
-          <span className="dot warn" />
-          {issue.label}
-        </p>
-      )}
+      status={statusLine}
       context={<AttachmentPicker attachments={attachments} disabled={blocked} />}
     />
   );
