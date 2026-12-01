@@ -1,3 +1,4 @@
+import { ApiError } from "./api";
 export interface SavedServer {
   id: string;
   label: string;
@@ -35,7 +36,7 @@ export function isDesktopApp(): boolean {
 export async function getDesktopServerConfig(): Promise<DesktopServerConfig> {
   const response = await fetch("/__kadan_desktop__/config", { cache: "no-store" });
   if (!response.ok) {
-    throw new Error("Could not read Kadan Desktop server settings.");
+    throw new ApiError("Could not read Kadan Desktop server settings.", response.status);
   }
   return (await response.json()) as DesktopServerConfig;
 }
@@ -50,7 +51,7 @@ export async function saveDesktopServerConfig(
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail || "Could not save server settings.");
+    throw new ApiError(body?.detail || "Could not save server settings.", response.status);
   }
   const saved = (await response.json()) as DesktopServerConfig;
   if (typeof window !== "undefined") {
@@ -94,7 +95,7 @@ export interface ServerUpdateStatus {
 export async function getDesktopUpdateStatus(): Promise<DesktopUpdateCheck> {
   const response = await fetch("/__kadan_desktop__/updates", { cache: "no-store" });
   if (!response.ok) {
-    throw new Error("Could not check Kadan Desktop updates.");
+    throw new ApiError("Could not check Kadan Desktop updates.", response.status);
   }
   return (await response.json()) as DesktopUpdateCheck;
 }
@@ -105,7 +106,7 @@ export async function installDesktopUpdate(): Promise<DesktopInstallResult> {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail || "Could not install Kadan Desktop update.");
+    throw new ApiError(body?.detail || "Could not install Kadan Desktop update.", response.status);
   }
   return (await response.json()) as DesktopInstallResult;
 }
@@ -149,7 +150,7 @@ export async function saveDesktopDownload(
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail || "Could not save file.");
+    throw new ApiError(body?.detail || "Could not save file.", response.status);
   }
   return (await response.json()) as DesktopSaveDownloadResult;
 }
@@ -225,11 +226,11 @@ async function hostRequest<T>(path: string, method = "GET", body?: unknown): Pro
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new Error("Kadan’s app isn’t responding. Close and reopen Kadan.");
+    throw new ApiError("Kadan’s app isn’t responding.", 0, "network");
   }
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    throw new Error(detail?.detail || "Kadan couldn’t do that. Try again.");
+    throw new ApiError(detail?.detail || "Kadan couldn’t do that. Try again.", response.status);
   }
   return (await response.json()) as T;
 }
@@ -262,7 +263,7 @@ export async function updateDesktopWorkComputer(body: {
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    throw new Error(detail?.detail || "Could not update background availability.");
+    throw new ApiError(detail?.detail || "Could not update background availability.", response.status);
   }
   return (await response.json()) as DesktopWorkComputer;
 }

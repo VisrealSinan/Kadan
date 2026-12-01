@@ -1,3 +1,6 @@
+import { ApiError } from "./api.ts";
+import { PlainError } from "./problem.ts";
+
 export type VoiceState = "requesting" | "recording" | "transcribing";
 
 /** Reuse PR307's bounded 16-kHz WAV transport, without its voice-call session. */
@@ -46,9 +49,9 @@ export class VoiceInput {
   private chunks: Blob[] = [];
   private onText: (text: string) => void;
   private onState: (state: VoiceState) => void;
-  private onDone: (error?: string) => void;
+  private onDone: (error?: unknown) => void;
 
-  constructor(onText: (text: string) => void, onState: (state: VoiceState) => void, onDone: (error?: string) => void) {
+  constructor(onText: (text: string) => void, onState: (state: VoiceState) => void, onDone: (error?: unknown) => void) {
     this.onText = onText;
     this.onState = onState;
     this.onDone = onDone;
@@ -57,7 +60,7 @@ export class VoiceInput {
   async start(): Promise<void> {
     try {
       const unavailable = microphoneUnavailable();
-      if (unavailable) throw new Error(unavailable);
+      if (unavailable) throw new PlainError(unavailable);
       this.onState("requesting");
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
       if (this.closed) { stream.getTracks().forEach((track) => track.stop()); return; }
@@ -71,7 +74,9 @@ export class VoiceInput {
       this.onState("recording");
       this.timer = setTimeout(() => this.finish(), 20000);
     } catch (error) {
-      this.done(error instanceof Error ? error.message : "Could not start the microphone.");
+      this.done((error as Error)?.name === "PlainError"
+        ? error
+        : { message: "Can't start the microphone.", detail: error instanceof Error ? error.message : undefined });
     }
   }
 
@@ -88,7 +93,7 @@ export class VoiceInput {
     if (this.context) void this.context.close().catch(() => {});
   }
 
-  private done(error?: string): void {
+  private done(error?: unknown): void {
     if (this.closed) return;
     this.cancel();
     this.onDone(error);
@@ -112,12 +117,12 @@ export class VoiceInput {
       });
       const result = await response.json();
       if (this.closed) return;
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Transcription failed. Try again.");
-      if (typeof result.text !== "string" || !result.text.trim()) throw new Error("No speech was recognized. Try again.");
+      if (!response.ok) throw new ApiError(typeof result.detail === "string" ? result.detail : "Transcription failed", response.status);
+      if (typeof result.text !== "string" || !result.text.trim()) throw new PlainError("Kadan didn't hear anything. Try the microphone again.");
       this.onText(result.text.trim());
       this.done();
     } catch (error) {
-      this.done(error instanceof Error ? error.message : "Transcription failed. Try again.");
+      this.done(error ?? "Transcription failed. Try again.");
     }
   }
 }

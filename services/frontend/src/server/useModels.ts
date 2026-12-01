@@ -4,8 +4,8 @@ import { fetchModels, modelsDownloading, type CapabilityModel } from "../hikari/
 /** AI model rows, polled quickly while a download runs and slowly otherwise. */
 export function useModels() {
   const [rows, setRows] = useState<CapabilityModel[] | null>(null);
-  const [error, setError] = useState("");
-  const [actionError, setActionError] = useState("");
+  const [error, setError] = useState<unknown>("");
+  const [actionError, setActionError] = useState<unknown>("");
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -30,7 +30,7 @@ export function useModels() {
         }
       } catch (failure) {
         if (!controller.signal.aborted && !action.current && reading === version.current) {
-          setError(failure instanceof Error ? failure.message : "Couldn’t load AI models.");
+          setError(failure ?? "Couldn’t load AI models.");
         }
       }
       if (!controller.signal.aborted) timer = setTimeout(poll, downloading ? 1500 : 10000);
@@ -59,7 +59,7 @@ export function useModels() {
       return true;
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setActionError(failure instanceof Error ? failure.message : failed);
+        setActionError(failure ?? failed);
         setNeedsRefresh(true);
       }
       return false;

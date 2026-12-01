@@ -15,6 +15,7 @@ function picker(disabled = false) {
     react: { useState: initial => [initial, value => errors.push(value)] },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": { X: "X" },
+    "./ProblemMessage": { default: function ProblemMessage() {}, ProblemDetails: function ProblemDetails() {} },
   };
   const exports = {};
   runInNewContext(source, { exports, require: name => modules[name] });
@@ -50,7 +51,8 @@ test("reselection reports an invalid original and resets the input on either out
   const input = view.elements.find(node => node.type === "input");
   const target = { files: [new File(["test"], "other.txt")], value: "other.txt" };
   input.props.onChange({ target });
-  assert.deepEqual(view.errors, ["Choose the original file"]);
+  assert.equal(view.errors.length, 1);
+  assert.equal(view.errors[0].message, "Choose the original file");
   assert.equal(target.value, "");
   target.files = [new File(["test"], "notes.txt")];
   input.props.onChange({ target });

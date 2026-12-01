@@ -185,6 +185,53 @@ svg {
 .error {
   color: var(--error);
 }
+/* The shared problem message (ProblemMessage.tsx). */
+.problem {
+  --problem-tone: var(--error);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--problem-tone) 30%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--problem-tone) 7%, transparent);
+  color: var(--text);
+  font-size: 13px;
+}
+.problem-message {
+  flex: 1 1 12em;
+  margin: 0;
+  color: var(--problem-tone);
+}
+.problem-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.problem-retry {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.problem-dismiss.icon {
+  width: 24px;
+  height: 24px;
+}
+.problem-details {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 12px;
+}
+.problem-details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.problem-details p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .success {
   color: var(--ok);
 }
@@ -1634,15 +1681,6 @@ dialog::backdrop {
   font-weight: 650;
   font-size: 13px;
 }
-.feedback {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-.feedback button {
-  margin-left: auto;
-}
 .detail-empty {
   height: 100%;
   display: flex;
@@ -3003,7 +3041,7 @@ button.danger:not(.primary) {
   min-width: 0;
 }
 .pet-main > .banner { margin: 0; }
-.pet-main > .error { margin: 0; }
+.pet-main > .error, .pet-main > .problem { margin: 0; }
 .pet-panel { display: grid; gap: 14px; min-width: 0; }
 .pet-panel h3 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
 .pet-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -3026,7 +3064,7 @@ button.danger:not(.primary) {
 .pet-ideas { display: flex; flex-wrap: wrap; gap: 6px; }
 .pet-ideas .chip { height: auto; min-height: 30px; padding: 4px 12px; text-align: left; }
 .pet-editor .form-actions { margin: 0; flex-wrap: wrap; }
-.pet-editor .quiet, .pet-editor .field-hint, .pet-editor .error { margin: 0; }
+.pet-editor .quiet, .pet-editor .field-hint, .pet-editor .error, .pet-editor .problem { margin: 0; }
 .pet-drop {
   display: grid;
   justify-items: center;
@@ -3531,6 +3569,16 @@ dialog.persona-modal {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+.persona-modal .persona-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.persona-modal .persona-problem .problem {
+  flex: 1 1 100%;
+  margin: 0;
 }
 .persona-modal-latest {
   padding: 12px 14px;
@@ -4118,6 +4166,10 @@ dialog.persona-modal {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.work-thread-view > .work-problem {
+  flex: none;
+  margin: 8px 16px;
 }
 .work-thread-header {
   display: flex;

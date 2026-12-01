@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
 import { agentPath, api } from "./api";
+import ProblemMessage from "./ProblemMessage";
+import { describeProblem } from "./problem";
 import type { Message, Resource } from "./types";
 
 export default function SaveChatResult({ agentKey, conversationId, message, disabled }: {
@@ -14,7 +16,7 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
   ).slice(0, 100).join("") || "Saved reply");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<Resource | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const locked = useRef(false);
 
   async function save(event: React.FormEvent) {
@@ -30,7 +32,8 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
       );
       setSaved(document);
     } catch (e) {
-      setError((e as Error).message);
+      const problem = describeProblem(e);
+      setError({ message: "Can't confirm that this page was saved.", detail: problem.detail ?? problem.message });
     } finally {
       locked.current = false;
       setSaving(false);
@@ -53,10 +56,9 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
       <p className="field-hint">Saves the stored reply and its linked files as an editable page in Space.
         One document per reply; saving again returns that document and preserves any later edits.
         This does not schedule work or add the document to future chat context.</p>
-      {error && <p role="alert" className="error">{error} Save was not confirmed.
-        Retrying checks or creates the same document.</p>}
+      <ProblemMessage error={error} />
       <button type="submit" className="button" disabled={saving || disabled || !title.trim()}>
-        {saving ? "Saving…" : error ? "Retry save" : "Save page"}
+        {saving ? "Saving…" : error ? "Try again" : "Save page"}
       </button>
     </form>}
   </div>;

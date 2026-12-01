@@ -14,6 +14,7 @@ import {
 } from "../hikari/api/settings";
 import { modelName, modelSize, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
 import { formatBytes } from "./api";
+import ProblemMessage from "../kadan/ProblemMessage";
 import { PageHeader, StatusPill } from "./common";
 import { useModels } from "./useModels";
 
@@ -88,14 +89,14 @@ export default function ModelsPage() {
     void models.run((signal) => updateLlmModel(next, signal), "Couldn’t change the chat model.");
   }
 
-  const problem = (models.actionError || models.error) && (
-    <div className="banner srv-banner" role="alert">
-      <span>
-        {models.actionError || models.error}
-        {models.needsRefresh && " Some downloads may have started anyway. Check again before retrying."}
-      </span>
-      <button disabled={models.submitting} onClick={models.reload}>Check again</button>
-    </div>
+  const failure = models.actionError || models.error;
+  const problem = (
+    <>
+      <ProblemMessage className="srv-banner" error={failure} onRetry={models.reload} retrying={models.submitting} />
+      {Boolean(failure) && models.needsRefresh && (
+        <p className="field-hint">Some downloads may have started.</p>
+      )}
+    </>
   );
 
   return (
@@ -153,7 +154,10 @@ export default function ModelsPage() {
                       keeps happening, check Logs there.
                     </p>
                   )}
-                  {ability.error && <p className="error srv-model-note" role="alert">{ability.error}</p>}
+                  {ability.error && (
+                    <ProblemMessage className="srv-model-note"
+                      error={{ message: "The download didn't finish.", detail: ability.error }} />
+                  )}
                 </li>
               );
             })}

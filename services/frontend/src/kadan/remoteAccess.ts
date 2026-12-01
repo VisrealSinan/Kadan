@@ -75,6 +75,8 @@ export interface SetupStepSummary {
   title: string;
   state: SetupStepState;
   detail: string;
+  /** The service's own text, shown only under Details. */
+  problemDetail?: string;
 }
 
 export function getRemoteAccessStatus(): Promise<RemoteAccessStatus> {
@@ -147,6 +149,7 @@ export function deriveTailscaleSetupSteps(
 
   let signinDetail = "Sign in to Tailscale to connect this computer.";
   let signinState: SetupStepState = "upcoming";
+  let signinProblem: string | undefined;
   if (connected) {
     signinState = "done";
     signinDetail = status.tailscale.account_name
@@ -167,7 +170,8 @@ export function deriveTailscaleSetupSteps(
     } else if (status.tailscale.state === "starting") {
       signinDetail = "Tailscale is connecting…";
     } else if (status.tailscale.state === "error") {
-      signinDetail = status.tailscale.message;
+      signinDetail = "Can't check the Tailscale connection.";
+      signinProblem = status.tailscale.message || undefined;
     }
   }
 
@@ -176,6 +180,7 @@ export function deriveTailscaleSetupSteps(
     title: "Sign in to Tailscale",
     state: signinState,
     detail: signinDetail,
+    ...(signinProblem ? { problemDetail: signinProblem } : {}),
   };
 
   let sharingState: SetupStepState = "upcoming";

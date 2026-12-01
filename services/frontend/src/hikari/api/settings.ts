@@ -5,6 +5,8 @@ import {
 } from './generated/sdk.gen'
 import type { CheckpointStatus } from './generated/types.gen'
 import { capabilities, type Capability } from '../data/models'
+import { ApiError } from '../../kadan/api'
+import { PlainError } from '../../kadan/problem'
 
 export type { CheckpointStatus }
 export type LlmModelId =
@@ -47,12 +49,8 @@ export interface CapabilityModel {
  */
 function settingsError(response: Response | undefined, error: unknown): Error {
   const detail = (error as { detail?: unknown } | undefined)?.detail
-  if (typeof detail === 'string') return new Error(detail)
-  return new Error(
-    response
-      ? `Settings request failed (HTTP ${response.status}). Please retry.`
-      : 'Cannot reach the settings API. Check that the backend is running, then retry.',
-  )
+  if (!response) return new ApiError(typeof detail === 'string' ? detail : 'Cannot reach the settings API', 0, 'network')
+  return new ApiError(typeof detail === 'string' ? detail : `Settings request failed (HTTP ${response.status})`, response.status)
 }
 
 /** Pair each capability with its checkpoint from a model snapshot. */
@@ -97,7 +95,7 @@ export async function downloadModels(
   acknowledged: boolean,
   signal: AbortSignal,
 ): Promise<CapabilityModel[]> {
-  if (!acknowledged) throw new Error('Review and acknowledge the model licenses before downloading.')
+  if (!acknowledged) throw new PlainError('Review and acknowledge the model licenses before downloading.')
   let current = rows
   for (const { model } of rows) {
     if (!model || !canDownload(model)) continue

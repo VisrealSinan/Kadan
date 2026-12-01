@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { ArrowUp, Mic, NotebookPen, Paperclip, Square, X } from "lucide-react";
 import type { ChatAttachments } from "./attachments";
 import AttachmentPicker from "./AttachmentPicker";
+import ProblemMessage from "./ProblemMessage";
+import { PlainError } from "./problem";
 import type { Status } from "./types";
 import { microphoneUnavailable, VoiceInput, type VoiceState } from "./voiceInput";
 
@@ -59,11 +61,11 @@ export default function Composer({
   onDictating,
 }: Props) {
   const filePicker = useRef<HTMLInputElement>(null);
-  const [attachmentError, setAttachmentError] = useState("");
+  const [attachmentError, setAttachmentError] = useState<unknown>("");
   const field = useRef<HTMLTextAreaElement>(null);
   const microphone = useRef<VoiceInput | null>(null);
   const [voice, setVoice] = useState<VoiceState | null>(null);
-  const [voiceError, setVoiceError] = useState("");
+  const [voiceError, setVoiceError] = useState<unknown>("");
   const draft = useRef({ value, onChange });
   draft.current = { value, onChange };
   const ready = readiness(status);
@@ -88,7 +90,7 @@ export default function Composer({
       (text) => {
         const current = draft.current;
         const next = current.value ? `${current.value}\n${text}` : text;
-        if (next.length > 16000) throw new Error("The transcript would exceed the message limit. Shorten the draft and try again.");
+        if (next.length > 16000) throw new PlainError("Shorten your draft to make room for what you said.");
         current.onChange(next);
       },
       setVoice,
@@ -106,7 +108,7 @@ export default function Composer({
 
   return (
     <div className="composer-wrap">
-      {voiceError && <p role="alert">{voiceError}</p>}
+      <ProblemMessage error={voiceError} onDismiss={() => setVoiceError("")} />
       {voice && <p role="status">{voice === "requesting" ? "Waiting for microphone permission…" : voice === "recording" ? "Recording · up to 20 seconds. Stop to transcribe." : "Transcribing…"}</p>}
       {issue && (
         <p className="attention" role="status" title={issue.detail}>
@@ -144,10 +146,10 @@ export default function Composer({
           }}
         />
         <AttachmentPicker attachments={attachments} disabled={blocked} />
-        {attachmentError && <p role="alert">{attachmentError}</p>}
+        <ProblemMessage error={attachmentError} onDismiss={() => setAttachmentError("")} />
         <input ref={filePicker} type="file" multiple hidden aria-label="Choose attachments" onChange={event => {
           try { attachments.add(Array.from(event.target.files ?? [])); setAttachmentError(""); }
-          catch (error) { setAttachmentError((error as Error).message); }
+          catch (error) { setAttachmentError(error); }
           event.target.value = "";
         }} />
         <div className="composer-bar">

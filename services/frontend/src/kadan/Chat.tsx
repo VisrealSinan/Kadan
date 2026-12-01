@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, ArrowDown, ArrowUpRight, RotateCw, Search, X } from "lucide-react";
+import { ArrowUp, ArrowDown, ArrowUpRight, Search, X } from "lucide-react";
 import Markdown from "./Markdown";
 import Composer, { readiness } from "./Composer";
 import Pet, { useMood } from "./Pet.tsx";
@@ -8,6 +8,7 @@ import ChatExport from "./ChatExport.tsx";
 import { activeLabel } from "./presence";
 import { useAgentPet } from "./PetContext";
 import { agentPath, api } from "./api";
+import { isRetryable, retryable } from "./problem";
 import type { PetState } from "./pet";
 import type { AgentRun, Asset, ImageJob, Message, PetExpressionState, Resource, RunSnapshot, Status } from "./types";
 import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns";
@@ -16,6 +17,7 @@ import { ChatAttachments } from "./attachments";
 import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPending, queueSend, readPending, type PendingMessage } from "./outbox";
 import { resolveChatPetRestingMood } from "./routines";
 import SaveChatResult from "./SaveChatResult";
+import ProblemMessage from "./ProblemMessage";
 
 interface Props {
   agentKey: string;
@@ -127,14 +129,14 @@ export default function Chat({
   const [sending, setSending] = useState(false);
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [images, setImages] = useState<ImageJob[]>([]);
-  const [pollError, setPollError] = useState("");
+  const [pollError, setPollError] = useState<unknown>("");
   const [stopping, setStopping] = useState(false);
   const generating = runs.some(activeRun);
   const imagePending = images.some((job) => cancellableImage(job) || job.status === "cancelling" || (job.status === "completed" && !job.delivered_message_id));
   /** The message being sent, shown before Tsuchi confirms it. */
   const [outgoing, setOutgoing] = useState<Message | null>(null);
   const [runsLoadedScope, setRunsLoadedScope] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [shown, setShown] = useState(PAGE);
   const scope = `${agentKey}:${chain.id}`;
   const closedFind = { scope, open: false, query: "", messageId: "" };
@@ -310,7 +312,7 @@ export default function Chat({
           activePolling.current = active;
         }
       } catch (e) {
-        if (!closed) setPollError(`Updates unavailable: ${(e as Error).message}`);
+        if (!closed) setPollError(e);
       } finally {
         if (!closed) timer = setTimeout(poll, active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
       }
@@ -357,12 +359,12 @@ export default function Chat({
     const text = retry?.content ?? draft;
     if (!text.trim() || sendLock.current || sending || blocked) return;
     if (!retry && !attachments.ready) {
-      setError("Finish uploading or remove the unresolved attachments before sending.");
+      setError("Wait for your files to upload or remove them before sending.");
       return;
     }
     syncPending(currentChain.current.messages);
     if (pending.current && (!retry || retry.id !== pending.current.id)) {
-      setError("Retry or discard the unsent message before sending another.");
+      setError("Send or discard your unsent message before writing another.");
       return;
     }
     const message = queueSend(pending.current, retry ?? {
@@ -416,7 +418,7 @@ export default function Chat({
       }
     } catch (e) {
       react("failed", 2);
-      setError((e as Error).message);
+      setError(e);
       try {
         accept(await api<Resource>(`${agentPath(agentKey)}/resources/${chain.id}`));
       } catch {
@@ -439,7 +441,7 @@ export default function Chat({
         accept(value);
         setError("");
       })
-      .catch((e) => setError(e.message))
+      .catch((e) => setError(e))
       .finally(() => {
         setSending(false);
         onBusy(false);
@@ -454,7 +456,7 @@ export default function Chat({
         const updated = await api<AgentRun>(`${agentPath(agentKey)}/runs/${run.id}/cancel`, {});
         setRuns((previous) => previous.map((item) => item.id === updated.id ? updated : item));
       }
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError(retryable(e, () => void cancelRun())); }
     finally { setStopping(false); mutation.current++; }
   }
   async function cancelImage(job: ImageJob) {
@@ -464,7 +466,7 @@ export default function Chat({
     try {
       const updated = await api<ImageJob>(`${agentPath(agentKey)}/image-jobs/${job.id}/cancel`, {});
       setImages((previous) => previous.map((item) => item.id === updated.id ? updated : item));
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError(retryable(e, () => void cancelImage(job))); }
     finally { setStopping(false); mutation.current++; }
   }
   const outcome = !sending && currentResponseOutcome(chain, conversationRuns);
@@ -697,15 +699,8 @@ export default function Chat({
       {(away || query) && <button type="button" className="jump-latest" onClick={jumpToLatest}>
         <ArrowDown size={14} />{find.open ? "Close find and jump to latest" : "Jump to latest"}
       </button>}
-      {(error || pollError) && (
-        <div className="banner inline" role="alert">
-          {error || pollError}
-          <button disabled={sending || blocked} onClick={reload}>
-            <RotateCw size={14} />
-            Reload
-          </button>
-        </div>
-      )}
+      <ProblemMessage error={error || pollError} about={{ item: "chat" }}
+        onRetry={isRetryable(error) ? undefined : reload} retrying={sending || blocked} />
       {recovery && !sending && (
         <div className="banner inline" role="status">
           <div>
@@ -727,7 +722,7 @@ export default function Chat({
           </div>
           <button disabled={blocked || sending || dictating} onClick={() => {
             try { setDraft(copyPendingToDraft(draft, unassigned)); }
-            catch (error) { setError((error as Error).message); }
+            catch (error) { setError(error); }
           }}>Copy to draft</button>
           <button disabled={blocked} onClick={() => {
             discardUnassignedPending(sessionStorage, agentKey);

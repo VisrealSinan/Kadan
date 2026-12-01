@@ -10,6 +10,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { ApiError } from "./api";
+import { cantFind, retryable } from "./problem";
+import ProblemMessage from "./ProblemMessage";
 import ConfirmDialog from "./ConfirmDialog";
 import RoutineForm, { type RoutineFormSubmitPayload } from "./RoutineForm";
 import {
@@ -43,10 +45,10 @@ export default function RoutineDetailView({
 }: Props) {
   const [detail, setDetail] = useState<RoutineDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState<unknown>("");
   const [conflict, setConflict] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [reloadCount, setReloadCount] = useState(0);
@@ -74,12 +76,8 @@ export default function RoutineDetailView({
           setEditing(false);
           setConflict(false);
           setSaveError("");
-          setError(
-            err.message || "This routine no longer exists. It may have already been cancelled.",
-          );
-        } else {
-          setError((err as Error).message || "Could not load this routine.");
         }
+        setError(err);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -112,17 +110,15 @@ export default function RoutineDetailView({
         setEditing(false);
         setConflict(false);
         setSaveError("");
-        setError(
-          err.message || "This routine no longer exists. It may have already been cancelled.",
-        );
+        setError(err);
         onChanged();
       } else if (err instanceof ApiError && err.status === 409) {
         setConflict(true);
         setSaveError(
-          "This routine was updated somewhere else. Reload it to see the latest version before saving.",
+          "This routine changed somewhere else.",
         );
       } else {
-        setSaveError((err as Error).message || "Could not save changes.");
+        setSaveError(retryable(err, () => void handleSave(payload)));
       }
     } finally {
       setSaving(false);
@@ -152,16 +148,9 @@ export default function RoutineDetailView({
   if (!detail) {
     return (
       <div className="center-empty">
-        <h2>Could not open this routine</h2>
-        <p className="center-hint">{error || "It may have already been cancelled."}</p>
-        <button
-          type="button"
-          className="primary"
-          onClick={triggerReload}
-        >
-          <RotateCw size={15} />
-          Try again
-        </button>
+        <h2>Can't open this routine</h2>
+        <ProblemMessage error={error || cantFind("routine")} about={{ item: "routine" }}
+          onRetry={triggerReload} />
       </div>
     );
   }
@@ -214,21 +203,12 @@ export default function RoutineDetailView({
 
       <div className="routine-view-body">
         <div className="routine-view-inner">
-          {error && (
-            <div className="banner inline" role="alert">
-              <span>{error}</span>
-              <button type="button" disabled={saving} onClick={triggerReload}>
-                <RotateCw size={14} aria-hidden="true" />
-                Try again
-              </button>
-            </div>
-          )}
+          <ProblemMessage error={error} about={{ item: "routine" }} onRetry={triggerReload} retrying={saving} />
 
           {conflict && (
             <div className="banner inline" role="alert">
               <span>
-                This routine was updated somewhere else. Reload it to see the latest version before
-                saving your changes.
+                This routine changed somewhere else.
               </span>
               <button
                 type="button"
@@ -321,7 +301,7 @@ export default function RoutineDetailView({
                             )}
                           </div>
                           {run.status === "failed" && run.error && (
-                            <p className="routine-history-error">{run.error}</p>
+                            <p className="routine-history-error">This run didn't finish.</p>
                           )}
                           <ChevronRight
                             size={15}

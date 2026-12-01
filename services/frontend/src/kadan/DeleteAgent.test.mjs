@@ -43,6 +43,7 @@ function openDialog(agent = { key: "mi", name: "Mi" }, apiImpl = async () => und
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": { Trash2: "Trash2" },
+    "./ProblemMessage": { default: function ProblemMessage() {} },
     "./api": {
       agentPath: key => `/agents/${key}`,
       async api(path, body, method) {
@@ -112,12 +113,13 @@ test("delete stays disabled until the user types '<agent name> Delete', then sen
 });
 
 test("delete failure surfaces an alert without closing the dialog", async () => {
-  const view = openDialog({ key: "mi", name: "Mi" }, async () => { throw new Error("Server offline"); });
+  const failure = new Error("Server offline");
+  const view = openDialog({ key: "mi", name: "Mi" }, async () => { throw failure; });
   view.find(node => node.type === "input").props.onChange({ target: { value: "Mi Delete" } });
   view.render();
   await view.find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
   view.render();
   assert.equal(view.deleted(), 0);
   assert.equal(view.closed(), 0);
-  assert.equal(view.find(node => node.props?.role === "alert").props.children, "Server offline");
+  assert.equal(view.find(node => node.type?.name === "ProblemMessage").props.error, failure);
 });

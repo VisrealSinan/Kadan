@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { confirmBusyLabel } from "./confirmLabels";
+import ProblemMessage from "./ProblemMessage";
 
 interface Props {
   /** Names the item: `Delete "Weekly report"?` */
@@ -24,7 +25,7 @@ export default function ConfirmDialog({ title, message, confirm, busyLabel, tone
   const active = useRef(true);
   const titleId = useId();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     active.current = true;
     dialog.current?.showModal();
@@ -33,12 +34,12 @@ export default function ConfirmDialog({ title, message, confirm, busyLabel, tone
   async function run() {
     if (busy) return;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       await onConfirm();
       if (active.current) onClose();
     } catch (e) {
-      if (active.current) setError((e as Error).message);
+      if (active.current) setError(e);
     } finally {
       if (active.current) setBusy(false);
     }
@@ -54,7 +55,7 @@ export default function ConfirmDialog({ title, message, confirm, busyLabel, tone
       <form onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); void run(); }}>
         <h2 id={titleId}>{title}</h2>
         <p>{message}</p>
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} />
         <div className="form-actions">
           <button type="button" autoFocus disabled={busy} onClick={onClose}>Cancel</button>
           <button className={tone === "danger" ? "primary danger" : "primary"} disabled={busy}>

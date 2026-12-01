@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Eye, EyeOff, Lock, RefreshCw, Server } from "lucide-react";
-import { loginOwner, type OwnerAuthStatus } from "./auth";
+import { describePasswordProblem, loginOwner, type OwnerAuthStatus } from "./auth";
+import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import { isDesktopApp } from "./desktop";
 import ServerSettings from "./ServerSettings";
 
@@ -20,7 +21,7 @@ export default function OwnerSignIn({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
   const desktopMode = isDesktopApp();
 
@@ -34,7 +35,7 @@ export default function OwnerSignIn({
       setPassword("");
       onAuthenticated(next);
     } catch (err) {
-      setError((err as Error).message);
+      setError(describePasswordProblem(err));
     } finally {
       setBusy(false);
     }
@@ -57,9 +58,9 @@ export default function OwnerSignIn({
           <>
             <h1 id="owner-auth-title">Connecting to Kadan…</h1>
             <p className="field-hint">
-              {detail ||
-                "Waiting for Kadan to finish starting. This usually takes a few seconds."}
+              Waiting for Kadan to finish starting. This usually takes a few seconds.
             </p>
+            <ProblemDetails detail={detail} />
             <div className="owner-auth-actions">
               <button type="button" className="button" onClick={onRetry}>
                 <RefreshCw size={14} />
@@ -113,11 +114,7 @@ export default function OwnerSignIn({
               Enter your owner password to access Kadan from this device.
             </p>
 
-            {error && (
-              <div className="banner" role="alert">
-                {error}
-              </div>
-            )}
+            <ProblemMessage error={error} />
 
             <form className="owner-auth-form" onSubmit={(e) => void handleSubmit(e)}>
               <label className="owner-auth-field">

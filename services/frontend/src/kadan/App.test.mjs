@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as problem from "./problem.ts";
 
 const source = ts.transpileModule(
   readFileSync(new URL("./App.tsx", import.meta.url), "utf8"),
@@ -18,6 +19,13 @@ const persona = { id: "persona", agent_key: agent.key, kind: "persona", markdown
 const chain = { id: "chain", agent_key: agent.key, kind: "conversation", title: "New chat", messages: [] };
 const listed = [{ id: "chain", message_count: 1, updated_at: "2026-01-01T00:00:00Z" }];
 const settle = () => new Promise(resolve => setImmediate(resolve));
+// Renders the shared problem as an alert: its plain sentence and original text, then Try again.
+function ProblemMessage({ error, about, onRetry }) {
+  if (!problem.hasProblem(error)) return null;
+  const { message, detail } = problem.describeProblem(error, about);
+  return { type: "div", props: { role: "alert", children: [`${message} ${detail ?? ""}`.trim(),
+    onRetry && { type: "button", props: { onClick: onRetry, children: "Try again" } }] } };
+}
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -58,9 +66,11 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
       }
     },
   };
-  const jsx = (type, props) => ({ type, props });
+  const jsx = (type, props) => type === ProblemMessage ? ProblemMessage(props) : { type, props };
   const modules = {
     react,
+    "./problem": problem,
+    "./ProblemMessage": { default: ProblemMessage, ProblemDetails: "ProblemDetails" },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-dom": { flushSync: callback => callback() },
     "lucide-react": {},
@@ -507,4 +517,17 @@ test("switching the sidebar to Routines triggers one refresh without duplicating
   await settle();
   const after = view.requests.filter(r => r.routines === "list").length;
   assert.equal(after - before, 1);
+});
+
+test("the startup screen says Kadan can't be reached in plain words with one Try again", async () => {
+  const view = await app({ api(path) {
+    if (path === "/agents") throw new TypeError("Failed to fetch");
+    return null;
+  } });
+  const heading = view.findAll(node => node.type === "h2")[0];
+  assert.equal(heading.props.children, "Can't connect to Kadan.");
+  const buttons = view.findAll(node => node.type === "button" && node.props.className === "primary");
+  assert.deepEqual(buttons.map(node => node.props.children), ["Try again"]);
+  assert.equal(view.findAll(node => node.type === "ProblemDetails")[0].props.detail, "Failed to fetch");
+  assert.equal(view.findAll(node => node.props?.role === "alert").length, 0);
 });

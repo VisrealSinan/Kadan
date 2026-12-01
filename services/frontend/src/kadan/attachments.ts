@@ -1,4 +1,5 @@
 import { agentPath, api, ApiError } from "./api.ts";
+import { describeProblem, PlainError } from "./problem.ts";
 import { randomUuid } from "./uuid.ts";
 
 export const MAX_ATTACHMENTS = 10;
@@ -9,6 +10,8 @@ export interface DraftAttachment {
   size: number;
   status: "queued" | "uploading" | "checking" | "ready" | "error" | "reselect";
   error?: string;
+  /** The original failure text, shown under Details. */
+  detail?: string;
 }
 interface UploadedAsset {
   id: string;
@@ -58,13 +61,13 @@ export class ChatAttachments {
   stop() { this.active = false; this.generation++; }
   get ready() { return this.entries.every(item => item.status === "ready"); }
   ids() {
-    if (!this.ready) throw new Error("Finish uploading or remove the unresolved attachments before sending.");
+    if (!this.ready) throw new PlainError("Wait for your files to upload or remove them before sending.");
     return this.entries.map(item => item.id);
   }
   add(files: File[]) {
-    if (this.entries.length + files.length > MAX_ATTACHMENTS) throw new Error("Attach up to 10 files per message.");
+    if (this.entries.length + files.length > MAX_ATTACHMENTS) throw new PlainError("Attach up to 10 files per message.");
     if (this.entries.reduce((total, item) => total + item.size, 0) + files.reduce((total, file) => total + file.size, 0) > MAX_ATTACHMENT_BYTES) {
-      throw new Error("Attachments must total 100 MiB or less.");
+      throw new PlainError("Attach up to 100 MB per message.");
     }
     const added = files.map(file => {
       const item: DraftAttachment = { id: this.createId(), name: file.name, size: file.size, status: "queued" };
@@ -86,7 +89,7 @@ export class ChatAttachments {
   reselect(id: string, file: File) {
     const item = this.entries.find(item => item.id === id);
     if (!item) return;
-    if (file.name !== item.name || file.size !== item.size) throw new Error(`Reselect the original ${item.name} (${item.size} bytes).`);
+    if (file.name !== item.name || file.size !== item.size) throw new PlainError(`Choose the original file, ${item.name}.`);
     this.files.set(id, file);
     this.enqueue(id, true);
   }
@@ -100,7 +103,7 @@ export class ChatAttachments {
     if (!item || item.status === "ready" || this.queue.some(job => job.id === id)
       || (this.running?.id === id && this.running.generation === this.generation)) return;
     this.queue.push({ id, check });
-    this.patch(id, { status: "queued", error: undefined });
+    this.patch(id, { status: "queued", error: undefined, detail: undefined });
     void this.pump();
   }
   private patch(id: string, patch: Partial<DraftAttachment>) {
@@ -113,10 +116,10 @@ export class ChatAttachments {
   private confirm(item: DraftAttachment, value: UploadedAsset) {
     if (value.id !== item.id || value.agent_key !== this.agentKey || value.size_bytes !== item.size
       || typeof value.filename !== "string" || !value.filename || value.deleted_at !== null) {
-      throw new Error("The stored file did not match this upload. Check Workspace before trying again.");
+      throw new PlainError("The saved file doesn't match this upload.");
     }
     this.files.delete(item.id);
-    this.patch(item.id, { name: value.filename, status: "ready", error: undefined });
+    this.patch(item.id, { name: value.filename, status: "ready", error: undefined, detail: undefined });
   }
   private async pump() {
     if (!this.active || this.running) return;
@@ -129,7 +132,7 @@ export class ChatAttachments {
     const path = `${agentPath(this.agentKey)}/assets`;
     try {
       if (job.check) {
-        this.patch(item.id, { status: "checking", error: undefined });
+        this.patch(item.id, { status: "checking", error: undefined, detail: undefined });
         try {
           const saved = await this.request<UploadedAsset>(`${path}/${encodeURIComponent(item.id)}`);
           if (this.current(item.id, generation)) this.confirm(item, saved);
@@ -142,18 +145,19 @@ export class ChatAttachments {
       if (!this.current(item.id, generation)) return;
       const file = this.files.get(item.id);
       if (!file) {
-        this.patch(item.id, { status: "reselect", error: "Upload not found. Reselect the original file or remove this attachment." });
+        this.patch(item.id, { status: "reselect", error: "Can't find this upload. Choose the original file again or remove the attachment." });
         return;
       }
-      this.patch(item.id, { status: "uploading", error: undefined });
+      this.patch(item.id, { status: "uploading", error: undefined, detail: undefined });
       const body = new FormData();
       body.append("asset_id", item.id);
       body.append("file", file);
       const saved = await this.request<UploadedAsset>(path, body);
       if (this.current(item.id, generation)) this.confirm(item, saved);
     } catch (error) {
+      const problem = describeProblem(error);
       if (this.current(item.id, generation)) this.patch(item.id, {
-        status: "error", error: `Upload unconfirmed. ${(error as Error).message} Retry checks the saved file first.`,
+        status: "error", error: "Can't confirm this upload.", detail: problem.detail ?? problem.message,
       });
     } finally {
       this.running = null;

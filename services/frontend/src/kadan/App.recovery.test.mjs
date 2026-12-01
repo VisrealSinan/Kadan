@@ -48,12 +48,13 @@ const mocks = {
   "./work": moduleUrl("export const listWorkMachines = async () => []; export const listWorkThreads = async () => []; export const organizeWorkThread = async () => null; export const parseWorkHash = () => null;"),
   "./routines": moduleUrl("export const EMPTY_SETTLED_RUNS = { items: [], total: 0, hasMore: false, nextCursor: null, loadedExtraPages: false }; export const mergeSettledRunsRefresh = (prev, page) => ({ items: page.items, total: page.total, hasMore: page.has_more, nextCursor: page.next_cursor, loadedExtraPages: false }); export const appendSettledRunsPage = (prev, page) => ({ items: [...prev.items, ...page.items], total: page.total, hasMore: page.has_more, nextCursor: page.next_cursor, loadedExtraPages: true }); export const listRoutines = async () => ({ host_timezone: 'UTC', items: [] }); export const listRoutineRuns = async () => ({ items: [], total: 0, has_more: false, next_cursor: null, unread_failed_count: 0 }); export const getHeartbeatState = async () => ({ agent_key: 'agent', pulsing: false });"),
   ...Object.fromEntries(["Chat", "DirectChat", "PetEditor", "PersonaEditor", "RenameAgent", "DeleteAgent", "Plugins", "Sidebar", "SpaceLibrary", "ConfirmDialog", "SettingsPage", "WorkThreadView", "NewRoutineView", "RoutineDetailView", "RoutineRunView", "ProfileDialog"].map(name => [`./${name}`, moduleUrl(`export default '${name}';`)])),
+  "./ProblemMessage": moduleUrl("export default 'ProblemMessage'; export const ProblemDetails = 'ProblemDetails';"),
   "./ServerSettings": moduleUrl("export default 'ServerSettings'; export const runLocationLabel = (config) => config.mode === 'connect' ? config.active_host : 'This computer';"),
 };
 const loader = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === appUrl) {
-      const url = mocks[specifier] ?? (["./agentRuns", "./conversations"].includes(specifier) ? new URL(`${specifier}.ts`, import.meta.url).href : null);
+      const url = mocks[specifier] ?? (["./agentRuns", "./conversations", "./problem"].includes(specifier) ? new URL(`${specifier}.ts`, import.meta.url).href : null);
       if (url) return { url, shortCircuit: true };
     }
     return nextResolve(specifier, context);

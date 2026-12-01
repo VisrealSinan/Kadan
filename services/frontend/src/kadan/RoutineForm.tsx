@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { CalendarClock, Clock, Repeat } from "lucide-react";
+import ProblemMessage from "./ProblemMessage";
 import {
   WEEKDAY_CHIPS,
   buildSchedulePayload,
@@ -28,7 +29,8 @@ interface Props {
   submitLabel: string;
   submittingLabel?: string;
   busy?: boolean;
-  externalError?: string;
+  /** A problem from saving, shown with `ProblemMessage`. */
+  externalError?: unknown;
   onCancel?: () => void;
   onSubmit: (payload: RoutineFormSubmitPayload) => Promise<void> | void;
 }
@@ -142,11 +144,7 @@ export default function RoutineForm({
 
   return (
     <form className="routine-form" onSubmit={(event) => void handleSubmit(event)}>
-      {shownError && (
-        <div className="banner inline" role="alert">
-          {shownError}
-        </div>
-      )}
+      <ProblemMessage error={shownError} />
 
       <div className="routine-field">
         <label htmlFor="routine-instructions">What should your agent do?</label>

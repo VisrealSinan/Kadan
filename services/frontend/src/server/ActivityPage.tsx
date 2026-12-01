@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { RequestRecord, RequestsResponse } from "../hikari/api/generated/types.gen";
+import ProblemMessage from "../kadan/ProblemMessage";
 import { usePoll } from "./api";
 import { PageHeader, StatusPill } from "./common";
 
@@ -53,7 +54,7 @@ export default function ActivityPage() {
   const [open, setOpen] = useState<string | null>(null);
   const query = new URLSearchParams({ offset: String(offset), limit: String(PAGE) });
   if (type) query.set("type", type);
-  const { data, error } = usePoll<RequestsResponse>(`/hikari/v1/requests?${query}`, 3000);
+  const { data, error, reload } = usePoll<RequestsResponse>(`/hikari/v1/requests?${query}`, 3000);
 
   return (
     <div className="srv-page">
@@ -66,7 +67,7 @@ export default function ActivityPage() {
           </button>
         ))}
       </div>
-      {error && <p className="error" role="alert">{error}</p>}
+      <ProblemMessage error={error} onRetry={reload} />
       {!data && !error && <p className="srv-loading">Loading activity…</p>}
       {data && data.requests.length === 0 && <p className="srv-empty">Nothing yet. Activity shows up here as your agent works.</p>}
       {data && data.requests.length > 0 && (

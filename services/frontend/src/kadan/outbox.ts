@@ -1,3 +1,4 @@
+import { PlainError } from "./problem.ts";
 export interface PendingMessage {
   id: string;
   content: string;
@@ -41,7 +42,7 @@ export function readPending(raw: string | null): PendingMessage | null {
 export function copyPendingToDraft(draft: string, pending: PendingMessage): string {
   const text = draft ? `${draft}\n${pending.content}` : pending.content;
   if (text.length > 16000) {
-    throw new Error("The copied text would exceed the message limit. Shorten the draft before copying.");
+    throw new PlainError("Shorten your draft before copying this text into it.");
   }
   return text;
 }
@@ -52,7 +53,7 @@ export function discardUnassignedPending(storage: Pick<Storage, "removeItem">, a
 
 export function queueSend(pending: PendingMessage | null, next: PendingMessage): PendingMessage {
   if (pending && pending.id !== next.id) {
-    throw new Error("Retry or discard the unsent message before sending another.");
+    throw new PlainError("Send or discard your unsent message before writing another.");
   }
   return pending || next;
 }

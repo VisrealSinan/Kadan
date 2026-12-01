@@ -5,6 +5,7 @@ import {
   type FilesystemBrowseResponse,
   type WorkMachine,
 } from "./work";
+import ProblemMessage from "./ProblemMessage";
 
 interface Props {
   machineId?: string | null;
@@ -38,7 +39,7 @@ export default function FolderPickerDialog({
   );
   const [browser, setBrowser] = useState<FilesystemBrowseResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
 
   const activeMachineId = selectedMachineId || machineId || undefined;
   const activeMachine =
@@ -48,8 +49,10 @@ export default function FolderPickerDialog({
   const activeMachineName = activeMachine?.display_name ?? machineName ?? null;
   const showComputerPicker = !machineId && onlineMachines.length > 1;
 
+  const lastLoad = useRef<[string | undefined, string | undefined]>([undefined, undefined]);
   const load = useCallback(
     async (path?: string, targetMachineId?: string) => {
+      lastLoad.current = [path, targetMachineId];
       setLoading(true);
       try {
         const next = await browseWorkFilesystem(path, targetMachineId ?? activeMachineId);
@@ -57,7 +60,7 @@ export default function FolderPickerDialog({
         setError("");
       } catch (err) {
         setBrowser(null);
-        setError((err as Error).message);
+        setError(err);
       } finally {
         setLoading(false);
       }
@@ -150,17 +153,16 @@ export default function FolderPickerDialog({
           )}
         </div>
 
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
+        <ProblemMessage
+          error={error}
+          about={{ item: "folder" }}
+          retrying={loading}
+          onRetry={() => void load(...lastLoad.current)}
+        />
 
         <div className="work-folder-list" role="listbox" aria-label="Folders">
           {(browser?.entries ?? []).length === 0 && !loading ? (
-            <p className="panel-hint work-empty-hint">
-              {error ? "Could not load folders." : "No subfolders here"}
-            </p>
+            error ? null : <p className="panel-hint work-empty-hint">No subfolders here</p>
           ) : (
             (browser?.entries ?? []).map((entry) => (
               <button

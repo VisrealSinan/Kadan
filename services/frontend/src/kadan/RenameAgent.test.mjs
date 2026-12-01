@@ -32,12 +32,14 @@ const apiUrl = `data:text/javascript,${encodeURIComponent(`
   export const agentPath = key => '/agents/' + encodeURIComponent(key);
   export const api = (...args) => { calls.push(args); return replies.shift()(); };
 `)}`;
+const problemUrl = `data:text/javascript,${encodeURIComponent("export default function ProblemMessage() { return null; }")}`;
 const componentUrl = new URL("./RenameAgent.tsx", import.meta.url).href;
 const loader = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === componentUrl) {
       if (specifier === "react") return { url: hooksUrl, shortCircuit: true };
       if (specifier === "./api") return { url: apiUrl, shortCircuit: true };
+      if (specifier === "./ProblemMessage") return { url: problemUrl, shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },

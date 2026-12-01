@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
+import * as problem from "./problem.ts";
 import { resolveChatPetState } from "./petExpression.ts";
 
 const routinesExports = {};
@@ -98,6 +99,8 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     "./outbox": outbox,
     "./attachments": { ChatAttachments: class { constructor() { return attachments; } } },
     "./uuid": { randomUuid: () => "sent-message" },
+    "./ProblemMessage": { default: "ProblemMessage" },
+    "./problem": problem,
     "./SaveChatResult": { default: "SaveChatResult" },
     "./api": {
       agentPath: key => `/agents/${key}`,
@@ -170,6 +173,8 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     retry: () => elements().find(node => node.type === "button" && node.props.children === "Retry").props.onClick(),
     notices: () => elements().filter(node => node.props?.className === "notice").map(node => node.props.children),
     alerts: () => elements().filter(node => node.props?.role === "alert").map(node => node.props.children[0]),
+    problems: () => elements().filter(node => node.type === "ProblemMessage" && problem.hasProblem(node.props.error))
+      .map(node => problem.describeProblem(node.props.error, node.props.about)),
     receipts: () => elements().filter(node => node.props?.className === "receipt").map(node => node.props.children),
     timeBreaks: () => elements()
       .filter(node => node.props?.className === "time-break" && node.props?.role === "separator")
@@ -285,7 +290,7 @@ test("replacing the conversation hides its old outcomes while the new poll waits
   await settle();
   view.render();
   assert.deepEqual(view.notices(), []);
-  assert.deepEqual(view.alerts(), ["Updates unavailable: Storage offline"]);
+  assert.deepEqual(view.problems(), [{ message: "Something went wrong.", detail: "Storage offline" }]);
 });
 
 for (const generate of [true, false]) {
@@ -436,7 +441,7 @@ test("new sends with unresolved attachments cannot submit", async () => {
   view.composer().onSend(false);
   view.render();
   assert.equal(view.requests.filter(request => request.body).length, 0);
-  assert.ok(view.alerts().some(text => /Finish uploading/.test(text)));
+  assert.ok(view.problems().some(({ message }) => /Wait for your files to upload/.test(message)));
 });
 
 test("reloaded retry preserves attachments independently of the draft", async () => {

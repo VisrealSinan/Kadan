@@ -38,6 +38,8 @@ import {
 import SpaceItemView from "./SpaceItemView";
 import { ItemIcon, contentUrl } from "./SpaceIcon";
 import ConfirmDialog from "./ConfirmDialog";
+import { isRetryable, retryable } from "./problem";
+import ProblemMessage from "./ProblemMessage";
 import type { SpaceItem } from "./types";
 
 interface Props {
@@ -68,10 +70,10 @@ function NameDialog({ title, label, initial, confirm, onSave, onClose }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   useEffect(() => { dialog.current?.showModal(); }, []);
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
+  async function save(event?: React.FormEvent) {
+    event?.preventDefault();
     if (!name.trim() || busy) return;
     setBusy(true);
     setError("");
@@ -79,7 +81,7 @@ function NameDialog({ title, label, initial, confirm, onSave, onClose }: {
       await onSave(name.trim());
       onClose();
     } catch (e) {
-      setError((e as Error).message);
+      setError(e);
       setBusy(false);
     }
   }
@@ -94,7 +96,7 @@ function NameDialog({ title, label, initial, confirm, onSave, onClose }: {
             onFocus={(event) => event.currentTarget.select()}
             onChange={(event) => setName(event.target.value)} />
         </label>
-        {error && <p className="error" role="alert">{error}</p>}
+        <ProblemMessage error={error} onRetry={() => void save()} retrying={busy} />
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={onClose}>Cancel</button>
           <button className="primary" disabled={busy || !name.trim()}>{busy ? "Saving…" : confirm}</button>
@@ -188,7 +190,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
   const [items, setItems] = useState<SpaceItem[]>([]);
   const [trashed, setTrashed] = useState<SpaceItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
   const [section, setSection] = useState<Section>("items");
@@ -217,7 +219,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
         setTrashed(trash);
         setError("");
       })
-      .catch((e) => { if (current) setError(`Could not load Space: ${(e as Error).message}`); })
+      .catch((e) => { if (current) setError(e); })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [base, revision]);
@@ -242,7 +244,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
     try {
       await action();
     } catch (e) {
-      setError((e as Error).message);
+      setError(retryable(e, () => void act(action)));
     }
   }
   const update = (item: SpaceItem, change: Record<string, unknown>) =>
@@ -459,12 +461,9 @@ export default function SpaceLibrary({ agentKey }: Props) {
                 </div>
               </div>
             )}
-            {error && (
-              <div className="error feedback" role="alert">
-                {error}
-                <button onClick={() => setRevision((n) => n + 1)}>Retry</button>
-              </div>
-            )}
+            <ProblemMessage error={error}
+              onRetry={isRetryable(error) ? undefined : () => setRevision((n) => n + 1)}
+              onDismiss={() => setError("")} />
             {notice && <p className="plugin-notice" role="status">{notice}</p>}
             {uploading > 0 && <p className="plugin-notice" role="status">Uploading {uploading} file{uploading === 1 ? "" : "s"}…</p>}
             {inTrash && rows.length > 0 && (

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import ConfirmDialog from "../kadan/ConfirmDialog";
+import ProblemMessage from "../kadan/ProblemMessage";
 import type { Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
 
@@ -37,12 +38,8 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
         <textarea rows={10} value={markdown} disabled={action.busy} onChange={(event) => setMarkdown(event.target.value)} />
       </label>
       <p className="field-hint">Changes take effect on {agent.name}’s next reply. Last saved {formatWhen(base.updated_at)}.</p>
-      {action.error && (
-        <p className="error" role="alert">
-          {action.error}
-          {stale && " Your text is kept here."}
-        </p>
-      )}
+      <ProblemMessage error={action.error} about={{ item: "memory" }} />
+      {Boolean(action.error) && stale && <p className="field-hint">Your changes are still here.</p>}
       {stale && <button disabled={action.busy} onClick={() => void reload()}>Load the saved version</button>}
       <div className="form-actions srv-editor-actions">
         <button className="danger-button" disabled={action.busy} onClick={() => setConfirmForget(true)}>Forget…</button>
@@ -82,7 +79,7 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
 export default function AgentMemories({ agent }: { agent: Agent }) {
   const [query, setQuery] = useState("");
   const [memories, setMemories] = useState<Resource[] | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [open, setOpen] = useState<Resource | null>(null);
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -92,7 +89,7 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
     const timer = setTimeout(() => {
       getJson<Resource[]>(`${kadanPath(agent.key)}/memories?limit=200&q=${encodeURIComponent(query.trim())}`, controller.signal)
         .then((rows) => { setMemories(rows); setError(""); })
-        .catch((failure) => !controller.signal.aborted && setError((failure as Error).message));
+        .catch((failure) => !controller.signal.aborted && setError(failure));
     }, 200);
     return () => {
       controller.abort();
@@ -112,7 +109,7 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
           onChange={(event) => setQuery(event.target.value)} />
       </label>
       {notice && <div className="banner srv-banner" role="status"><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
-      {error && <p className="error" role="alert">{error}</p>}
+      <ProblemMessage error={error} onRetry={() => setRefresh((value) => value + 1)} />
       {open && (
         <MemoryEditor key={open.id} agent={agent} memory={open}
           onSaved={(saved) => {

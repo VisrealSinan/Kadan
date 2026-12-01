@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError } from "../kadan/api";
 import type { Agent, Status } from "../kadan/types";
 
-/** Turn a failed response into a sentence a person can act on. */
+/** Keep the status and the service's text; `ProblemMessage` turns them into a plain sentence. */
 async function failure(response: Response): Promise<Error> {
   const body = await response.json().catch(() => null);
   const code = typeof body?.code === "string" ? body.code : undefined;
@@ -12,10 +13,8 @@ async function failure(response: Response): Promise<Error> {
   ) {
     window.dispatchEvent(new CustomEvent("kadan:auth-required"));
   }
-  const detail = body?.detail;
-  if (typeof detail === "string") return new Error(detail);
-  if (response.status === 409) return new Error("This changed somewhere else. Reload it, then try again.");
-  return new Error(`Kadan Server couldn’t finish that (error ${response.status}). Try again in a moment.`);
+  const detail = typeof body?.detail === "string" ? body.detail : response.statusText || "Request failed";
+  return new ApiError(detail, response.status, code);
 }
 
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -24,7 +23,7 @@ export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T>
     response = await fetch(path, { signal, cache: "no-store" });
   } catch (error) {
     if ((error as Error).name === "AbortError") throw error;
-    throw new Error("Can’t reach Kadan Server. Check that it’s running, then try again.");
+    throw new ApiError((error as Error).message || "Network request failed", 0, "network");
   }
   if (!response.ok) throw await failure(response);
   return response.json() as Promise<T>;
@@ -38,8 +37,8 @@ export async function sendJson<T>(path: string, method: string, body?: unknown):
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-  } catch {
-    throw new Error("Can’t reach Kadan Server. Check that it’s running, then try again.");
+  } catch (error) {
+    throw new ApiError((error as Error).message || "Network request failed", 0, "network");
   }
   if (!response.ok) throw await failure(response);
   return response.json() as Promise<T>;
@@ -50,7 +49,7 @@ export const storagePath = (key: string) => `/tsuchi/api/agents/${encodeURICompo
 
 /** Read a URL now and then every `interval` ms; `reload` reads again at once. */
 export function usePoll<T>(path: string | null, interval = 5000) {
-  const [state, setState] = useState<{ path: string | null; data: T | null; error: string }>({
+  const [state, setState] = useState<{ path: string | null; data: T | null; error: unknown }>({
     path: null, data: null, error: "",
   });
   const [tick, setTick] = useState(0);
@@ -64,7 +63,7 @@ export function usePoll<T>(path: string | null, interval = 5000) {
         if (!controller.signal.aborted) setState({ path, data, error: "" });
       } catch (error) {
         if (!controller.signal.aborted) {
-          setState((current) => ({ path, data: current.path === path ? current.data : null, error: (error as Error).message }));
+          setState((current) => ({ path, data: current.path === path ? current.data : null, error }));
         }
       }
       if (!controller.signal.aborted && interval > 0) timer = setTimeout(read, interval);
@@ -83,7 +82,7 @@ export function usePoll<T>(path: string | null, interval = 5000) {
 /** Run one change at a time and keep its error for the page to show. */
 export function useAction() {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const running = useRef(false);
   const run = useCallback(async <T,>(work: () => Promise<T>): Promise<T | undefined> => {
     if (running.current) return undefined;
@@ -93,7 +92,7 @@ export function useAction() {
     try {
       return await work();
     } catch (failed) {
-      setError((failed as Error).message);
+      setError(failed);
       return undefined;
     } finally {
       running.current = false;

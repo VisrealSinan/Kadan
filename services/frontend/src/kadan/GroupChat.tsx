@@ -48,6 +48,8 @@ import {
   type GroupChatUserMessageResponse,
 } from "./groupChat";
 import Markdown from "./Markdown";
+import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
+import { retryable } from "./problem";
 import Pet, { useMood } from "./Pet.tsx";
 import { ParticipantAvatar, UserAvatar } from "./PetAvatar";
 import { useAgentPet, usePetRefJob } from "./PetContext";
@@ -158,7 +160,7 @@ export default function GroupChat({
   const [hasOlder, setHasOlder] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(() => initialDrawerOpen && !direct);
 
@@ -292,7 +294,7 @@ export default function GroupChat({
         setError("");
       } catch (e) {
         if (activeRef.current) {
-          setError(`Could not load Group Chat: ${(e as Error).message}`);
+          setError(retryable(e, () => void refresh(false)));
         }
       } finally {
         if (activeRef.current && !silent) setLoading(false);
@@ -347,7 +349,7 @@ export default function GroupChat({
         return [...byId.values()].sort((a, b) => a.seq - b.seq);
       });
     } catch (e) {
-      if (activeRef.current) setError((e as Error).message);
+      if (activeRef.current) setError(retryable(e, () => void loadOlderMessages()));
     } finally {
       if (activeRef.current) setLoadingOlder(false);
     }
@@ -438,7 +440,7 @@ export default function GroupChat({
       setAway(false);
     } catch (e) {
       if (activeRef.current) {
-        setError(`Could not send message: ${(e as Error).message}`);
+        setError(retryable(e, () => void submitMessage(payload)));
       }
     } finally {
       if (activeRef.current) setSending(false);
@@ -485,7 +487,7 @@ export default function GroupChat({
       setNotice(`Added ${created.participant.display_name}. Copy its connection key now. It won't be shown again.`);
       await refresh(true);
     } catch (e) {
-      if (activeRef.current) setError((e as Error).message);
+      if (activeRef.current) setError(e);
     } finally {
       if (activeRef.current) setManaging(false);
     }
@@ -529,7 +531,7 @@ export default function GroupChat({
       setNotice(successMessage);
       await refresh(true);
     } catch (e) {
-      if (activeRef.current) setError((e as Error).message);
+      if (activeRef.current) setError(retryable(e, () => void handleUpdateParticipant(participant, patch, successMessage)));
     } finally {
       if (activeRef.current) setManaging(false);
     }
@@ -564,7 +566,7 @@ export default function GroupChat({
         if (activeRef.current) setCopiedField((prev) => (prev === field ? null : prev));
       }, 2000);
     } catch {
-      setError("Could not copy to clipboard. Select and copy the text manually.");
+      setError("Can't copy this text. Select it and copy it.");
     }
   }
 
@@ -684,14 +686,7 @@ export default function GroupChat({
       </header>
       )}
 
-      {error && (
-        <div className="banner" role="alert">
-          {error}
-          <button type="button" onClick={() => setError("")}>
-            Dismiss
-          </button>
-        </div>
-      )}
+      <ProblemMessage error={error} about={{ item: "chat" }} onDismiss={() => setError("")} />
 
       {notice && (
         <div className="banner group-chat-notice" role="status">
@@ -1139,7 +1134,7 @@ export default function GroupChat({
                         {participant.description && (
                           <p className="quiet">{participant.description}</p>
                         )}
-                        <p className="field-hint">{participant.push_status_detail}</p>
+                        <ProblemDetails detail={participant.push_status_detail} />
                         {isExternal && (
                           <p className="field-hint">
                             {formatLastSeen(participant.last_seen_at)}

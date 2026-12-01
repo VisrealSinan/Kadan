@@ -3,6 +3,8 @@ import { ChevronRight } from "lucide-react";
 import type { MetricsResponse } from "../hikari/api/generated/types.gen";
 import PetAvatar from "../kadan/PetAvatar";
 import { useAgentPet } from "../kadan/PetContext";
+import { describeProblem, hasProblem } from "../kadan/problem";
+import ProblemMessage from "../kadan/ProblemMessage";
 import { overallStatus, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
 import { useServerAddress } from "./address";
 import { formatBytes, storagePath, usePoll, type Agent, type Status } from "./api";
@@ -62,8 +64,8 @@ export default function HomePage({ agent }: { agent: Agent | null }) {
       <section className={`srv-hero ${overall?.tone ?? "busy"}`} aria-live="polite">
         <span className="srv-hero-dot" aria-hidden="true" />
         <div>
-          <h2>{overall?.title ?? (models.error ? "Kadan Server isn’t answering" : "Checking Kadan Server…")}</h2>
-          <p>{overall?.detail ?? models.error}</p>
+          <h2>{overall?.title ?? (hasProblem(models.error) ? "Kadan Server isn’t answering" : "Checking Kadan Server…")}</h2>
+          <p>{overall?.detail ?? describeProblem(models.error).message}</p>
         </div>
       </section>
 
@@ -83,7 +85,7 @@ export default function HomePage({ agent }: { agent: Agent | null }) {
           </div>
           <button className="button" onClick={() => navigate("/server/models")}>Manage AI models</button>
         </header>
-        {models.error && !models.rows && <p className="error" role="alert">{models.error}</p>}
+        {!models.rows && <ProblemMessage error={models.error} onRetry={models.reload} retrying={models.submitting} />}
         <ul className="srv-ability-grid">
           {abilities.map((ability) => (
             <li key={ability.id} className="srv-ability">
@@ -117,7 +119,9 @@ export default function HomePage({ agent }: { agent: Agent | null }) {
               <Meter key={meter.label} label={meterLabel(meter.label)} used={meter.used} total={meter.total} unit="GB" />
             ))
           ) : (
-            <p className="field-hint">{metrics.error || "Checking memory…"}</p>
+            metrics.error
+              ? <ProblemMessage error={metrics.error} onRetry={metrics.reload} />
+              : <p className="field-hint">Checking memory…</p>
           )}
         </section>
       </div>

@@ -31,7 +31,7 @@ test("uploads serialize with stable IDs and retain selection order and authorita
   const { manager, requests, saved } = setup();
   manager.add([file(), file("second.txt")]);
   assert.equal(manager.ready, false);
-  assert.throws(() => manager.ids(), /Finish uploading/);
+  assert.throws(() => manager.ids(), /Wait for your files to upload/);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].body.get("asset_id"), "file-1");
   assert.equal(await requests[0].body.get("file").text(), "abc");
@@ -50,7 +50,8 @@ test("lost upload response is checked by the same ID before retry and confirmed 
   manager.add([file()]);
   requests[0].reject(new Error("connection lost"));
   await tick();
-  assert.match(manager.entries[0].error, /Upload unconfirmed/);
+  assert.equal(manager.entries[0].error, "Can't confirm this upload.");
+  assert.equal(manager.entries[0].detail, "connection lost");
   manager.retry("file-1");
   manager.retry("file-1");
   assert.equal(requests.length, 2);
@@ -88,7 +89,7 @@ test("reload recovers saved uploads but requires original bytes when an unconfir
   await tick();
   assert.equal(next.manager.entries[1].status, "reselect");
   assert.equal(next.manager.ready, false);
-  assert.throws(() => next.manager.reselect("file-2", file("wrong.txt")), /Reselect the original/);
+  assert.throws(() => next.manager.reselect("file-2", file("wrong.txt")), /Choose the original file/);
   next.manager.reselect("file-2", file("second.txt"));
   next.requests[2].reject(new ApiError("missing", 404));
   await tick();
@@ -146,9 +147,9 @@ test("stopping ignores late callbacks and drafts stay scoped to agent and conver
 test("selection count and aggregate byte limits reject the entire addition", () => {
   const { manager, requests } = setup();
   assert.throws(() => manager.add(Array.from({ length: 11 }, () => file())), /10 files/);
-  assert.throws(() => manager.add([{ name: "large", size: MAX_ATTACHMENT_BYTES + 1 }]), /100 MiB/);
+  assert.throws(() => manager.add([{ name: "large", size: MAX_ATTACHMENT_BYTES + 1 }]), /100 MB/);
   manager.add([file()]);
-  assert.throws(() => manager.add([{ name: "large", size: MAX_ATTACHMENT_BYTES }]), /100 MiB/);
+  assert.throws(() => manager.add([{ name: "large", size: MAX_ATTACHMENT_BYTES }]), /100 MB/);
   assert.equal(manager.entries.length, 1);
   assert.equal(requests.length, 1);
 });

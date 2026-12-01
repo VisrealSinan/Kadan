@@ -196,6 +196,12 @@ test("TailscaleSetupSection renders plain-language heading and initial check sta
         ...remoteAccessMod,
         getRemoteAccessStatus: async () => makeStatus(),
       },
+      "./ProblemMessage": loadTs("./ProblemMessage.tsx", {
+        "react/jsx-runtime": jsxRuntime,
+        "lucide-react": iconStub,
+        "./problem": loadTs("./problem.ts"),
+      }),
+      "./problem": loadTs("./problem.ts"),
     },
   );
 
@@ -205,4 +211,14 @@ test("TailscaleSetupSection renders plain-language heading and initial check sta
   assert.match(html, /Access from other devices &amp; external apps/);
   assert.match(html, /Check again/);
   assert.match(html, /Tailscale is a free app/);
+});
+
+test("a Tailscale error shows a plain sentence and keeps its own text for Details", () => {
+  const mod = loadTs("./remoteAccess.ts");
+  const failing = makeStatus({
+    tailscale: { installed: true, state: "error", message: "tailscaled: backend error 0x2" },
+  });
+  const signin = plain(mod.deriveTailscaleSetupSteps(failing))[2];
+  assert.equal(signin.detail, "Can't check the Tailscale connection.");
+  assert.equal(signin.problemDetail, "tailscaled: backend error 0x2");
 });

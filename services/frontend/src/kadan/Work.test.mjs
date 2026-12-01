@@ -126,6 +126,8 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": work,
   }).default;
@@ -205,6 +207,8 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": {
       ...work,
@@ -295,6 +299,8 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ComputersSettings": { default: () => null, RemoveFolderDialog: "RemoveFolderDialog" },
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
     "./desktop": {
@@ -325,7 +331,11 @@ test("SettingsPage renders compact Coding assistants list without external sign-
   assert.ok(fullText.indexOf("Default access") < fullText.indexOf("Inkling"));
   assert.ok(fullText.includes("Inkling"));
   assert.ok(fullText.includes("Download needed"));
-  assert.ok(fullText.includes("Kadan Server → AI models"));
+  assert.ok(!fullText.includes("Kadan Server → AI models"));
+  assert.equal(
+    elements(tree).find(n => n.type === "ProblemDetails").props.detail,
+    "Download Chat & thinking in Kadan Server → AI models.",
+  );
   assert.ok(fullText.includes("Check"));
   assert.ok(!fullText.includes("Sign in"));
   assert.ok(!fullText.includes("Sign out"));
@@ -416,6 +426,8 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": {
       ...work,
@@ -487,6 +499,7 @@ function loadModelPicker(states) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ProblemMessage": { ProblemDetails: "ProblemDetails" },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./popover": { usePopover: () => "up" },
     "./work": work,
@@ -576,7 +589,8 @@ test("ModelPicker explains unavailable assistants and blocks choosing their mode
   });
   const nodes = elements(tree);
   assert.ok(textOf(tree).includes("Grok isn't ready yet."));
-  assert.ok(textOf(tree).includes("Paste your xAI access key."));
+  assert.ok(!textOf(tree).includes("Paste your xAI access key."));
+  assert.equal(nodes.find(n => n.type === "ProblemDetails").props.detail, "Paste your xAI access key.");
   const item = nodes.find(n => n.props?.role === "option");
   assert.equal(item.props["aria-disabled"], true);
   item.props.onClick();
@@ -738,6 +752,8 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView exp
       "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
       "./ModelPicker": { default: function ModelPicker() { return null; } },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+      "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+      "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
       "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
       "./work": work,
     }).default;
@@ -841,6 +857,8 @@ test("telemetry status rows stay out of the message stream and render context us
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": work,
   }).default;
@@ -922,6 +940,8 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
       "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
       "./ModelPicker": { default: function ModelPicker() { return null; } },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+      "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+      "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
       "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
       "./work": {
         ...work,
@@ -1050,6 +1070,8 @@ test("mergeWorkActivity orders by position and WorkThreadView offers Show earlie
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": {
       ...work,
@@ -1215,6 +1237,8 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": {
       isDesktopApp: () => false,
       pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }),
@@ -1270,6 +1294,8 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": {
       isDesktopApp: () => false,
       pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }),
@@ -1386,6 +1412,7 @@ test("FolderPickerDialog displays remote computer title, Windows drive roots, an
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ProblemMessage": { default: "ProblemMessage" },
     "./work": work,
   }).default;
 
