@@ -33,7 +33,7 @@ Changing the mode through `PUT /__kadan_desktop__/config` starts or stops the lo
 2. **`runner`** (`python -m kadan.runner`): runs conversation turns and image and pet queues against the local API.
 3. **`worker`** (native C++20/CUDA `kadan-worker`): lists its compiled workloads and launches one process per supported capability (`llm` Inkling 2 Mini for language, vision and decisions, `speech` Qwen3-ASR 1.7B, `tts` Qwen3-TTS, `image` FLUX.2 Klein 4B), skipping GPU-only workloads on computers without a GPU. Workers connect to `ws://127.0.0.1:<port>/hikari/v1/workers` and share `<data_dir>/models` and Hikari's memory ledger.
 
-The web pages control hosting through native endpoints on the same proxy, which keeps every flow in the web UI: `GET /__kadan_desktop__/host` (mode, service status, settings, hardware), `PUT /__kadan_desktop__/host/settings` (network access, port, data folder, start with the app, launch at login through `tauri-plugin-autostart`), `POST …/host/start`, `…/host/stop`, `…/host/restart` and `GET …/host/logs`. Kadan Server's [Settings](../user-expectations/kadan-server/settings.md) page shows them only inside the app.
+The web pages control hosting through native endpoints on the same proxy, which keeps every flow in the web UI: `GET /__kadan_desktop__/host` (mode, service status, settings, hardware), `PUT /__kadan_desktop__/host/settings` (network access, port, data folder, start with the app, launch at login through `tauri-plugin-autostart`), `POST …/host/start`, `…/host/stop`, `…/host/restart` and `GET …/host/logs`. [Settings › Advanced](../user-expectations/settings/advanced.md) shows them only inside the app.
 
 Quitting the host desktop stops its supervised services.
 

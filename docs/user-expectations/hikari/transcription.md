@@ -1,6 +1,6 @@
 # Speech to text
 
-Hikari transcribes recorded speech for Kadan's voice input and for other apps through its API; Kadan Server has no page for trying it. Recording in Kadan requires a supported secure browser context, such as HTTPS or localhost.
+Hikari transcribes recorded speech for Kadan's voice input and for other apps through its API; Kadan has no page for trying it. Recording in Kadan requires a supported secure browser context, such as HTTPS or localhost.
 
 Transcription supports clips up to 30 seconds. Long or unsupported inputs must fail rather than silently lose audio.
 

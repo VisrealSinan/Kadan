@@ -6,22 +6,22 @@ required. It is **not** a standalone web app to deploy or launch manually in a
 browser — the desktop app renders Kadan's interface in its own native window and
 starts, supervises, and updates all local services automatically.
 
-In **Settings → Kadan Server → Change**, the desktop app runs in one of two
-modes:
+Under **Where should Kadan run?** (**Settings → Computers & folders → Change**),
+the desktop app runs in one of two modes:
 
 - **This computer (default):** Kadan runs and supervises everything locally
   (API, agent runner, local Work sidecar, and native AI workers). Closing the
   window keeps it running in the system tray so your agent and other devices can
   still use it; choose **Quit Kadan** from the tray to stop it.
 - **Another computer:** Kadan connects to another computer running Kadan (such
-  as a home server with a strong GPU) without running heavy services locally.
+  as a home computer with a strong GPU) without running heavy services locally.
 
 It ships with two supporting services in this repository: **Hikari** provides
 native local inference (and optional subscription passthrough), and **Tsuchi**
-stores agent memory, documents, files, and conversations. Kadan Server's
-management pages (Home, AI models, Your agent, Activity, and Settings) are built
-into the desktop app (**Settings → Kadan Server → Open Kadan Server**) and are
-also optionally accessible in a browser at `/server` on the hosting computer.
+stores agent memory, documents, files, and conversations. Kadan's settings live
+on one **Settings** page in the desktop app (Your agent, AI models, Coding tools,
+Computers & folders, Access from other devices, and Advanced), which is also
+reachable in a browser signed in with the Kadan password.
 
 ## Installing and running Kadan
 
@@ -35,10 +35,9 @@ Download the desktop installer for your operating system from
 - **Windows:** `.exe` or `.msi`
 - **macOS:** `.dmg`
 
-After launching Kadan, open **Settings → Kadan Server → Open Kadan Server → AI
-models** to download local model checkpoints (startup never downloads models or
-runs inference automatically), or switch to **Another computer** to connect to
-an existing Kadan host.
+After launching Kadan, open **Settings → AI models** to download the local AI
+models (startup never downloads models or runs inference automatically), or
+switch to **Another computer** to connect to Kadan already running elsewhere.
 
 ### Running the desktop app from source
 
@@ -67,7 +66,7 @@ cd apps/kadan/src-tauri && cargo run
 | Component | Responsibility | Runtime |
 | --- | --- | --- |
 | Kadan desktop app | Native window, system tray, loopback proxy, auto-updater, Work sidecar, and local service supervisor | Tauri v2 desktop app (`apps/kadan/`) |
-| Desktop UI | Agent conversations, coding threads, Space, and Kadan Server management pages (`/server`) | Embedded in desktop app (`services/frontend/`); `/server` also reachable on the host |
+| Desktop UI | Agent chats, tasks, Space, Plugins, and Settings | Embedded in desktop app (`services/frontend/`); also reachable in a signed-in browser |
 | Combined API | One FastAPI application mounting `/kadan`, `/tsuchi`, and `/hikari` (SQLite WAL by default) | Supervised by desktop app (`services/api/`, default port `8000`) |
 | Tsuchi | Durable per-agent storage, search, files, and history | Internal API at `/tsuchi` (`services/tsuchi/`) |
 | Hikari | Chat, decisions, images, speech, and transcription | Internal API at `/hikari` (`services/hikari/`) |

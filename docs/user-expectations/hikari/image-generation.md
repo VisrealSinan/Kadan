@@ -1,8 +1,8 @@
 # Image generation
 
-Hikari generates images from a text description for Kadan (including pets and images in chat) and for other apps through its API; Kadan Server has no page for trying it. Requests can choose an aspect, one, two or four images, and an optional seed. A seed is recorded with the result but does not guarantee identical output across models or settings.
+Hikari generates images from a text description for Kadan (including pets and images in chat) and for other apps through its API; Kadan has no page for trying it. Requests can choose an aspect, one, two or four images, and an optional seed. A seed is recorded with the result but does not guarantee identical output across models or settings.
 
-Generation uses FLUX.2 Klein 4B downloaded from Kadan Server's AI models. Loading, downloads and available memory can delay or prevent a request. Asking for several images does not promise simultaneous generation.
+Generation uses FLUX.2 Klein 4B downloaded from Settings › AI models. Loading, downloads and available memory can delay or prevent a request. Asking for several images does not promise simultaneous generation.
 
 Progress distinguishes waiting, loading and generation. Percentages and remaining time are estimates. Only completed image results count as success; errors or missing image data must not become substitute artwork.
 

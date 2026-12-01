@@ -1,70 +1,76 @@
-# Routines and Heartbeat
+# Routines and automatic check-ins
 
-Routines let your Kadan agent handle reminders, timers, and repeating tasks automatically in the background—even when the Kadan window is closed—while **Heartbeat** lets your agent quietly check once a minute whether something genuinely needs its attention. **Kadan** runs the schedule and background agent loops, **Tsuchi** stores routines, audit logs, and heartbeat state durably, and **Hikari** supplies local Inkling 2 Mini inference and Decisions.
+Routines let your agent handle reminders, timers, and repeating work on a schedule, even when the Kadan window is closed. With the **Automatic check-in**, your agent quietly checks once a minute whether anything needs its attention. **Kadan** runs the schedule, **Tsuchi** saves routines, past runs, and check-ins, and **Hikari** supplies the local AI model.
 
-## What Routines can schedule
+## What routines can schedule
 
-A routine combines plain-language instructions with a timing rule:
+A routine combines plain-language instructions with one **When** choice:
 
-- **One-time reminders (Date & time):** Run once at a specific local date and time. If you ask your agent in chat for a reminder on a specific day without mentioning a time (for example, *"On Tuesday remind me to move the turkey"*), it defaults to **9:00 AM** local time and confirms that time clearly.
-- **One-time timers (Timer):** Run once after a chosen duration in minutes or hours (with quick presets for **15 min**, **30 min**, **1 hour**, and **2 hours**, or any custom duration).
-- **Repeating fixed schedules:** Repeat on an interval (**Every…** minutes or hours), **Daily**, **Weekdays**, **Weekly** on chosen days of the week, or **Monthly** on a chosen day of the month (running on the last day of shorter months).
-- **Natural fuzzy repeating schedules (Around this time):** Any repeating routine can turn on **Around this time** so each occurrence lands at a slightly different minute within a window around the target time (for example, *"around 9pm"*). The default window is **±10 minutes**, and you can configure it anywhere from **1 to 180 minutes**.
+- **Every day**, **Every weekday**, **Every week** on chosen days, or **Every month** on a chosen day of the month, at a chosen time. Days 29 to 31 run on the last day of shorter months.
+- **Every few hours:** repeats after a chosen number of hours or minutes.
+- **Once, on a date:** runs once at a chosen local date and time. If you ask your agent in chat for a reminder on a specific day without mentioning a time (for example, *"On Tuesday remind me to move the turkey"*), it defaults to **9:00 AM** local time and confirms that time clearly.
+- **Once, after a wait:** runs once after a chosen number of minutes or hours, up to one year.
 
-Routines also offer an optional **Only run when nothing else is busy** setting. When turned on, the routine will skip or wait if you are actively chatting, an image is generating, or another routine or Work thread is already running.
+Only the fields a choice needs appear next to it. A new routine starts as every day at 9:00 AM, so scheduling takes one choice plus the instructions.
 
-There is **no Paused state** for routines. A routine is either active on its schedule or cancelled. Cancelling a routine removes its schedule so it will not run again while keeping all of its past runs in **Settled**; you can create it again anytime if you want it back.
+**More options** holds the rest:
 
-## Creating routines
+- **Name:** leave it blank and Kadan names the routine from its instructions.
+- **Vary the time a little** (repeating routines): each run lands at a slightly different minute around the chosen time (for example, *"around 9pm"*). It varies by up to 10 minutes unless you choose anywhere from 1 to 180 minutes.
+- **Wait until I'm not chatting:** while you are chatting, an image is generating, or another routine or task is running, a one-time routine waits and a repeating routine skips that run.
+
+Routines have **no paused state**. A routine is either active on its schedule or deleted. **Delete** asks first ("It won't run again. This can't be undone."), removes the schedule so it never runs again, and keeps its past runs in **Past runs**. You can make it again anytime if you want it back.
+
+## Making routines
 
 You can set up routines in two ways:
 
-- **In chat:** Ask your agent directly for a timer, reminder, or recurring task, or ask it to list, edit, or cancel existing routines. When you ask for ongoing maintenance (such as *"make sure my machine stays up to date"*), the agent translates it into a sensible recurring routine rather than claiming to watch continuously. If you ask your agent to *"constantly be doing some work"* (or similar open-ended ongoing work) without saying how often, it replies in its own voice offering a recurring check-in routine with **Only run when nothing else is busy** turned on and asks how often you would like it to check before creating it.
-- **From New thread:** Click **New thread** at the top of the sidebar and switch the toggle at the top of the page from **Work thread** to **Routine** (when the sidebar is already on **Routines**, **New thread** opens directly to **Routine**). Enter what your agent should do, optionally give it a title (Kadan names it automatically from the instructions if left blank), pick the schedule, and choose **Create routine**.
+- **In chat:** Ask your agent directly for a timer, reminder, or repeating job, or ask it to list, edit, or delete existing routines. When you ask for ongoing upkeep (such as *"make sure my machine stays up to date"*), the agent turns it into a sensible repeating routine rather than claiming to watch continuously. If you ask your agent to *"constantly be doing some work"* (or similar open-ended ongoing work) without saying how often, it replies in its own voice offering a repeating check-in routine that waits until you're not chatting, and asks how often you would like it to check before making it.
+- **From New routine:** With **Routines** shown in the sidebar, choose **New routine** (or choose **New task** and switch the page to **Schedule it**). The page asks "What would you like done?". Enter the **Instructions**, pick **When**, and choose **Save routine**.
 
-## Sidebar, editing, and audit logs
+## Sidebar, editing, and run records
 
-Above the Work threads list in the sidebar, the **Threads / Routines** toggle switches between coding threads and your agent's routines. When **Routines** is selected, the sidebar shows:
+Choose **Routines** in the **Tasks | Routines** toggle at the top of the sidebar. The search box under the toggle (**Search routines**) filters routines and runs and opens any section with matches. The sidebar shows:
 
-- **Running:** A collapsible shelf that appears only while one or more routine or Heartbeat runs are queued or actively running.
-- **Upcoming:** Scheduled routines whose next run falls **Today** or **Tomorrow** in local time.
-- **Later:** Scheduled routines whose next run is after Tomorrow.
-- **Settled:** A collapsible shelf (always shown with its count and starting collapsed) holding completed, failed, and cancelled runs from both scheduled routines and Heartbeat wake-ups. Older history loads in pages with **Show more**.
+- **Running:** A collapsible section that appears only while one or more routine or check-in runs are waiting to start or running.
+- **Today or tomorrow:** Routines whose next run falls today or tomorrow in local time.
+- **After tomorrow:** Routines whose next run is later than that.
+- **Past runs:** A collapsible section (always shown with its count and starting collapsed) holding finished, failed, and stopped runs from routines and automatic check-ins. Older runs load with **Show more runs**.
 
-The **Search routines** box at the top of the sidebar filters scheduled routines and runs across shelves and automatically opens any shelf with matches.
+Times that vary read "Today around 9:00 AM".
 
-- **Viewing and editing a routine:** Clicking a routine in **Upcoming** or **Later** shows its schedule summary, next run time (marked with `~` / `Around` for natural fuzzy schedules), instructions, and recent runs. Choose **Edit** to change its title, instructions, schedule, or idle setting, or **Cancel routine** to remove the schedule while keeping past **Settled** history. If the routine changed somewhere else while you were editing, Kadan warns you and offers **Reload routine** before saving.
-- **Inspecting a run audit log:** Clicking a run in **Running**, **Settled**, or a routine's recent runs opens its read-only audit log showing its status, timestamps, the instructions or Heartbeat trigger, collapsible tool actions and agent notes, and any follow-up updates. If the run posted to your main chat, **View in chat** jumps straight there; if the parent routine still exists, its header badge links back to the routine (otherwise it shows that the routine was cancelled). Active runs update live and offer **Stop**.
+- **Viewing and editing a routine:** Clicking a routine shows when it runs, its next and last run, its instructions, and its past runs. **Edit** changes its name, instructions, schedule, or other options; **Delete** removes it. If the routine changed somewhere else while you were editing, Kadan loads the latest version into the editor and says "This routine changed while you were editing. Check the latest version and save again." If a routine can't be found, the page offers **Back to routines**.
+- **Opening a run:** Clicking a run in **Running**, **Past runs**, or a routine's past runs opens its read-only record: its status (**Waiting to start**, **Running**, **Done**, **Failed**, or **Stopped**), when it started and finished, the instructions (or why the agent checked in), the agent's notes under **What happened**, and any **Updates**. The steps it took sit behind a **Show 3 steps** toggle, each as a plain line, with the full record under **Details**. If the run sent something to your main chat, **View in chat** goes straight there; if its routine still exists, **Open routine** goes back to it (otherwise the run says **Routine deleted**). Active runs update live and offer **Stop**. If a run can't be opened, Kadan says "Can't open this routine run" with **Try again** and **Back to routines**.
 
-## Quiet background execution and autonomous handoffs
+## Quiet background runs and hand-offs
 
-Routine runs execute in their own background log, separate from your main chat:
+Kadan keeps a separate record for each routine run, outside your main chat:
 
-- **Quiet by default:** Ordinary notes and work stay inside the run's audit log and do not clutter your main conversation. Your agent only messages you in primary chat when it deliberately sends a reminder, answer, update, or heads-up.
-- **Autonomous Work, T3 Code, and image handoffs:** When a routine starts a native [Work thread](work.md), a [T3 Code](plugins.md) thread, or an image generation job, it runs autonomously without pausing in **Needs input** for human approval prompts. If a delegated coding thread asks a clarifying question, your agent answers it directly on your behalf using your persona, memories, and recent chat context.
-- **Genuine blockers:** If a delegated task hits something your agent cannot responsibly resolve alone—such as missing credentials, a required sign-in, or an irreversible personal choice—it stops the delegated thread cleanly and sends you a message in primary chat explaining what it needs.
+- **Quiet by default:** Ordinary notes and work stay inside the run's record and do not clutter your main chat. Your agent only messages you in the main chat when it deliberately sends a reminder, answer, update, or heads-up.
+- **Tasks, T3 Code, and image hand-offs:** When a routine starts a [task](work.md), a [T3 Code](plugins.md) task, or an image, it runs on its own without pausing in **Needs input** for approval. If a coding tool asks a clarifying question, your agent answers it on your behalf using your personality settings, memories, and recent chat.
+- **Genuine blockers:** If a handed-off task hits something your agent cannot responsibly resolve alone, such as a missing password, a required sign-in, or a personal choice that can't be undone, it stops the task cleanly and sends you a message in the main chat explaining what it needs.
 
 ## Missed schedules, priority, stopping, and failures
 
 - **Missed schedules after sleep or downtime:**
-  - **One-time reminders and timers** always catch up once as soon as Kadan is running again; if a run is delayed by two minutes or more, the agent knows how late it is and can acknowledge the delay naturally.
-  - **Recurring routines** never stack multiple missed runs. If Kadan wakes up within a short relevance window (up to two hours, or half the repeat interval for short intervals), the routine catches up once with delay context; otherwise it skips cleanly straight to the next future occurrence.
-- **No overlapping runs:** If a recurring routine is still running when its next scheduled time arrives, Kadan skips that overlapping trigger and moves on to the next scheduled time.
-- **Interactive chat comes first:** Background routine inference yields priority to your live chat so normal conversation stays responsive.
-- **Stopping an active run:** Opening a run in **Running** and choosing **Stop** cancels remaining work without undoing actions already taken (such as messages already posted or edits already made).
-- **Failure visibility:** When a routine or Heartbeat run cannot finish, Kadan marks it with an error badge in **Settled**, shows a failure indicator dot on the **Routines** sidebar toggle until you open the failed run, and posts a brief plain-language heads-up in your primary chat. Opening the failed run shows what went wrong (with optional details behind **Show details**) and clears its unread indicator; you can also ask your agent in chat what happened.
+  - **One-time routines** always catch up once as soon as Kadan is running again; if a run is two minutes or more late, the agent knows how late it is and can acknowledge the delay naturally.
+  - **Repeating routines** never stack multiple missed runs. If Kadan wakes up within a short window (up to two hours, or half the time between runs for short intervals), the routine catches up once and knows it is late; otherwise it skips straight to the next future run.
+- **No overlapping runs:** If a repeating routine is still running when its next run is due, Kadan skips that run and moves on to the next one.
+- **Chat comes first:** Background routine work gives way to your live chat, so chat stays quick.
+- **Stopping a run:** Opening a run in **Running** and choosing **Stop** stops the remaining work without undoing what is already done (such as messages already sent or changes already made).
+- **Failures:** When a routine or check-in run cannot finish, Kadan marks it **Failed** in **Past runs**, shows a red dot on the **Routines** toggle until you open the failed run, and posts a brief plain-language heads-up in your main chat. Opening the failed run says "This run didn't finish." with what went wrong under **Details**, and clears its dot; you can also ask your agent in chat what happened.
 
-## Heartbeat
+## Automatic check-in
 
-**Heartbeat** is an always-on 1-minute background check powered by Hikari's local Inkling 2 Mini Decisions—no setup, toggle, or external account is required.
+With the **Automatic check-in**, your agent checks once a minute whether anything needs its attention. Hikari runs the check with the local AI model on the computer running Kadan. It needs no setup, switch, or outside account.
 
-- **Subtle living-pet feedback:** While your agent is idle and Heartbeat is checking in, your agent's [pet](pets.md) briefly shows a subtle thinking animation. Active chat, typing, or drafting always takes priority over the Heartbeat pulse.
-- **Quiet when nothing is needed:** If Heartbeat decides nothing needs attention right now, it stays completely silent—no chat message is sent and no entry is added to **Settled**.
-- **Conservative and respectful:** Heartbeat only wakes your agent when there is a clear, timely, user-authorized reason (such as a pending follow-up, explicitly authorized proactive work, or an appropriate contextual check-in) that is not already covered by an upcoming routine or recent run. It waits for a **15-minute cooldown** after each wake-up finishes, respects late-night local quiet hours (**11:00 PM to 7:00 AM** unless you chatted recently), and stays paused whenever local inference is not ready, you are actively chatting, an image is generating, or a local coding thread is actively working without waiting for your input.
-- **Auditable wake-ups:** Whenever Heartbeat does wake your agent, it runs quietly in the background just like a routine and leaves a read-only audit log in **Settled**, only messaging you in primary chat if it has something timely and worthwhile to share.
+- **Pet feedback:** While your agent is idle and checking in, your agent's [pet](pets.md) briefly shows a subtle thinking animation. Active chat, typing, or drafting always takes priority over it.
+- **Quiet when nothing is needed:** If the check-in decides nothing needs attention right now, it stays completely silent: no chat message is sent and nothing is added to **Past runs**.
+- **Conservative and respectful:** The check-in only wakes your agent when there is a clear, timely reason you have allowed (such as a pending follow-up, work you asked it to do on its own, or a fitting check-in) that is not already covered by an upcoming routine or recent run. It waits **15 minutes** after each wake-up finishes, respects late-night quiet hours (**11:00 PM to 7:00 AM** local time unless you chatted recently), and stays paused whenever local AI is not ready, you are actively chatting, an image is generating, or a local task is working without waiting for you.
+- **Recorded wake-ups:** Whenever the check-in does wake your agent, it works quietly in the background just like a routine and leaves a read-only record in **Past runs**, only messaging you in the main chat if it has something timely and worthwhile to share.
 
 ## Validation status
 
-Automated unit tests cover durable storage, schedule and timezone calculations (including daylight saving time and fuzzy jitter), the routine scheduler and isolated background runner, autonomous handoff routing and cancellation, the 1-minute Heartbeat decision loop and suppression/cooldown rules, public Kadan API routes and error sanitization, and the sidebar, routine creator, detail/audit views, and pet pulse UI with mocked boundaries. Live end-to-end runs with local inference, Work threads, and real clocks are verified manually by the project owner.
+Automated unit tests cover durable storage, schedule and time zone calculations (including daylight saving time and varied times), the routine scheduler and isolated background runner, hand-off routing and stopping, the once-a-minute check-in decision loop and its quiet and cooldown rules, public Kadan API routes and error cleanup, and the sidebar, routine form, routine and run pages, and pet animation with mocked boundaries. Live end-to-end runs with local inference, tasks, and real clocks are verified manually by the project owner.
 
-See [Routines and Heartbeat architecture](../../architecture/kadan/routines.md) for service boundaries, storage contracts, and runner design.
+See [Routines architecture](../../architecture/kadan/routines.md) for service boundaries, storage contracts, and runner design.

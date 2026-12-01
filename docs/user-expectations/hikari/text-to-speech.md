@@ -1,6 +1,6 @@
 # Text to speech
 
-Hikari turns a script into a completed WAV using a named CustomVoice speaker, for Kadan and for other apps through its API; Kadan Server has no page for trying it. Requests choose a speaker and can describe delivery. Instructions guide that speaker; they do not clone a recording or create a new voice. Clone and Describe modes are unavailable.
+Hikari turns a script into a completed WAV using a named CustomVoice speaker, for Kadan and for other apps through its API; Kadan has no page for trying it. Requests choose a speaker and can describe delivery. Instructions guide that speaker; they do not clone a recording or create a new voice. Clone and Describe modes are unavailable.
 
 The script's language is detected automatically. Unsupported speakers, languages or oversized inputs produce an error.
 

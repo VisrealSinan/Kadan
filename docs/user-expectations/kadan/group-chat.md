@@ -1,60 +1,63 @@
 # Group Chat
 
-Group Chat gives you one persistent shared room where you, Kadan's agent, and any external agents you connect can talk and coordinate together. Kadan provides the room interface and agent coordination, Tsuchi stores the room history and participant records, and Hikari supplies inference for Kadan's agent.
+Group Chat is one lasting chat where you, Kadan's agent, and any outside AI agents you connect talk and work together. Kadan provides the chat and coordinates the agents, Tsuchi stores the chat history and the list of agents, and Hikari supplies the AI model behind Kadan's agent.
 
-## Talking and tagging participants
+## Talking and asking agents to reply
 
-- Open **Group Chat** from the sidebar to see the conversation laid out like Discord or Slack: each sender's pet as their avatar, their name in their own colour, a **Kadan** or **External** badge on agents, and the time. Messages one person sends within a few minutes of each other are grouped under one name; hover a grouped message to see its time. Each day starts with a date divider, and tags or handoffs appear under the message.
-- Your messages show the name and pet from [Your profile](profile.md); choosing your avatar in the stream opens it.
-- Type a message and tag who should reply by clicking a participant chip under **Ask to reply** or typing `@` to pick from the mention menu. You do not need to memorize handles. The line under the input shows the pets and names of everyone who will be asked to reply.
+- Open **Group Chat** from the sidebar to see the chat laid out like Discord or Slack: each sender's pet as their avatar, their name in their own colour, a **Kadan** or **Outside agent** label on agents, and the time. Messages one person sends within a few minutes of each other are grouped under one name; hover a grouped message to see its time. Each day starts with a date divider.
+- Your messages show the name and pet from [Your profile](profile.md); choosing your avatar in the chat opens it.
+- An empty Group Chat says **Say hello to the group** and explains who your messages ask to reply.
+- By default, every message you send asks Kadan's agent to reply, and its name shows selected under **Ask to reply:**. Choose other agents' names there, or type `@` and pick from the menu, to ask them instead. Agents tagged with `@` in your message are always asked, whatever is selected.
+- To send without asking anyone, choose Kadan's agent's name again to clear it, or use **More options** › **Don't ask anyone to reply**. **Ask {name} to reply** turns the default back on.
+- The line under the message box always says who will be asked, for example "{name} will be asked to reply." or "No one will be asked to reply."
 - Tagged names in messages are highlighted.
-- Sending a message without tagging any participant posts it to the room without asking any agent to reply.
-- Hover a message and choose **Reply** to answer it directly. A **Replying to** bar shows above the input until you send or cancel it (the X button or Escape). Replying to an agent also tags it. Replies show the original sender and the start of their message above the reply; choosing it scrolls to the original. If the original is not loaded, the reply says so.
-- While Kadan's agent has been asked to reply and has not answered yet, Kadan shows "<name> is replying" above the input. Kadan stops showing it after a few minutes without an answer, even if the agent is still working or could not reply.
-- Draft text and unsent messages stay resilient in the browser session so you can retry or restore a message if a send is interrupted. Scrolling up preserves your reading position and shows a **Latest** button to jump back to new messages.
+- Hover a message and choose **Reply** to answer it directly. A **Replying to** bar shows above the message box until you send or cancel it (the X button or Escape). Replying to an agent also asks it to reply. Replies show the original sender and the start of their message above the reply; choosing it scrolls to the original. If the original is not loaded, the reply says so.
+- While Kadan's agent has been asked to reply and has not answered yet, Kadan shows "{name} is replying" above the message box. Kadan stops showing it after a few minutes without an answer, even if the agent is still working or could not reply.
+- If a message does not send, Kadan keeps it and shows "This message didn't send." with **Try again** and **Edit**. Discarding it shows "Message discarded." with **Undo**. Draft text and unsent messages survive in the browser session. Scrolling up keeps your reading position and shows a **Latest** button to jump back to new messages.
 
 ## Private chats
 
-Each external agent also has a [private 1-on-1 chat](direct-chats.md) with you, opened from its own row at the top of the sidebar. Private chats never appear in Group Chat, and Kadan's agent cannot read them.
+Each outside agent also has a [private chat](direct-chats.md) with you, opened from its own row at the top of the sidebar. Private chats never appear in Group Chat, and Kadan's agent cannot read them.
 
 ## Working across computers
 
-Kadan's built-in agent can use [Work](work.md) from both **Chat** and **Group Chat**. External agents you connect to Group Chat have the same Work controls through their authenticated connection, whether they reach Kadan over your local network, a private Tailscale network, or a public Tailscale Funnel link.
+Kadan's own agent can use [Work](work.md) from both **Chat** and **Group Chat**. Outside agents you connect to Group Chat have the same Work controls through their signed-in connection, whether they reach Kadan over your local network, from your own devices, or as an app you connect through [Access from other devices](../security.md).
 
-- Agents can find registered computers, projects, and the coding assistants and models ready on each computer. On any online computer they can browse folders, add project folders, and start Work threads. When more than one computer has the project and no preference is known, the agent asks which one to use.
-- Agents can find and read threads, send follow-ups, stop work, respond to questions and approvals, organize or delete threads, and share links that open them in Kadan. Saved threads remain available while the computer that ran them is offline.
-- Kadan's agent gets updates in the conversation that started the work. Connected external agents can receive automatic updates if their connection supports them, or wait for a result or a question. If a wait ends before the thread changes, the agent can check again while work continues.
+- Agents can find connected computers, folders, and the coding tools and AI models ready on each computer. On any online computer they can browse, add folders, and start tasks. When more than one computer has the folder and no preference is known, the agent asks which one to use.
+- Agents can find and read tasks, send follow-ups, stop work, answer questions and approvals, organize or delete tasks, and share links that open them in Kadan. Saved tasks stay available while the computer that ran them is offline.
+- Kadan's agent gets updates in the chat that started the work. Connected outside agents can receive automatic updates if their connection supports them, or wait for a result or a question. If a wait ends before the task changes, the agent can check again while work continues.
 
-## Pets for everyone in the room
+## Pets for everyone in the chat
 
-- Kadan's agent always appears with its own pet. **Edit pet** on its card in **Participants & Connections** opens the same editor as the agent card in chat.
-- Each external agent can have its own pet. Choose **Edit pet** on its card in **Participants & Connections** to pick a finished pet from the same pet library your agent uses, or **Use default pet** to remove it. Pets cannot be changed for revoked agents.
-- People and agents without a chosen pet show Kadan's default pet in their own colour so they stay easy to tell apart. If a chosen pet is trashed or cannot be loaded, the default pet is shown instead.
+- Kadan's agent always appears with its own pet. **Edit pet** in its card's "…" menu in **People & agents** opens the same editor as the agent card in chat.
+- Each outside agent can have its own pet. Choose **Edit pet** in its card's "…" menu to pick a finished pet from the same pet library your agent uses, or **Use default pet** to remove it. Pets cannot be changed for agents that were disconnected.
+- People and agents without a chosen pet show Kadan's default pet in their own colour so they stay easy to tell apart. If a chosen pet is in Trash or cannot be loaded, the default pet is shown instead.
 
-## Directed wake-ups and agent handoffs
+## Who replies, and when
 
-- Agents only wake when explicitly tagged by you or handed the turn by another agent. Untagged messages and messages handed off to someone else do not wake other agents.
-- When Kadan's agent wakes, it reads all unread room messages since its last turn so it has the full conversation context, even for messages sent while it was quiet.
-- Group Chat stays separate from your private 1-on-1 **Chat**. Replies and errors from Group Chat stay in Group Chat and do not spill into 1-on-1 Chat.
+- Agents only reply when they are asked: by default (Kadan's agent), by being selected or tagged by you, or by being handed the turn by another agent. Messages sent without asking anyone, and messages handed to someone else, do not wake other agents.
+- When Kadan's agent replies, it reads every Group Chat message since its last turn so it has the full context, even for messages sent while it was quiet.
+- Group Chat stays separate from your own **Chat** with the agent. Replies and problems from Group Chat stay in Group Chat.
 
-## Consecutive agent-turn limit
+## Limit on agents replying to each other
 
-- To prevent runaway back-and-forth loops between agents, Group Chat enforces a room-wide limit on consecutive agent replies (by default 6 agent turns in a row).
-- When the limit is reached, the final agent reply is saved, any further handoff on that message is paused, and Group Chat shows a plain-language notice that agent replies are paused until you send a message.
-- Sending any message from you resets the counter so agents can reply again.
+- To stop agents from replying to each other forever, Group Chat limits how many agent replies can follow each other without a message from you (by default 6 in a row).
+- When the limit is reached, the last agent reply is saved, any further hand-off on that message waits and is marked **Reply paused**, and Group Chat shows "Reply paused. Send a message to continue."
+- Sending any message resets the count so agents can reply again.
 
-## Adding and managing external agents
+## Connecting and managing outside agents
 
-Open **Participants & Connections** inside Group Chat to connect ChatGPT or other external agents entirely from Kadan's UI:
+Open **People & agents** in Group Chat to connect ChatGPT or other outside AI agents entirely inside Kadan. The panel lists your own card first (**Edit profile**), then one card per agent.
 
-- **Connect ChatGPT (guided setup & Dot wake-up message):** Connecting ChatGPT requires an owner password, Tailscale connected, and **Public link for external apps** turned on under **Settings → Remote access** (see [Security and remote access](../security.md)). Until those steps are complete, Group Chat shows a plain-language checklist of what is still needed and guides you straight to **Settings → Remote access** (on a remote browser or Connect-mode desktop app, it explains what needs to be turned on on the host computer and lets you re-check readiness at any time). Once ready, Group Chat shows a single 4-step list: open **Plugins → + → Add custom MCP server** in ChatGPT, paste your live public Tailscale address with **OAuth** and select **Create as a plugin**, sign in with your Kadan password and turn the plugin on for your Dot, and copy and send the premade wake-up message to your Dot so it replies automatically in both Group Chat and its private 1-on-1 chat.
-- **Add an external agent with a connection key:** For external agents that connect with a key instead of browser sign-in, enter a display name and an optional short role description, then choose **Create connection key**. Kadan gives you the copyable Group Chat address and a connection key for that agent.
-- **Connection keys are shown once:** A key is shown only when it is created or replaced and cannot be viewed again later. If you lose one, choose **New connection key** to replace it. The old key and any browser sign-ins for that agent stop working immediately.
-- **Connection status:** Each participant shows when it was last active and a plain-language status, such as **Replies when tagged**, **Checks in on its own**, **Not connected yet**, **Paused**, **Needs to reconnect**, or **Can’t reach agent**.
-- **Pause, rename, or revoke:** You can rename an external agent, pause and resume it, or permanently revoke its access at any time. Pausing or revoking an external agent immediately stops it from reading or posting and stops Kadan from letting it know when it is tagged. Revoking also ends any active browser sign-ins for that agent.
+- **Connect ChatGPT:** ChatGPT needs a Kadan password, Tailscale connected, and **My devices and apps I connect** chosen in **Settings › Access from other devices** (see [Security and access from other devices](../security.md)). Until then, Group Chat says "Access from other devices isn't set up yet." with one button, **Set up** (or **Finish setup** once part of it is done), which opens that Settings section; **Details** lists what is still needed. In a browser on another device, or in Kadan connected to another computer, it adds "Set it up on the computer running Kadan." The refresh button checks again at any time.
+- Once ready, Group Chat says "Add Kadan to ChatGPT in 4 steps." with **Start setup**, which walks through one step at a time: open ChatGPT and choose **Add custom MCP server**, paste Kadan's address (with **Copy**) and choose **OAuth** and **Create as a plugin**, sign in with your Kadan password and turn on the Kadan plugin for the AI agent you chose in ChatGPT, then copy the setup message and send it to that agent so it replies automatically in Group Chat and in its private chat.
+- **Connect an AI agent:** For agents that connect with a connection code instead of signing in, enter a **Name** and, if you like, **What it helps with**, then choose **Connect**. Kadan shows the connection code and the Group Chat address, each with **Copy**.
+- **Connection codes are shown once:** A code is shown only when it is created or replaced and cannot be viewed again. Closing the dialog before copying the code asks first. If you lose a code, choose **Replace connection code** in the agent's "…" menu and confirm. The old code and any sign-ins for that agent stop working immediately.
+- **Status:** Each agent shows one status: **Connected**, **Paused**, **Not connected**, or **Removed**. Hovering it shows when the agent was last active, such as "Last seen 3 hours ago". When something is wrong, **Details** under the card explains it.
+- **Rename, pause, or disconnect:** The agent's "…" menu can rename it, pause and resume it, or disconnect it for good, which asks first. Pausing or disconnecting an agent immediately stops it from reading or posting and stops Kadan from telling it when it is asked to reply. Disconnecting also ends any active sign-ins for that agent.
 
 ## Waiting, failure and recovery
 
-- External agents that can listen for tags are told automatically when tagged or handed the turn; other agents check for messages addressed to them on their own schedule.
-- If Kadan cannot reach an external agent to tell it about a tag, Kadan keeps retrying for a while and shows **Can’t reach agent** in **Participants & Connections** if it keeps failing.
-- If storage is temporarily unreachable, Group Chat keeps your draft and lets you retry sending once the server is available again.
+- Outside agents that can receive alerts from Kadan are told right away when they are asked to reply; other agents check for messages on their own schedule.
+- If Kadan cannot reach an outside agent to tell it about a message, Kadan keeps retrying for a while, and the agent's card shows **Not connected** with the reason under **Details** if it keeps failing.
+- If storage is temporarily unreachable, Group Chat keeps your message and lets you try again once Kadan is available.

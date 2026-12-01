@@ -1,6 +1,6 @@
 # Trash
 
-Kadan, Kadan Server and the agent can move saved resources and files to trash. Trashed items leave the ordinary active lists and appear in Kadan Server's [Your agent → Trash](../kadan-server/your-agent.md). Restore an item before editing it.
+Kadan and the agent can move saved resources and files to trash. Trashed items leave the ordinary active lists and appear in [Settings › Your agent → Trash](../settings/your-agent.md). Restore an item before editing it.
 
 Trash retains content, revision history and file bytes. It does not reclaim storage, and there is no permanent-delete or empty-trash action. Restarting the service does not clear trash.
 

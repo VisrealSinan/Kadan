@@ -1,6 +1,6 @@
 # Shared agent instructions
 
-Kadan uses a human-maintained instructions file for text agent work. Operators can edit it to change the shared behavior supplied to agents. It is separate from each agent's saved memories and optional [persona](personas.md), and the chat interface does not provide an editor for it.
+Kadan uses a human-maintained instructions file for text agent work. Operators can edit it to change the shared behavior supplied to agents. It is separate from each agent's saved memories and optional [personality](personas.md), and the chat interface does not provide an editor for it.
 
 Instructions are read when a run first prepares its context. Edits affect later runs, including runs started by image completion events. A running or resumed run retains its saved instruction snapshot. Changing the file does not restart work or rewrite conversation history.
 

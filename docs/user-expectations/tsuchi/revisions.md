@@ -1,6 +1,6 @@
 # Revisions
 
-Tsuchi keeps saved revision history for personas, memories, Spaces, slide decks and conversations. In Kadan Server, [Your agent → Persona](../kadan-server/your-agent.md) lists earlier versions of the persona. History records saved states; it cannot recover text that was never saved.
+Tsuchi keeps saved revision history for personas, memories, Spaces, slide decks and conversations. In [Settings › Your agent](../settings/your-agent.md), **Personality → Earlier versions** lists earlier versions of the agent's Personality. History records saved states; it cannot recover text that was never saved.
 
 **Restore** applies an earlier snapshot as a new revision. It keeps the intervening history rather than erasing it. The restored content replaces the current editable contents, so users should save any draft they want to keep before restoring.
 

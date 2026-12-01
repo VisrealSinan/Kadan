@@ -2,6 +2,8 @@
 
 See [Security and remote access](../../user-expectations/security.md) for the user-facing expectations and [Owner authentication for remote access](owner-auth.md) for how `OwnerAuthMiddleware` isolates public Funnel traffic from private Tailnet access.
 
+The UI drives these endpoints from the guided setup in **Settings → Access from other devices**, which shows one step at a time and polls status while Tailscale is being installed or signed in to. The sharing modes `tailnet` and `funnel` appear as **My devices only** and **My devices and apps I connect**; `off` is **Stop sharing**.
+
 ## Service boundaries and ownership
 
 - **Kadan API (`services/kadan/kadan/api/tailscale.py`, `routes/remote_access.py`)** runs on the host computer inside the Combined API and drives the local `tailscale` CLI safely without shell interpolation.

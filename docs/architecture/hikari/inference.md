@@ -76,6 +76,6 @@ main server's WebSocket endpoint and worker token:
 kadan-worker --workload=image --api-url=ws://API_HOST:8000/hikari/v1/workers --token=...
 ```
 
-When network access is enabled in Kadan Server's Settings, the API binds to
+When **Let other devices on my network use Kadan** is on in Settings › Advanced, the API binds to
 `0.0.0.0`. Remote workers connect using the server's reachable address; use TLS
 for `wss://`.
