@@ -100,6 +100,14 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     "./attachments": { ChatAttachments: class { constructor() { return attachments; } } },
     "./uuid": { randomUuid: () => "sent-message" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ChatComposer": { useUndoDiscard: restore => {
+      const [held, hold] = react.useState(null);
+      return {
+        discard: value => hold({ value }),
+        clear: () => hold(null),
+        notice: held ? { onUndo: () => { hold(null); restore(held.value); }, onDismiss: () => hold(null) } : null,
+      };
+    } },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": problem,
@@ -148,7 +156,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
   }
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions, node.props?.action, node.props?.problem].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
   render();
   await settle();
@@ -172,7 +180,9 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     },
     attachmentIds: () => elements().filter(node => typeof node.type === "function" && node.type.name === "Attachment").map(node => node.props.id),
     savedResults: () => elements().filter(node => node.type === "SaveChatResult").map(node => node.props),
-    retry: () => elements().find(node => node.type === "button" && node.props.children === "Try again").props.onClick(),
+    retry: () => elements().find(node => node.type === "Composer").props.unsent.onRetry(),
+    unsent: () => elements().find(node => node.type === "Composer").props.unsent,
+    discarded: () => elements().find(node => node.type === "Composer").props.discarded,
     notices: () => elements().filter(node => node.props?.className === "chat-status-line").map(node => node.props.children),
     alerts: () => elements().filter(node => node.props?.role === "alert").map(node => node.props.children[0]),
     problems: () => elements().filter(node => node.type === "ProblemMessage" && problem.hasProblem(node.props.error))
@@ -567,4 +577,50 @@ test("a second pet click pats the idle pet without closing the Agent Card", asyn
   assert.ok(view.card());
   view.clickPet(2);
   assert.equal(view.reactions.at(-1), "happy");
+});
+
+test("Edit puts an unsent message and its files back in the draft", async () => {
+  const pending = {
+    id: "earlier", content: "Continue", generate: true,
+    attachment_ids: ["saved-a"], attachments: [{ id: "saved-a", name: "notes.txt", size: 4 }],
+  };
+  const view = await chat([], chain, pending);
+  const restored = [];
+  view.attachments.restore = items => restored.push(...items);
+  view.composer().onChange("Draft");
+  view.render();
+  view.unsent().onEdit();
+  view.render();
+  assert.equal(view.composer().value, "Draft\nContinue");
+  assert.deepEqual(restored, [{ id: "saved-a", name: "notes.txt", size: 4 }]);
+  assert.equal(view.unsent(), null);
+  assert.equal(view.storage.has(outbox.chatStorageKeys("guide", chain.id).pending), false);
+});
+
+test("discarding an unsent message can be undone", async () => {
+  const pending = { id: "earlier", content: "Continue", generate: true };
+  const view = await chat([], chain, pending);
+  view.unsent().onDiscard();
+  view.render();
+  assert.equal(view.unsent(), null);
+  assert.equal(view.storage.has(outbox.chatStorageKeys("guide", chain.id).pending), false);
+  view.discarded().onUndo();
+  view.render();
+  assert.equal(view.unsent().content, "Continue");
+  assert.equal(view.discarded(), null);
+  assert.deepEqual(JSON.parse(view.storage.get(outbox.chatStorageKeys("guide", chain.id).pending)), pending);
+});
+
+test("an earlier unsent message from an unsaved chat sends here as a new message on Try again", async () => {
+  const storage = new Map([["kadan.draft.guide.pending", JSON.stringify({ id: "lost", content: "Hello again", generate: true })]]);
+  const view = await chat([], chain, null, { storage });
+  assert.equal(view.unsent().content, "Hello again");
+  const finish = view.holdSend();
+  view.retry();
+  const request = view.requests.find(request => request.body).body;
+  assert.equal(request.content, "Hello again");
+  assert.equal(request.message_id, "sent-message");
+  assert.equal(storage.has("kadan.draft.guide.pending"), false);
+  finish({ run: run("queued", "queued"), conversation: { ...chain, version: 2, messages: [message("sent-message", "user", "Hello again")] } });
+  await settle();
 });

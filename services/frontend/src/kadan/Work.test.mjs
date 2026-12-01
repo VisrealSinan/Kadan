@@ -26,13 +26,13 @@ const work = loadTs("./work.ts", {
 
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).map(textOf).join("");
 }
 
 test("groupThreadsByBucket filters settled threads by search query and preserves all four buckets", () => {
@@ -128,6 +128,7 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
@@ -140,7 +141,7 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
 
   assert.ok(fullText.includes("Fix API timeout"));
   assert.ok(fullText.includes("Kadan"));
-  assert.ok(fullText.includes("Stop"));
+  assert.equal(typeof nodes.find(n => n.type === "ChatComposer").props.onStop, "function");
   assert.ok(fullText.includes("Steer"));
   assert.ok(fullText.includes("Queue"));
 
@@ -211,6 +212,7 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
@@ -240,9 +242,9 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
   const modelPicker = nodes.find(n => typeof n.type === "function" && n.type.name === "ModelPicker");
   assert.equal(modelPicker.props.harnessId, "inkling");
   assert.equal(modelPicker.props.modelId, "inkling-2-mini-abliterated-iq4-nl");
-  const textarea = nodes.find(n => n.type === "textarea");
-  assert.ok(textarea);
-  textarea.props.onKeyDown({ key: "Enter", shiftKey: false, preventDefault() {} });
+  const composer = nodes.find(n => n.type === "ChatComposer");
+  assert.equal(composer.props.canSend, true);
+  composer.props.onSubmit();
   await new Promise(resolve => setTimeout(resolve, 0));
 
   assert.equal(createdCalls.length, 1);
@@ -305,6 +307,7 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./ProviderIcon": { default: "ProviderIcon" },
@@ -434,6 +437,7 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
@@ -451,7 +455,7 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
   const nodes = elements(tree);
   const fullText = textOf(tree);
 
-  assert.ok(nodes.some(n => n.props?.["aria-label"] === "Attach screenshots"));
+  assert.equal(nodes.find(n => n.type === "ChatComposer").props.attach.label, "Attach screenshots");
   const steerBtn = nodes.find(n => n.type === "button" && textOf(n).trim() === "Steer");
   assert.ok(steerBtn);
   assert.equal(steerBtn.props.disabled, true);
@@ -460,9 +464,9 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
   assert.ok(queueBtn);
   assert.equal(queueBtn.props.disabled, false);
 
-  const textarea = nodes.find(n => n.type === "textarea");
-  assert.ok(textarea);
-  textarea.props.onKeyDown({ key: "Enter", shiftKey: false, preventDefault() {} });
+  const composer = nodes.find(n => n.type === "ChatComposer");
+  assert.equal(composer.props.canSend, true);
+  composer.props.onSubmit();
   await new Promise(resolve => setTimeout(resolve, 0));
 
   assert.equal(sentCalls.length, 1);
@@ -509,6 +513,7 @@ function loadModelPicker(states) {
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ProblemMessage": { ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./popover": { usePopover: () => "up" },
@@ -764,6 +769,7 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView exp
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
       "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+      "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
       "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
       "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
       "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
@@ -871,6 +877,7 @@ test("telemetry status rows stay out of the message stream and render context us
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
@@ -956,6 +963,7 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
       "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+      "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
       "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
       "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
       "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
@@ -1088,6 +1096,7 @@ test("mergeWorkActivity orders by position and WorkThreadView offers Show earlie
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
@@ -1257,6 +1266,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": {
@@ -1277,9 +1287,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
   assert.ok(fullText.includes("Work Laptop"));
   assert.ok(fullText.includes("Started by Dot"));
   assert.ok(fullText.includes("Work Laptop is offline."));
-  const sendBtn = elements(tree).find(n => n.type === "button" && n.props?.className === "work-send");
-  assert.ok(sendBtn);
-  assert.equal(sendBtn.props.disabled, true);
+  assert.equal(elements(tree).find(n => n.type === "ChatComposer").props.canSend, false);
 
   // Now check new thread on online computer with unavailable harness selected: Send disabled & notice shown
   const onlineProjects = [
@@ -1316,6 +1324,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": {
@@ -1330,8 +1339,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
   const newText = textOf(newTree);
   assert.ok(newText.includes("Codex is not installed on Work Laptop."));
   assert.ok(newText.includes("Open settings"));
-  const newSendBtn = elements(newTree).find(n => n.type === "button" && n.props?.className === "work-send");
-  assert.equal(newSendBtn.props.disabled, true);
+  assert.equal(elements(newTree).find(n => n.type === "ChatComposer").props.canSend, false);
 });
 
 test("ComputersSettings renders machines, harness readiness, Connect-mode tray toggle, and actions", () => {
@@ -1348,6 +1356,7 @@ test("ComputersSettings renders machines, harness readiness, Connect-mode tray t
     "./ProblemMessage": { default: "ProblemMessage" },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./ui": { StatusPill: "StatusPill" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./work": work,
   }).default;
 
@@ -1438,6 +1447,7 @@ test("FolderPickerDialog displays remote computer title, Windows drive roots, an
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ProblemMessage": { default: "ProblemMessage" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./work": work,
   }).default;
@@ -1458,4 +1468,52 @@ test("FolderPickerDialog displays remote computer title, Windows drive roots, an
   );
   selectBtn.props.onClick();
   assert.deepEqual(selected, [{ path: "C:\\Users\\Andrew", machineId: "m-laptop" }]);
+});
+
+test("a Work message that fails to send moves to the didn't-send banner and frees the box", async () => {
+  const jsx = (type, props) => ({ type, props });
+  const projects = [{ id: "proj-1", title: "Aidoru", root_path: "/repo", version: 1 }];
+  const harnesses = [{
+    id: "inkling", display_name: "Inkling", installed: true, supports_steer: true, supports_images: true,
+    default_model: "inkling-2-mini-abliterated-iq4-nl",
+    models: [{ id: "inkling-2-mini-abliterated-iq4-nl", label: "Inkling 2 Mini" }],
+    auth: { status: "ready", login_method: "local", message: "" },
+  }];
+  const states = [null, harnesses, projects, "proj-1", "inkling::inkling-2-mini-abliterated-iq4-nl", false, false, "", "Fix the login redirect", false, "", false, [], false];
+  const updates = [];
+  let idx = 0;
+  const WorkThreadView = loadTs("./WorkThreadView.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useRef: current => ({ current }),
+      useState: initial => {
+        const i = idx++;
+        const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
+        return [val, value => updates.push([i, value])];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+    "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
+    "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+    "./work": { ...work, createWorkThread: async () => { throw new Error("offline"); } },
+  }).default;
+
+  const tree = WorkThreadView({ threadId: null, onChanged() {}, onDeleted() {} });
+  elements(tree).find(n => n.type === "ChatComposer").props.onSubmit();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const values = updates.map(([, value]) => value);
+  assert.ok(values.some(value => value?.text === "Fix the login redirect" && value.mode === "send" && Array.isArray(value.images)));
+  assert.ok(values.some(value => value instanceof Error && value.message === "offline"));
+  assert.ok(updates.some(([i, value]) => i === 8 && value === ""), "the draft is cleared for the banner");
 });

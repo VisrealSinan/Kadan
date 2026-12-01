@@ -7,15 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
 } from "react";
 import {
   ArrowDown,
   ArrowUp,
   CornerUpLeft,
-  Mic,
   Search,
-  Square,
   X,
 } from "lucide-react";
 import AgentCard from "./AgentCard";
@@ -38,14 +35,14 @@ import {
 import Markdown from "./Markdown";
 import ProblemMessage from "./ProblemMessage";
 import { Notice, StatusPill } from "./ui";
-import { isRetryable, PlainError, retryable } from "./problem";
+import { isRetryable, retryable } from "./problem";
 import Pet, { useMood } from "./Pet.tsx";
 import { usePetRefJob, usePetRefSheet } from "./PetContext";
 import PetEditor from "./PetEditor";
 import type { PetRef } from "./profile";
 import type { Message, Resource, Status } from "./types";
 import { randomUuid } from "./uuid";
-import { microphoneUnavailable, VoiceInput, type VoiceState } from "./voiceInput";
+import ChatComposer, { useUndoDiscard } from "./ChatComposer";
 
 interface Props {
   participantId: string;
@@ -188,8 +185,7 @@ export default function DirectChat({
   const [petFor, setPetFor] = useState<GroupChatParticipant | null>(null);
   const [away, setAway] = useState(false);
   const [find, setFind] = useState({ open: false, query: "", messageId: "" });
-  const [voice, setVoice] = useState<VoiceState | null>(null);
-  const [voiceError, setVoiceError] = useState<unknown>("");
+  const [dictating, setDictating] = useState(false);
 
   const activeRef = useRef(true);
   const listRef = useRef<HTMLDivElement>(null);
@@ -198,7 +194,6 @@ export default function DirectChat({
   const messageElements = useRef(new Map<string, HTMLElement>());
   const followLatest = useRef(true);
   const jumpRequested = useRef(false);
-  const microphone = useRef<VoiceInput | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
@@ -328,15 +323,6 @@ export default function DirectChat({
     };
   }, [refresh]);
 
-  useEffect(() => () => microphone.current?.cancel(), []);
-  useEffect(() => {
-    if (sending || !ready.chat) {
-      microphone.current?.cancel();
-      microphone.current = null;
-      setVoice(null);
-    }
-  }, [sending, ready.chat]);
-
   useEffect(() => {
     try {
       if (draft) sessionStorage.setItem(draftKey, draft);
@@ -362,13 +348,6 @@ export default function DirectChat({
     if (node) node.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [match?.id, find.query]);
 
-  useLayoutEffect(() => {
-    const node = composerRef.current;
-    if (!node) return;
-    node.style.height = "auto";
-    node.style.height = `${Math.min(node.scrollHeight, 240)}px`;
-  }, [draft]);
-
   async function loadOlderMessages() {
     if (loadingOlder || !messages.length) return;
     setLoadingOlder(true);
@@ -393,6 +372,7 @@ export default function DirectChat({
 
   async function submitMessage(payload: PendingDirectMessage) {
     if (sending) return;
+    discardedMessage.clear();
     setSending(true);
     setError("");
     setPendingOutbox(payload);
@@ -466,10 +446,40 @@ export default function DirectChat({
     }
   }
 
-  function handleSend(event?: FormEvent) {
-    event?.preventDefault();
+  function storePending(payload: PendingDirectMessage | null) {
+    setPendingOutbox(payload);
+    try {
+      if (payload) sessionStorage.setItem(outboxKey, JSON.stringify(payload));
+      else sessionStorage.removeItem(outboxKey);
+    } catch {
+      // Ignore storage error.
+    }
+  }
+
+  function restorePending(payload: PendingDirectMessage) {
+    setPendingOutbox((current) => {
+      if (current) return current;
+      try {
+        sessionStorage.setItem(outboxKey, JSON.stringify(payload));
+      } catch {
+        // Ignore storage error.
+      }
+      return payload;
+    });
+  }
+
+  function editPending(payload: PendingDirectMessage) {
+    setDraft(payload.content);
+    setReplyTo(
+      payload.reply_to_message_id ? messagesById.get(payload.reply_to_message_id) ?? null : null,
+    );
+    storePending(null);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }
+
+  function handleSend() {
     const trimmed = draft.trim();
-    if (!trimmed || sending || !storageReady || voice !== null) return;
+    if (!trimmed || sending || !storageReady || dictating) return;
     void submitMessage({
       client_request_id: randomUuid(),
       content: trimmed,
@@ -493,33 +503,6 @@ export default function DirectChat({
     } finally {
       await refresh(true);
     }
-  }
-
-  function recordVoice() {
-    if (microphone.current) {
-      microphone.current.finish();
-      return;
-    }
-    setVoiceError("");
-    const session = new VoiceInput(
-      (text) => {
-        const next = draftRef.current ? `${draftRef.current}\n${text}` : text;
-        if (next.length > 16000) {
-          throw new PlainError(
-            "Shorten your draft to make room for what you said.",
-          );
-        }
-        setDraft(next);
-      },
-      setVoice,
-      (err) => {
-        microphone.current = null;
-        setVoice(null);
-        setVoiceError(err ?? "");
-      },
-    );
-    microphone.current = session;
-    void session.start();
   }
 
   function jumpToMessage(id: string) {
@@ -596,7 +579,7 @@ export default function DirectChat({
   );
 
   const empty = !loading && items.length === 0;
-  const locked = sending || voice !== null;
+  const discardedMessage = useUndoDiscard<PendingDirectMessage>(restorePending);
 
   return (
     <section
@@ -875,61 +858,47 @@ export default function DirectChat({
         </button>
       )}
 
-      <ProblemMessage error={error} about={{ item: "chat" }}
-        onRetry={isRetryable(error) ? undefined : () => void refresh(false)} retrying={sending} />
-
-      {capBanner && (
-        <Notice tone="warning" className="chat-inline-notice">{capBanner}</Notice>
-      )}
-
-      {pendingOutbox && !sending && (
-        <Notice tone="warning" className="chat-inline-notice" actions={<>
-          <button type="button" disabled={!storageReady} onClick={() => void submitMessage(pendingOutbox)}>
-            Try again
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDraft(pendingOutbox.content);
-              setReplyTo(
-                pendingOutbox.reply_to_message_id
-                  ? messagesById.get(pendingOutbox.reply_to_message_id) ?? null
-                  : null,
-              );
-              setPendingOutbox(null);
-              try {
-                sessionStorage.removeItem(outboxKey);
-              } catch {
-                // Ignore storage error.
-              }
-            }}
-          >
-            Edit
-          </button>
-        </>}>
-          <strong>This message didn't send.</strong>
-          <p>{pendingOutbox.content}</p>
-        </Notice>
-      )}
-
-      <div className="composer-wrap">
-        <ProblemMessage error={voiceError} onDismiss={() => setVoiceError("")} />
-        {voice && (
-          <p role="status">
-            {voice === "requesting"
-              ? "Waiting for microphone permission…"
-              : voice === "recording"
-                ? "Recording · up to 20 seconds. Stop to transcribe."
-                : "Transcribing…"}
-          </p>
-        )}
-        {!storageReady && (
+      <ChatComposer
+        id="message"
+        inputRef={composerRef}
+        autoFocus
+        label={`Message ${displayName}`}
+        placeholder={`Message ${displayName}`}
+        value={draft}
+        onChange={setDraft}
+        onSubmit={handleSend}
+        canSend={!sending && !!draft.trim() && storageReady}
+        disabled={!storageReady}
+        sending={sending}
+        voice={ready.chat}
+        onDictating={setDictating}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && replyTo) {
+            event.preventDefault();
+            setReplyTo(null);
+          }
+        }}
+        problem={<ProblemMessage error={error} about={{ item: "chat" }}
+          onRetry={isRetryable(error) ? undefined : () => void refresh(false)} retrying={sending} />}
+        unsent={pendingOutbox && !sending ? {
+          content: pendingOutbox.content,
+          retryDisabled: !storageReady,
+          onRetry: () => void submitMessage(pendingOutbox),
+          onEdit: () => editPending(pendingOutbox),
+          onDiscard: () => {
+            storePending(null);
+            discardedMessage.discard(pendingOutbox);
+          },
+        } : null}
+        discarded={discardedMessage.notice}
+        notices={capBanner && <Notice tone="warning">{capBanner}</Notice>}
+        status={!storageReady && (
           <p className="attention" role="status" title={status?.tsuchi.message}>
             <span className="dot warn" />
             Storage offline · check Kadan Server
           </p>
         )}
-        {replyTo && (
+        context={replyTo && (
           <div className="gc-replying-to direct-replying-to">
             <CornerUpLeft size={14} aria-hidden="true" />
             <span className="gc-replying-to-text">
@@ -946,84 +915,7 @@ export default function DirectChat({
             </button>
           </div>
         )}
-        <form className={`composer ${sending ? "is-sending" : ""}`} onSubmit={handleSend}>
-          <label className="sr-only" htmlFor="message">
-            Message {displayName}
-          </label>
-          <textarea
-            id="message"
-            ref={composerRef}
-            autoFocus
-            rows={1}
-            maxLength={16000}
-            disabled={!storageReady}
-            placeholder={`Message ${displayName}`}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && replyTo) {
-                event.preventDefault();
-                setReplyTo(null);
-                return;
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                handleSend();
-              }
-            }}
-          />
-          <div className="composer-bar">
-            <span />
-            <div className="send-actions">
-              {ready.chat && (
-                <button
-                  className="icon"
-                  type="button"
-                  aria-label={
-                    voice === "recording" ? "Stop recording and transcribe" : "Record a voice message"
-                  }
-                  title={
-                    microphoneUnavailable() ??
-                    "Record a voice message · review the text before sending"
-                  }
-                  disabled={
-                    sending ||
-                    voice === "requesting" ||
-                    voice === "transcribing" ||
-                    !!microphoneUnavailable()
-                  }
-                  onClick={recordVoice}
-                >
-                  {voice === "recording" ? <Square size={16} /> : <Mic size={16} />}
-                </button>
-              )}
-              {voice && (
-                <button
-                  className="icon"
-                  type="button"
-                  aria-label="Discard recording"
-                  onClick={() => {
-                    microphone.current?.cancel();
-                    microphone.current = null;
-                    setVoice(null);
-                  }}
-                >
-                  <X size={16} />
-                </button>
-              )}
-              <button
-                type="submit"
-                className="send"
-                disabled={locked || !draft.trim() || !storageReady}
-                aria-label="Send message"
-                title="Send · Enter"
-              >
-                <ArrowUp size={18} />
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
+      />
 
       {petFor && (
         <PetEditor

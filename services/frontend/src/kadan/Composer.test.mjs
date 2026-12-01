@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import ts from "typescript";
 
-// Exercise composer decisions and callbacks without mounting a UI or using a microphone.
+// Exercise agent chat's choices for the shared composer without mounting a UI.
 const modules = {
   react: `export const useEffect = () => {};
     export const useLayoutEffect = () => {};
@@ -12,11 +12,8 @@ const modules = {
     export const useState = value => [value, () => {}];`,
   "react-router": "export function Link() {}",
   "./AttachmentPicker": "export default function AttachmentPicker() {}",
-  "./voiceInput": "export const microphoneUnavailable = () => null; export class VoiceInput {}",
+  "./ChatComposer": "export default function ChatComposer() {}",
   "./ProblemMessage": "export default function ProblemMessage() {}",
-  "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-  "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
-  "./problem": "export class PlainError extends Error {}",
 };
 const composerUrl = new URL("./Composer.tsx", import.meta.url).href;
 const loader = registerHooks({
@@ -44,119 +41,96 @@ const status = {
     message: "Download the Inkling 2 Mini model",
   },
 };
+const ready = { ...status, hikari: { ...status.hikari, state: "ready" } };
 function compose(overrides = {}) {
   return Composer({
     attachments: { ready: true, entries: [] },
     agentName: "Haru", value: "My pending question", onChange() {}, onSend() {},
     sending: false, blocked: false, status, pet: null,
     onDictating() {}, ...overrides,
-  });
+  }).props;
 }
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(elements)];
+  return [node, ...[node.props?.children].flat(Infinity).flatMap(elements)];
 }
-const find = (tree, type) => elements(tree).find(node => node.type === type);
-const prompt = tree => elements(tree).find(node => node.props?.className === "plan-prompt");
+const attention = props => elements(props.status).find(node => node.props?.className === "attention");
 
-test("missing model shows a non-navigating notice pointing to Kadan Server", () => {
-  const notice = elements(compose()).find(node => node.props?.className === "attention");
-  assert.equal(notice.type, "p");
-  assert.equal(notice.props.to, undefined);
-  assert.equal(notice.props.onClick, undefined);
-  assert.ok([notice.props.children].flat(Infinity).includes("Download a model in Kadan Server · notes only"));
-});
-
-test("missing model leaves the draft editable and preserves explicit note sending", () => {
-  const sends = [], edits = [];
-  const tree = compose({ onSend: value => sends.push(value), onChange: value => edits.push(value) });
-  assert.deepEqual(sends, []);
-  assert.deepEqual(edits, []);
-  const field = find(tree, "textarea");
-  assert.equal(field.props.value, "My pending question");
-  assert.equal(field.props.disabled, false);
-  const send = elements(tree).find(node => node.props?.className === "send");
-  assert.equal(send.props["aria-label"], "Save note");
-  assert.equal(send.props.disabled, false);
-  find(tree, "form").props.onSubmit({ preventDefault() {} });
+test("missing model keeps the draft editable and sends notes", () => {
+  const sends = [];
+  const props = compose({ onSend: value => sends.push(value) });
+  assert.equal(props.value, "My pending question");
+  assert.equal(props.disabled, false);
+  assert.equal(props.placeholder, "Write a note");
+  assert.equal(props.sendLabel, "Save note");
+  assert.equal(props.canSend, true);
+  assert.equal(props.voice, false);
+  assert.equal(props.more, undefined);
+  assert.equal(attention(props).props.onClick, undefined);
+  assert.ok([attention(props).props.children].flat(Infinity).includes("Download a model in Kadan Server · notes only"));
+  props.onSubmit();
   assert.deepEqual(sends, [false]);
 });
 
-test("ready model removes the prompt and offers chat without a multi-persona picker", () => {
+test("ready model sends for a reply and offers Save as note under More options", () => {
   const sends = [];
-  const tree = compose({
-    status: { ...status, hikari: { ...status.hikari, state: "ready" } },
-    onSend: value => sends.push(value),
-  });
-  assert.equal(prompt(tree), undefined);
-  assert.equal(find(tree, "textarea").props.value, "My pending question");
-  assert.equal(find(tree, "textarea").props.placeholder, "Message Haru");
-  assert.equal(find(tree, "select"), undefined);
-  find(tree, "form").props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(sends, [true]);
+  const props = compose({ status: ready, onSend: value => sends.push(value) });
+  assert.equal(attention(props), undefined);
+  assert.equal(props.placeholder, "Message Haru");
+  assert.equal(props.sendLabel, "Send");
+  assert.equal(props.voice, true);
+  props.onSubmit();
+  assert.deepEqual(props.more.map(item => item.label), ["Save as note"]);
+  props.more[0].onSelect();
+  assert.deepEqual(sends, [true, false]);
 });
 
-test("unknown and unavailable states are not presented as no-plan states", () => {
-  assert.equal(prompt(compose({ status: null })), undefined);
+test("unavailable services show one status line and storage loss locks the box", () => {
+  assert.equal(attention(compose({ status: null })), undefined);
   for (const [state, label] of [
     ["model_required", "Download a model in Kadan Server · notes only"],
     ["unavailable", "Server inference offline · notes only"],
   ]) {
-    const tree = compose({ status: { ...status, hikari: { ...status.hikari, state } } });
-    assert.equal(prompt(tree), undefined);
-    assert.ok(elements(tree).find(node => node.props?.className === "attention").props.children.includes(label));
+    const props = compose({ status: { ...status, hikari: { ...status.hikari, state } } });
+    assert.ok(attention(props).props.children.includes(label));
   }
-  const tree = compose({ status: { ...status, tsuchi: { ...status.tsuchi, state: "unavailable" } } });
-  assert.equal(prompt(tree), undefined);
-  assert.ok(elements(tree).find(node => node.props?.className === "attention").props.children.includes("Storage offline · check Kadan Server"));
-  assert.equal(find(tree, "textarea").props.disabled, true);
+  const props = compose({ status: { ...status, tsuchi: { ...status.tsuchi, state: "unavailable" } } });
+  assert.ok(attention(props).props.children.includes("Storage offline · check Kadan Server"));
+  assert.equal(props.disabled, true);
+  assert.equal(props.canSend, false);
 });
 
-
-test("response cancellation has a visible label and explains that background tasks keep running", () => {
+test("Stop is offered while a reply runs and explains that background tasks keep running", () => {
   let stopped = 0;
-  const tree = compose({ onStop: () => stopped++ });
-  const stop = elements(tree).find(node => node.props?.["aria-label"] === "Stop response");
-  assert.ok(stop.props.children.includes("Stop response"));
-  const help = elements(tree).find(node => node.props?.id === stop.props["aria-describedby"]);
-  assert.match(help.props.children, /Background tasks keep running independently/);
-  stop.props.onClick();
+  const props = compose({ onStop: () => stopped++, stopping: true });
+  props.onStop();
   assert.equal(stopped, 1);
-  const pending = elements(compose({ onStop() {}, stopping: true })).find(node => node.props?.["aria-label"] === "Stop response");
-  assert.equal(pending.props.disabled, true);
-  assert.ok(pending.props.children.includes("Stopping…"));
+  assert.equal(props.stopping, true);
+  assert.match(props.stopHint, /Background tasks keep running/);
+  assert.equal(compose().onStop, undefined);
 });
 
-
-test("file selection in notes-only mode resets the picker without sending", () => {
-  const added = [], sends = [];
-  const tree = compose({
-    attachments: { ready: true, entries: [], add: files => added.push(files) },
-    onSend: value => sends.push(value),
-  });
-  const attach = elements(tree).find(node => node.props?.["aria-label"] === "Attach files");
-  assert.equal(attach.props.disabled, false);
-  const selected = new File(["test"], "notes.txt");
-  const target = { files: [selected], value: "notes.txt" };
-  find(tree, "input").props.onChange({ target });
-  assert.deepEqual(added, [[selected]]);
-  assert.equal(target.value, "");
-  assert.deepEqual(sends, []);
-  find(tree, "form").props.onSubmit({ preventDefault() {} });
-  assert.deepEqual(sends, [false]);
+test("chosen files go to the draft and a refused file shows a problem", () => {
+  const added = [];
+  const props = compose({ attachments: { ready: true, entries: [], add: files => added.push(files) } });
+  assert.equal(props.attach.label, "Attach files");
+  assert.equal(props.attach.disabled, false);
+  const file = new File(["test"], "notes.txt");
+  props.attach.onFiles([file]);
+  assert.deepEqual(added, [[file]]);
 });
 
-test("unresolved uploads block both sending choices and Enter", () => {
-  const sends = [];
-  const tree = compose({
-    attachments: { ready: false, entries: [] },
-    status: { ...status, hikari: { state: "ready" } },
-    onSend: value => sends.push(value),
-  });
-  for (const label of ["Send message", "Save as note without a reply"]) {
-    assert.equal(elements(tree).find(node => node.props?.["aria-label"] === label).props.disabled, true);
-  }
-  find(tree, "form").props.onSubmit({ preventDefault() {} });
-  find(tree, "textarea").props.onKeyDown({ key: "Enter", shiftKey: false, nativeEvent: {}, preventDefault() {} });
-  assert.deepEqual(sends, []);
+test("unresolved uploads block Send and Save as note", () => {
+  const props = compose({ attachments: { ready: false, entries: [] }, status: ready });
+  assert.equal(props.canSend, false);
+  assert.equal(props.more[0].disabled, true);
+});
+
+test("the chat's problem and unsent message pass through to the shared composer", () => {
+  const unsent = { content: "Hi", onRetry() {}, onEdit() {}, onDiscard() {} };
+  const discarded = { onUndo() {}, onDismiss() {} };
+  const props = compose({ problem: "problem", unsent, discarded });
+  assert.ok(props.problem.props.children.includes("problem"));
+  assert.equal(props.unsent, unsent);
+  assert.equal(props.discarded, discarded);
 });

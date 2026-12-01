@@ -64,6 +64,14 @@ function chat(chain, storageValues = {}) {
     "./RequestReferences": { default: "RequestReferences" },
     "./ProblemMessage": { default: "ProblemMessage" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { useUndoDiscard: restore => {
+      const [held, hold] = react.useState(null);
+      return {
+        discard: value => hold({ value }),
+        clear: () => hold(null),
+        notice: held ? { onUndo: () => { hold(null); restore(held.value); }, onDismiss: () => hold(null) } : null,
+      };
+    } },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": problem,
     "./SaveChatResult": { default: "SaveChatResult" },
@@ -81,6 +89,7 @@ function chat(chain, storageValues = {}) {
     "./outbox": outbox,
     "./attachments": { ChatAttachments: class {
       ready = true;
+      entries = [];
       start() {}
       stop() {}
       ids() { return []; }
