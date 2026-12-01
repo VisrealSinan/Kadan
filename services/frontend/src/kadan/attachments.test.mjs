@@ -153,3 +153,17 @@ test("selection count and aggregate byte limits reject the entire addition", () 
   assert.equal(manager.entries.length, 1);
   assert.equal(requests.length, 1);
 });
+
+test("restoring an edited message puts its uploaded files back as ready without uploading again", () => {
+  const { manager, requests, saved } = setup();
+  manager.restore([{ id: "kept", name: "notes.txt", size: 4 }]);
+  manager.restore([{ id: "kept", name: "notes.txt", size: 4 }]);
+  assert.deepEqual(manager.entries, [{ id: "kept", name: "notes.txt", size: 4, status: "ready" }]);
+  assert.equal(manager.ready, true);
+  assert.deepEqual(manager.ids(), ["kept"]);
+  assert.equal(requests.length, 0);
+  assert.ok(saved.get("kadan.attachments.agent.chat").includes("kept"));
+  assert.throws(() => manager.restore(Array.from({ length: 10 }, (_, i) => ({ id: `f${i}`, name: "a", size: 1 }))), /up to 10 files/);
+  assert.throws(() => manager.restore([{ id: "big", name: "big", size: MAX_ATTACHMENT_BYTES }]), /100 MB/);
+  assert.deepEqual(manager.ids(), ["kept"]);
+});

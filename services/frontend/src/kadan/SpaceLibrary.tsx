@@ -15,8 +15,6 @@ import {
   Pin,
   PinOff,
   Plus,
-  RefreshCw,
-  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -25,33 +23,51 @@ import {
 import { agentPath, api } from "./api";
 import { randomUuid } from "./uuid";
 import {
-  SPACE_TABS,
+  SPACE_FILTERS,
   childrenOf,
   folderTrail,
+  isFlat,
   itemMeta,
+  itemPlace,
   moveTargets,
   recentItems,
-  sortItems,
+  spaceEmptyText,
+  spaceHeading,
+  subtreeOf,
+  trashRows,
   visibleItems,
-  type SpaceTab,
+  type SpaceFilter,
+  type SpaceSection,
 } from "./spaceItems";
 import SpaceItemView from "./SpaceItemView";
 import { ItemIcon, contentUrl } from "./SpaceIcon";
-import ConfirmDialog from "./ConfirmDialog";
 import { isRetryable, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
-import { EmptyState, Loading, Notice } from "./ui";
+import { Button, Choice, EmptyState, Loading, Notice } from "./ui";
 import type { SpaceItem } from "./types";
 
 interface Props {
   agentKey: string;
 }
 
-type Section = "items" | "pinned" | "trash";
+type Layout = "list" | "grid";
+
+/** What the notice says, and the items to bring back when it offers Undo. */
+interface SpaceNotice {
+  text: string;
+  undo?: SpaceItem[];
+}
 
 const LAYOUT_KEY = "kadan.space.layout";
+/** Changes made by the agent show up on their own; this is how often Space looks while it is open. */
+const REFRESH_MS = 15000;
 
-function readLayout(): "list" | "grid" {
+const LAYOUTS = [
+  { value: "list", label: <><List size={15} aria-hidden="true" />List</> },
+  { value: "grid", label: <><LayoutGrid size={15} aria-hidden="true" />Grid</> },
+] as const;
+
+function readLayout(): Layout {
   try {
     return localStorage.getItem(LAYOUT_KEY) === "grid" ? "grid" : "list";
   } catch {
@@ -59,12 +75,10 @@ function readLayout(): "list" | "grid" {
   }
 }
 
-/** A small dialog asking for one name, used to create folders and rename items. */
-function NameDialog({ title, label, initial, confirm, onSave, onClose }: {
+/** A small dialog asking for one name, used for new folders and renaming. */
+function NameDialog({ title, initial, onSave, onClose }: {
   title: string;
-  label: string;
   initial: string;
-  confirm: string;
   onSave: (name: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -92,15 +106,15 @@ function NameDialog({ title, label, initial, confirm, onSave, onClose }: {
       <form onSubmit={save}>
         <h2 id="name-dialog-title">{title}</h2>
         <label>
-          {label}
+          Name
           <input autoFocus required maxLength={500} value={name} disabled={busy}
             onFocus={(event) => event.currentTarget.select()}
             onChange={(event) => setName(event.target.value)} />
         </label>
         <ProblemMessage error={error} onRetry={() => void save()} retrying={busy} />
         <div className="form-actions">
-          <button type="button" disabled={busy} onClick={onClose}>Cancel</button>
-          <button className="primary" disabled={busy || !name.trim()}>{busy ? "Saving…" : confirm}</button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" busy={busy} disabled={!name.trim()}>Save</Button>
         </div>
       </form>
     </dialog>
@@ -122,17 +136,15 @@ function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, clo
   }, [open]);
 }
 
-function ItemMenu({ agentKey, item, items, trash, onOpen, onRename, onPin, onMove, onTrash, onRestore }: {
+function ItemMenu({ agentKey, item, items, onOpen, onRename, onPin, onMove, onTrash }: {
   agentKey: string;
   item: SpaceItem;
   items: SpaceItem[];
-  trash: boolean;
   onOpen: () => void;
   onRename: () => void;
   onPin: () => void;
   onMove: (parentId: string | null) => void;
   onTrash: () => void;
-  onRestore: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -142,15 +154,14 @@ function ItemMenu({ agentKey, item, items, trash, onOpen, onRename, onPin, onMov
   const run = (action: () => void) => () => { setOpen(false); setMoving(false); action(); };
   return (
     <div className="item-menu" ref={box}>
-      <button className="icon item-more" aria-label={`Options for ${item.title}`} aria-haspopup="menu" aria-expanded={open}
+      <button className="icon item-more" aria-label={`More options for ${item.title}`} title="More options"
+        aria-haspopup="menu" aria-expanded={open}
         onClick={(event) => { event.stopPropagation(); setOpen(!open); setMoving(false); }}>
         <MoreHorizontal size={16} />
       </button>
       {open && (
         <div className="menu" role="menu" onClick={(event) => event.stopPropagation()}>
-          {trash ? (
-            <button role="menuitem" onClick={run(onRestore)}><RotateCcw size={14} />Restore</button>
-          ) : moving ? (
+          {moving ? (
             <>
               <p className="menu-label">Move to</p>
               {item.parent_id && (
@@ -161,7 +172,7 @@ function ItemMenu({ agentKey, item, items, trash, onOpen, onRename, onPin, onMov
                   <Folder size={14} /><span className="menu-text">{folder.title}</span>
                 </button>
               ))}
-              {!item.parent_id && targets.length === 0 && <p className="menu-label">Create a folder first.</p>}
+              {!item.parent_id && targets.length === 0 && <p className="menu-label">No folders yet.</p>}
             </>
           ) : (
             <>
@@ -177,7 +188,7 @@ function ItemMenu({ agentKey, item, items, trash, onOpen, onRename, onPin, onMov
                 </a>
               )}
               <hr />
-              <button role="menuitem" className="danger" onClick={run(onTrash)}><Trash2 size={14} />Move to trash</button>
+              <button role="menuitem" className="danger" onClick={run(onTrash)}><Trash2 size={14} />Move to Trash</button>
             </>
           )}
         </div>
@@ -192,23 +203,24 @@ export default function SpaceLibrary({ agentKey }: Props) {
   const [trashed, setTrashed] = useState<SpaceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<SpaceNotice | null>(null);
   const [revision, setRevision] = useState(0);
-  const [section, setSection] = useState<Section>("items");
+  const [section, setSection] = useState<SpaceSection>("items");
   const [folderId, setFolderId] = useState<string | null>(null);
-  const [tab, setTab] = useState<SpaceTab>("all");
+  const [filter, setFilter] = useState<SpaceFilter>("all");
   const [query, setQuery] = useState("");
-  const [layout, setLayout] = useState<"list" | "grid">(readLayout);
+  const [layout, setLayout] = useState<Layout>(readLayout);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [openItem, setOpenItem] = useState<SpaceItem | null>(null);
   const [editOnOpen, setEditOnOpen] = useState(false);
   const [naming, setNaming] = useState<{ kind: "folder" } | { kind: "rename"; item: SpaceItem } | null>(null);
-  const [confirm, setConfirm] = useState<SpaceItem | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
   const [uploading, setUploading] = useState(0);
-  const createBox = useRef<HTMLDivElement>(null);
+  const [restoring, setRestoring] = useState<string | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const newBox = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  useDismiss(createOpen, createBox, () => setCreateOpen(false));
+  useDismiss(newOpen, newBox, () => setNewOpen(false));
 
   useEffect(() => {
     let current = true;
@@ -225,12 +237,37 @@ export default function SpaceLibrary({ agentKey }: Props) {
     return () => { current = false; };
   }, [base, revision]);
 
+  // Pick up what the agent saved without a refresh button: look again on focus and every few seconds.
+  useEffect(() => {
+    let current = true;
+    const refresh = () => {
+      if (document.visibilityState === "hidden") return;
+      Promise.all([api<SpaceItem[]>(`${base}/items`), api<SpaceItem[]>(`${base}/trash`)])
+        .then(([active, trash]) => {
+          if (!current) return;
+          setItems(active);
+          setTrashed(trash);
+        })
+        // A quiet check that fails leaves the last list in place; the next one tries again.
+        .catch(() => {});
+    };
+    const timer = setInterval(refresh, REFRESH_MS);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      current = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [base]);
+
   // A folder that disappears (trashed elsewhere) drops back to the top level.
   useEffect(() => {
     if (folderId && !loading && !items.some((item) => item.id === folderId)) setFolderId(null);
   }, [items, folderId, loading]);
 
-  function changeLayout(next: "list" | "grid") {
+  function changeLayout(next: Layout) {
     setLayout(next);
     try { localStorage.setItem(LAYOUT_KEY, next); } catch { /* per-browser preference only */ }
   }
@@ -241,7 +278,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
   }
   async function act(action: () => Promise<void>) {
     setError("");
-    setNotice("");
+    setNotice(null);
     try {
       await action();
     } catch (e) {
@@ -250,11 +287,18 @@ export default function SpaceLibrary({ agentKey }: Props) {
   }
   const update = (item: SpaceItem, change: Record<string, unknown>) =>
     api<SpaceItem>(`${base}/items/${encodeURIComponent(item.id)}`, change, "PUT").then(replace);
+  const restore = (item: SpaceItem) =>
+    api<SpaceItem>(`${base}/items/${encodeURIComponent(item.id)}/restore`, {}, "POST");
 
+  function showSection(next: SpaceSection) {
+    setSection(next);
+    setOpenItem(null);
+    if (next === "items") setFolderId(null);
+  }
   function open(item: SpaceItem) {
     if (item.type === "folder") {
       setSection("items");
-      setTab("all");
+      setFilter("all");
       setQuery("");
       setFolderId(item.id);
       setOpenItem(null);
@@ -263,8 +307,8 @@ export default function SpaceLibrary({ agentKey }: Props) {
     setEditOnOpen(false);
     setOpenItem(item);
   }
-  async function createPage() {
-    setCreateOpen(false);
+  async function newPage() {
+    setNewOpen(false);
     await act(async () => {
       const page = await api<SpaceItem>(`${base}/pages`, { title: "Untitled page", markdown: "", parent_id: folderId }, "POST");
       replace(page);
@@ -288,32 +332,85 @@ export default function SpaceLibrary({ agentKey }: Props) {
           setUploading((n) => n - 1);
         }
       }
-      setNotice(list.length === 1 ? `Uploaded ${list[0].name}.` : `Uploaded ${list.length} files.`);
+      setNotice({ text: list.length === 1 ? `Uploaded "${list[0].name}".` : `Uploaded ${list.length} files.` });
       setRevision((n) => n + 1);
     });
+  }
+  async function moveToTrash(item: SpaceItem) {
+    // Remember the whole folder now: restoring a folder alone doesn't bring back what was inside it.
+    const inside = subtreeOf(items, item);
+    await act(async () => {
+      await api<void>(`${base}/items/${encodeURIComponent(item.id)}`, undefined, "DELETE");
+      if (openItem && inside.some((entry) => entry.id === openItem.id)) setOpenItem(null);
+      setNotice({ text: "Moved to Trash.", undo: inside });
+      setRevision((n) => n + 1);
+    });
+  }
+  async function undoTrash(inside: SpaceItem[]) {
+    setUndoing(true);
+    setError("");
+    try {
+      // Parents first, so each item has somewhere to go back to.
+      for (const entry of inside) {
+        const back = await restore(entry);
+        if (back.parent_id !== entry.parent_id) {
+          await api<SpaceItem>(`${base}/items/${encodeURIComponent(entry.id)}`, { parent_id: entry.parent_id }, "PUT");
+        }
+      }
+      setNotice(null);
+      setRevision((n) => n + 1);
+    } catch (e) {
+      setNotice(null);
+      setError(retryable(e, () => void undoTrash(inside)));
+      setRevision((n) => n + 1);
+    } finally {
+      setUndoing(false);
+    }
+  }
+  async function restoreRow(item: SpaceItem) {
+    setRestoring(item.id);
+    await act(async () => {
+      await restore(item);
+      setNotice({ text: `Restored "${item.title}".` });
+      setRevision((n) => n + 1);
+    });
+    setRestoring(null);
   }
 
   const trail = folderTrail(items, folderId);
   const folder = trail.at(-1) ?? null;
   const inTrash = section === "trash";
-  const effectiveTab: SpaceTab = section === "pinned" ? "pinned" : tab;
-  const rows = inTrash
-    ? sortItems(trashed.filter((item) => !query.trim() || item.title.toLowerCase().includes(query.trim().toLowerCase())))
-    : visibleItems(items, effectiveTab, query, folderId);
-  const browsing = !inTrash && effectiveTab === "all" && !query.trim();
+  const flat = isFlat(section, filter, query);
+  const rows = inTrash ? trashRows(trashed, query) : visibleItems(items, section, filter, query, folderId);
   const pinnedCount = items.filter((item) => item.pinned).length;
-  const heading = inTrash ? "Trash" : section === "pinned" ? "Pinned" : folder?.title ?? "Your items";
+  const heading = spaceHeading(section, filter, query, folder);
   const now = new Date();
+  const meta = (item: SpaceItem) => itemMeta(item, now, flat && !inTrash ? itemPlace(items, item) : undefined);
+
+  function menuFor(item: SpaceItem) {
+    return (
+      <ItemMenu agentKey={agentKey} item={item} items={items}
+        onOpen={() => open(item)}
+        onRename={() => setNaming({ kind: "rename", item })}
+        onPin={() => void act(() => update(item, { pinned: !item.pinned }))}
+        onMove={(parentId) => void act(async () => {
+          await update(item, { parent_id: parentId });
+          setNotice({ text: `Moved "${item.title}".` });
+        })}
+        onTrash={() => void moveToTrash(item)} />
+    );
+  }
 
   function renderRow(item: SpaceItem, depth = 0): React.ReactNode {
-    const kids = browsing && item.type === "page" ? childrenOf(items, item.id) : [];
+    const kids = !flat && item.type === "page" ? childrenOf(items, item.id) : [];
     const isOpen = expanded.has(item.id);
     return (
       <div key={item.id} className="item-group">
-        <div className={`item-row ${item.deleted_at ? "is-trashed" : ""}`} style={{ paddingLeft: depth * 24 }}>
+        <div className={`item-row ${inTrash ? "is-trashed" : ""}`} style={{ paddingLeft: depth * 24 }}>
           <span className="item-expander">
             {kids.length > 0 && (
-              <button className="icon" aria-label={isOpen ? `Collapse ${item.title}` : `Expand ${item.title}`} aria-expanded={isOpen}
+              <button className="icon" aria-label={isOpen ? `Hide pages inside ${item.title}` : `Show pages inside ${item.title}`}
+                aria-expanded={isOpen}
                 onClick={() => setExpanded((current) => {
                   const next = new Set(current);
                   if (isOpen) next.delete(item.id); else next.add(item.id);
@@ -327,24 +424,14 @@ export default function SpaceLibrary({ agentKey }: Props) {
             <span className={`item-icon is-${item.type}`}><ItemIcon agentKey={agentKey} item={item} /></span>
             <span className="item-text">
               <strong>{item.title}</strong>
-              <span>{itemMeta(item, now)}</span>
+              <span>{meta(item)}</span>
             </span>
           </button>
           {item.pinned && !inTrash && <Pin size={14} className="item-pin" aria-label="Pinned" />}
-          <ItemMenu agentKey={agentKey} item={item} items={items} trash={inTrash}
-            onOpen={() => open(item)}
-            onRename={() => setNaming({ kind: "rename", item })}
-            onPin={() => void act(() => update(item, { pinned: !item.pinned }))}
-            onMove={(parentId) => void act(async () => {
-              await update(item, { parent_id: parentId });
-              setNotice(`Moved ${item.title}.`);
-            })}
-            onTrash={() => setConfirm(item)}
-            onRestore={() => void act(async () => {
-              await api<SpaceItem>(`${base}/items/${encodeURIComponent(item.id)}/restore`, {}, "POST");
-              setNotice(`Restored ${item.title}.`);
-              setRevision((n) => n + 1);
-            })} />
+          {inTrash ? (
+            <Button className="item-restore" busy={restoring === item.id} disabled={restoring !== null && restoring !== item.id}
+              aria-label={`Restore ${item.title}`} onClick={() => void restoreRow(item)}>Restore</Button>
+          ) : menuFor(item)}
         </div>
         {isOpen && kids.map((child) => renderRow(child, depth + 1))}
       </div>
@@ -356,23 +443,17 @@ export default function SpaceLibrary({ agentKey }: Props) {
       <aside className="space-panel" aria-label="Space sections">
         <header className="space-panel-head">
           <h1>Space</h1>
-          <button className="icon" aria-label="Refresh Space" title="Refresh" disabled={loading}
-            onClick={() => setRevision((n) => n + 1)}>
-            <RefreshCw size={15} className={loading ? "spin" : ""} />
-          </button>
         </header>
         <nav className="space-panel-nav">
-          <button className={section === "items" && !folderId ? "selected" : ""}
-            onClick={() => { setSection("items"); setFolderId(null); setOpenItem(null); }}>
+          <button className={section === "items" && !folderId ? "selected" : ""} onClick={() => showSection("items")}>
             <User size={16} />Your items
           </button>
-          <button className={section === "pinned" ? "selected" : ""}
-            onClick={() => { setSection("pinned"); setOpenItem(null); }}>
+          <button className={section === "pinned" ? "selected" : ""} onClick={() => showSection("pinned")}>
             <Pin size={16} />Pinned{pinnedCount > 0 && <span className="count">{pinnedCount}</span>}
           </button>
         </nav>
         <div className="space-recents">
-          <h2 className="panel-label">Recents</h2>
+          <h2 className="panel-label">Recently updated</h2>
           {recentItems(items).map((item) => (
             <button key={item.id} onClick={() => open(item)} title={item.title}>
               <span className={`item-icon small is-${item.type}`}><ItemIcon agentKey={agentKey} item={item} size={15} /></span>
@@ -382,7 +463,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
           {!loading && items.length === 0 && <p className="panel-hint">Nothing here yet.</p>}
         </div>
         <nav className="space-panel-nav space-panel-foot">
-          <button className={inTrash ? "selected" : ""} onClick={() => { setSection("trash"); setOpenItem(null); }}>
+          <button className={inTrash ? "selected" : ""} onClick={() => showSection("trash")}>
             <Trash2 size={16} />Trash{trashed.length > 0 && <span className="count">{trashed.length}</span>}
           </button>
         </nav>
@@ -403,7 +484,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
           <div className="space-inner">
             <header className="space-head">
               <div className="space-title">
-                {trail.length > 0 && browsing && (
+                {trail.length > 0 && !flat && (
                   <nav className="space-crumbs" aria-label="Folder path">
                     <button onClick={() => setFolderId(null)}>Your items</button>
                     {trail.slice(0, -1).map((crumb) => (
@@ -420,19 +501,19 @@ export default function SpaceLibrary({ agentKey }: Props) {
                 <input type="search" placeholder="Search" value={query} onChange={(event) => setQuery(event.target.value)} />
               </label>
               {!inTrash && (
-                <div className="space-create" ref={createBox}>
-                  <button className="primary" aria-haspopup="menu" aria-expanded={createOpen}
-                    onClick={() => setCreateOpen(!createOpen)}>
-                    Create <ChevronDown size={15} />
+                <div className="space-new" ref={newBox}>
+                  <button className="primary" aria-haspopup="menu" aria-expanded={newOpen}
+                    onClick={() => setNewOpen(!newOpen)}>
+                    <Plus size={15} />New
                   </button>
-                  {createOpen && (
+                  {newOpen && (
                     <div className="menu" role="menu">
-                      <button role="menuitem" onClick={() => void createPage()}><FileText size={14} />Page</button>
-                      <button role="menuitem" onClick={() => { setCreateOpen(false); setNaming({ kind: "folder" }); }}>
-                        <FolderPlus size={14} />Folder
+                      <button role="menuitem" onClick={() => void newPage()}><FileText size={14} />New page</button>
+                      <button role="menuitem" onClick={() => { setNewOpen(false); setNaming({ kind: "folder" }); }}>
+                        <FolderPlus size={14} />New folder
                       </button>
                       <hr />
-                      <button role="menuitem" onClick={() => { setCreateOpen(false); fileInput.current?.click(); }}>
+                      <button role="menuitem" onClick={() => { setNewOpen(false); fileInput.current?.click(); }}>
                         <Upload size={14} />Upload files
                       </button>
                     </div>
@@ -445,42 +526,38 @@ export default function SpaceLibrary({ agentKey }: Props) {
             {!inTrash && (
               <div className="space-toolbar">
                 {section === "items" && (
-                  <div className="choice space-tabs" role="tablist" aria-label="Item type">
-                    {SPACE_TABS.filter((entry) => entry.id !== "pinned").map((entry) => (
-                      <button key={entry.id} role="tab" aria-selected={tab === entry.id}
-                        className={tab === entry.id ? "selected" : ""} onClick={() => setTab(entry.id)}>
-                        {entry.label}
-                      </button>
-                    ))}
-                  </div>
+                  <label className="space-filter">
+                    Show
+                    <select value={filter} onChange={(event) => setFilter(event.target.value as SpaceFilter)}>
+                      {SPACE_FILTERS.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                    </select>
+                  </label>
                 )}
-                <div className="space-layout" role="group" aria-label="Layout">
-                  <button className={`icon ${layout === "grid" ? "active" : ""}`} aria-label="Grid view" aria-pressed={layout === "grid"}
-                    onClick={() => changeLayout("grid")}><LayoutGrid size={16} /></button>
-                  <button className={`icon ${layout === "list" ? "active" : ""}`} aria-label="List view" aria-pressed={layout === "list"}
-                    onClick={() => changeLayout("list")}><List size={16} /></button>
-                </div>
+                <Choice label="Layout" className="space-layout" options={LAYOUTS} value={layout} onChange={changeLayout} />
               </div>
             )}
             <ProblemMessage error={error}
               onRetry={isRetryable(error) ? undefined : () => setRevision((n) => n + 1)}
               onDismiss={() => setError("")} />
-            {notice && <Notice tone="success">{notice}</Notice>}
-            {uploading > 0 && <Loading>Uploading {uploading} file{uploading === 1 ? "" : "s"}…</Loading>}
+            {notice && (
+              <Notice tone="success" onDismiss={undoing ? undefined : () => setNotice(null)}
+                actions={notice.undo && (
+                  <Button busy={undoing} onClick={() => void undoTrash(notice.undo!)}>Undo</Button>
+                )}>
+                {notice.text}
+              </Notice>
+            )}
+            {uploading > 0 && <Loading>{uploading === 1 ? "Uploading 1 file…" : `Uploading ${uploading} files…`}</Loading>}
             {inTrash && rows.length > 0 && (
-              <p className="field-hint">Items in trash can be restored. A page or file inside a trashed folder comes back once its folder is restored.</p>
+              <p className="field-hint">Restore a folder or page before the pages inside it.</p>
             )}
             {loading && !items.length && !trashed.length ? (
               <Loading>Loading Space…</Loading>
             ) : rows.length === 0 ? (
-              <EmptyState action={!inTrash && section === "items" && !query.trim() && (
-                <button className="primary" onClick={() => void createPage()}><Plus size={15} />New page</button>
+              <EmptyState action={section === "items" && filter === "all" && !query.trim() && (
+                <Button variant="primary" onClick={() => void newPage()}><Plus size={15} />New page</Button>
               )}>
-                {query.trim() ? `Nothing matches “${query.trim()}”.`
-                  : inTrash ? "Trash is empty."
-                    : section === "pinned" ? "Pin items to keep them here."
-                      : folder ? "This folder is empty."
-                        : "Pages, slides and files you or your agent save appear here."}
+                {spaceEmptyText(section, filter, query, folder)}
               </EmptyState>
             ) : layout === "grid" && !inTrash ? (
               <div className="item-grid">
@@ -490,17 +567,11 @@ export default function SpaceLibrary({ agentKey }: Props) {
                       <span className={`item-card-art is-${item.type}`}><ItemIcon agentKey={agentKey} item={item} size={30} /></span>
                       <span className="item-text">
                         <strong>{item.title}</strong>
-                        <span>{itemMeta(item, now)}</span>
+                        <span>{meta(item)}</span>
                       </span>
                     </button>
                     {item.pinned && <Pin size={13} className="item-pin" aria-label="Pinned" />}
-                    <ItemMenu agentKey={agentKey} item={item} items={items} trash={false}
-                      onOpen={() => open(item)}
-                      onRename={() => setNaming({ kind: "rename", item })}
-                      onPin={() => void act(() => update(item, { pinned: !item.pinned }))}
-                      onMove={(parentId) => void act(() => update(item, { parent_id: parentId }))}
-                      onTrash={() => setConfirm(item)}
-                      onRestore={() => {}} />
+                    {menuFor(item)}
                   </div>
                 ))}
               </div>
@@ -511,10 +582,8 @@ export default function SpaceLibrary({ agentKey }: Props) {
         )}
       </div>
       {naming && <NameDialog
-        title={naming.kind === "folder" ? "New folder" : "Rename"}
-        label="Name"
+        title={naming.kind === "folder" ? "New folder" : `Rename "${naming.item.title}"`}
         initial={naming.kind === "folder" ? "" : naming.item.title}
-        confirm={naming.kind === "folder" ? "Create" : "Save"}
         onSave={async (name) => {
           if (naming.kind === "folder") {
             replace(await api<SpaceItem>(`${base}/folders`, { title: name, parent_id: folderId }, "POST"));
@@ -523,19 +592,6 @@ export default function SpaceLibrary({ agentKey }: Props) {
           }
         }}
         onClose={() => setNaming(null)}
-      />}
-      {confirm && <ConfirmDialog
-        title="Move to trash?"
-        message={confirm.type === "folder"
-          ? `“${confirm.title}” and everything in it will move to Trash, where it can be restored.`
-          : `“${confirm.title}” will move to Trash, where it can be restored.`}
-        confirm="Move to trash"
-        onConfirm={async () => {
-          await api<void>(`${base}/items/${encodeURIComponent(confirm.id)}`, undefined, "DELETE");
-          if (openItem?.id === confirm.id) setOpenItem(null);
-          setRevision((n) => n + 1);
-        }}
-        onClose={() => setConfirm(null)}
       />}
     </section>
   );

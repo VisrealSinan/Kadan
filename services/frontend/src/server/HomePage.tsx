@@ -3,13 +3,9 @@ import { ChevronRight } from "lucide-react";
 import type { MetricsResponse } from "../hikari/api/generated/types.gen";
 import PetAvatar from "../kadan/PetAvatar";
 import { useAgentPet } from "../kadan/PetContext";
-import { describeProblem, hasProblem } from "../kadan/problem";
 import ProblemMessage from "../kadan/ProblemMessage";
-import { overallStatus, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
-import { formatBytes, storagePath, usePoll, type Agent, type Status } from "./api";
+import { formatBytes, storagePath, usePoll, type Agent } from "./api";
 import { Meter, PageHeader } from "./common";
-import { StatusPill } from "../kadan/ui";
-import { useModels } from "./useModels";
 
 interface Stats {
   resources: Record<string, number>;
@@ -48,55 +44,11 @@ function AgentCard({ agent }: { agent: Agent }) {
 }
 
 export default function HomePage({ agent }: { agent: Agent | null }) {
-  const navigate = useNavigate();
-  const status = usePoll<Status>("/kadan/api/status", 5000);
   const metrics = usePoll<MetricsResponse>("/hikari/v1/metrics", 5000);
-  const models = useModels();
-  const abilities = models.rows?.map(toAbility) ?? [];
-  const storageReady = status.data ? status.data.tsuchi.state === "ready" : !status.error;
-  const overall = models.rows ? overallStatus(abilities, storageReady) : null;
 
   return (
     <div className="srv-page">
       <PageHeader title="Home" />
-
-      <section className={`srv-hero ${overall?.tone ?? "busy"}`} aria-live="polite">
-        <span className="srv-hero-dot" aria-hidden="true" />
-        <div>
-          <h2>{overall?.title ?? (hasProblem(models.error) ? "Kadan Server isn’t answering" : "Checking Kadan Server…")}</h2>
-          <p>{overall?.detail ?? describeProblem(models.error).message}</p>
-        </div>
-      </section>
-
-      <section className="srv-card">
-        <header className="srv-card-head srv-card-head-row">
-          <div>
-            <h2>What your agent can do</h2>
-            <p>Each ability uses an AI model on this computer.</p>
-          </div>
-          <button className="button" onClick={() => navigate("/server/models")}>Manage AI models</button>
-        </header>
-        {!models.rows && <ProblemMessage error={models.error} onRetry={models.reload} retrying={models.submitting} />}
-        <ul className="srv-ability-grid">
-          {abilities.map((ability) => (
-            <li key={ability.id} className="srv-ability">
-              <div className="srv-ability-text">
-                <strong>{ability.name}</strong>
-                <p>{ability.description}</p>
-              </div>
-              {ability.state === "needs_download" || ability.state === "failed" ? (
-                <button className="button srv-ability-action" onClick={() => navigate("/server/models")}>
-                  {ability.state === "failed" ? "Try again" : "Download"}
-                </button>
-              ) : (
-                <StatusPill tone={STATE_TONE[ability.state]}>
-                  {ability.state === "downloading" ? `${STATE_LABEL.downloading} ${ability.progress}%` : STATE_LABEL[ability.state]}
-                </StatusPill>
-              )}
-            </li>
-          ))}
-        </ul>
-      </section>
 
       <div className="srv-two">
         {agent && <AgentCard agent={agent} />}

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { folderTrail, formatSize, itemMeta, moveTargets, recentItems, visibleItems } from "./spaceItems.ts";
+import {
+  fileKind, folderTrail, formatSize, isFlat, itemMeta, itemPlace, moveTargets, recentItems,
+  spaceEmptyText, spaceHeading, subtreeOf, trashRows, visibleItems,
+} from "./spaceItems.ts";
 
 const item = (id, type, extra = {}) => ({
   id, type, title: id, parent_id: null, pinned: false, filename: null, media_type: null,
@@ -14,31 +17,68 @@ const items = [
   item("deck", "slides", { parent_id: "docs", updated_at: "2026-01-04T00:00:00Z" }),
   item("photo", "image", { parent_id: "inner", filename: "beach.png", updated_at: "2026-01-03T00:00:00Z" }),
 ];
+const ids = (rows) => rows.map((row) => row.id);
 
-test("All browses one folder level with folders first", () => {
-  assert.deepEqual(visibleItems(items, "all", "", null).map((row) => row.id), ["docs", "plan"]);
-  assert.deepEqual(visibleItems(items, "all", "", "docs").map((row) => row.id), ["inner", "deck"]);
+test("Everything browses one folder level with folders first", () => {
+  assert.deepEqual(ids(visibleItems(items, "items", "all", "", null)), ["docs", "plan"]);
+  assert.deepEqual(ids(visibleItems(items, "items", "all", "", "docs")), ["inner", "deck"]);
+  assert.equal(isFlat("items", "all", " "), false);
 });
 
-test("type tabs, Pinned and search list matches from every folder", () => {
-  assert.deepEqual(visibleItems(items, "image", "", null).map((row) => row.id), ["photo"]);
-  assert.deepEqual(visibleItems(items, "pinned", "", "docs").map((row) => row.id), ["plan"]);
-  assert.deepEqual(visibleItems(items, "all", "BEACH", null).map((row) => row.id), ["photo"]);
+test("a type filter, Pinned and search list matches from every folder", () => {
+  assert.deepEqual(ids(visibleItems(items, "items", "image", "", "docs")), ["photo"]);
+  assert.deepEqual(ids(visibleItems(items, "pinned", "image", "", "docs")), ["plan"]);
+  assert.deepEqual(ids(visibleItems(items, "items", "all", "BEACH", null)), ["photo"]);
+  assert.equal(isFlat("items", "image", ""), true);
+  assert.equal(isFlat("pinned", "all", ""), true);
+  assert.deepEqual(ids(trashRows([item("a", "page"), item("b", "file", { filename: "b.pdf" })], "pdf")), ["b"]);
+});
+
+test("the heading and empty line always match what is listed", () => {
+  const folder = items[0];
+  assert.equal(spaceHeading("items", "all", "", null), "Your items");
+  assert.equal(spaceHeading("items", "all", "", folder), "docs");
+  assert.equal(spaceHeading("items", "image", "", folder), "All images");
+  assert.equal(spaceHeading("items", "image", "sea", folder), "Search results");
+  assert.equal(spaceHeading("pinned", "all", "sea", null), "Pinned");
+  assert.equal(spaceHeading("trash", "all", "", folder), "Trash");
+  assert.equal(spaceEmptyText("items", "image", "", folder), "No images yet.");
+  assert.equal(spaceEmptyText("items", "all", " sea ", folder), 'Nothing matches "sea".');
+  assert.equal(spaceEmptyText("items", "all", "", folder), "This folder is empty.");
+  assert.equal(spaceEmptyText("trash", "all", "", null), "Trash is empty.");
+  assert.equal(spaceEmptyText("pinned", "all", "", null), "Pin items to keep them here.");
 });
 
 test("breadcrumbs follow parents and moves never target the item's own subtree", () => {
-  assert.deepEqual(folderTrail(items, "inner").map((row) => row.id), ["docs", "inner"]);
+  assert.deepEqual(ids(folderTrail(items, "inner")), ["docs", "inner"]);
   assert.deepEqual(folderTrail(items, null), []);
-  assert.deepEqual(moveTargets(items, items[0]).map((row) => row.id), []);
-  assert.deepEqual(moveTargets(items, items[4]).map((row) => row.id), ["docs", "inner"]);
+  assert.deepEqual(ids(moveTargets(items, items[0])), []);
+  assert.deepEqual(ids(moveTargets(items, items[4])), ["docs", "inner"]);
+});
+
+test("a subtree lists parents before children", () => {
+  assert.deepEqual(ids(subtreeOf(items, items[0])), ["docs", "inner", "deck", "photo"]);
+  assert.deepEqual(ids(subtreeOf(items, items[2])), ["plan"]);
 });
 
 test("recents skip folders and labels stay compact", () => {
-  assert.deepEqual(recentItems(items, 2).map((row) => row.id), ["plan", "deck"]);
+  assert.deepEqual(ids(recentItems(items, 2)), ["plan", "deck"]);
   assert.equal(formatSize(51814), "51 KB");
   assert.equal(formatSize(2348810), "2.2 MB");
   assert.equal(formatSize(900), "900 B");
   const now = new Date("2026-01-05T15:00:00");
   assert.match(itemMeta(item("x", "file", { size_bytes: 2048, updated_at: "2026-01-04T10:00:00" }), now), /^Yesterday · 2.0 KB$/);
+  assert.match(itemMeta(item("x", "page", { updated_at: "2026-01-04T10:00:00" }), now, "docs"), /^In docs · Yesterday$/);
   assert.equal(itemMeta(item("f", "folder", { size_bytes: 10 }), now).includes("·"), false);
+  assert.equal(itemPlace(items, items[4]), "inner");
+  assert.equal(itemPlace(items, items[2]), "Your items");
+});
+
+test("file types read as plain words", () => {
+  assert.equal(fileKind({ media_type: "application/pdf", filename: "a.pdf" }), "PDF document");
+  assert.equal(fileKind({ media_type: "application/octet-stream", filename: "Report.DOCX" }), "Word document");
+  assert.equal(fileKind({ media_type: "image/jpeg", filename: null }), "JPG image");
+  assert.equal(fileKind({ media_type: "image/svg+xml", filename: null }), "SVG image");
+  assert.equal(fileKind({ media_type: "audio/mpeg; codecs=x", filename: null }), "Audio");
+  assert.equal(fileKind({ media_type: null, filename: "notes" }), "File");
 });

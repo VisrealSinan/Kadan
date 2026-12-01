@@ -4,6 +4,14 @@ export interface PendingMessage {
   content: string;
   generate: boolean;
   attachment_ids?: string[];
+  /** Names and sizes of the attached files, so Edit can put them back on the draft. */
+  attachments?: { id: string; name: string; size: number }[];
+}
+
+function validAttachments(value: unknown, ids: unknown): value is { id: string; name: string; size: number }[] {
+  return Array.isArray(value) && Array.isArray(ids) && value.length === ids.length &&
+    value.every((item, index) => item && typeof item === "object" && item.id === ids[index] &&
+      typeof item.name === "string" && Number.isSafeInteger(item.size) && item.size >= 0);
 }
 
 export function chatStorageKeys(agentKey: string, conversationId: string) {
@@ -33,6 +41,9 @@ export function readPending(raw: string | null): PendingMessage | null {
       content: value.content,
       generate: value.generate,
       ...(value.attachment_ids !== undefined && { attachment_ids: value.attachment_ids }),
+      ...(validAttachments(value.attachments, value.attachment_ids) && {
+        attachments: value.attachments.map(({ id, name, size }: { id: string; name: string; size: number }) => ({ id, name, size })),
+      }),
     };
   } catch {
     return null;
@@ -42,7 +53,7 @@ export function readPending(raw: string | null): PendingMessage | null {
 export function copyPendingToDraft(draft: string, pending: PendingMessage): string {
   const text = draft ? `${draft}\n${pending.content}` : pending.content;
   if (text.length > 16000) {
-    throw new PlainError("Shorten your draft before copying this text into it.");
+    throw new PlainError("Shorten your draft to make room for this message.");
   }
   return text;
 }
@@ -53,7 +64,7 @@ export function discardUnassignedPending(storage: Pick<Storage, "removeItem">, a
 
 export function queueSend(pending: PendingMessage | null, next: PendingMessage): PendingMessage {
   if (pending && pending.id !== next.id) {
-    throw new PlainError("Send or discard your unsent message before writing another.");
+    throw new PlainError("Try again, edit, or discard your unsent message first.");
   }
   return pending || next;
 }

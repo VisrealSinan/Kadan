@@ -277,8 +277,8 @@ export default function App() {
       setStatus(await api<Status>("/status"));
     } catch {
       setStatus({
-        tsuchi: { state: "unavailable", message: "Kadan can’t reach the server right now." },
-        hikari: { state: "unavailable", message: "Kadan can’t reach its AI models right now.", model_id: null },
+        tsuchi: { state: "unavailable", message: "Can't connect to Kadan's storage." },
+        hikari: { state: "unavailable", message: "Can't connect to Kadan's AI models.", model_id: null },
       });
     }
   }
@@ -526,7 +526,7 @@ export default function App() {
   const hue = key ? agentHue(key) : 252;
   const creationMode = page.name === "work-new" ? (page.mode ?? "work") : "work";
   const creationModeToggle = (
-    <div className="choice new-mode-choice" role="tablist" aria-label="Create work thread or routine">
+    <div className="choice new-mode-choice" role="tablist" aria-label="When should it run?">
       <button
         type="button"
         role="tab"
@@ -534,7 +534,7 @@ export default function App() {
         className={creationMode === "work" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "work" })}
       >
-        Work thread
+        Do it now
       </button>
       <button
         type="button"
@@ -543,7 +543,7 @@ export default function App() {
         className={creationMode === "routine" ? "selected" : ""}
         onClick={() => show({ name: "work-new", mode: "routine" })}
       >
-        Routine
+        Schedule it
       </button>
     </div>
   );

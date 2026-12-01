@@ -4,7 +4,6 @@ import {
   AlertCircle,
   Archive,
   ArchiveRestore,
-  ArrowUp,
   Bot,
   Brain,
   Check,
@@ -13,10 +12,8 @@ import {
   Folder,
   FolderPlus,
   Monitor,
-  Paperclip,
   Shield,
   ShieldOff,
-  Square,
   Terminal,
   Trash2,
   X,
@@ -29,6 +26,7 @@ import { retryable, SOMETHING_WENT_WRONG } from "./problem";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
 import { Loading, Notice, StatusPill } from "./ui";
+import ChatComposer, { useUndoDiscard } from "./ChatComposer";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
   coalesceWorkActivity,
@@ -71,6 +69,13 @@ import {
 const LAST_PROJECT_KEY = "kadan:work:lastProjectId";
 const LAST_MODEL_KEY = "kadan:work:lastModel";
 const LAST_OPTIONS_KEY = "kadan:work:lastModelOptions";
+
+/** A Work message that failed to send, kept for Try again and Edit. */
+interface UnsentWorkMessage {
+  text: string;
+  images: { name: string; dataUrl: string }[];
+  mode: "send" | "steer" | "queue";
+}
 
 interface Props {
   threadId: string | null;
@@ -381,6 +386,10 @@ export default function WorkThreadView({
   const [folderDialogMachineId, setFolderDialogMachineId] = useState<string | undefined>(undefined);
   const [localDesktopMachineId, setLocalDesktopMachineId] = useState<string | null>(null);
   const [setupAttempt, setSetupAttempt] = useState(0);
+  const [unsent, setUnsent] = useState<UnsentWorkMessage | null>(null);
+  const discardedMessage = useUndoDiscard<UnsentWorkMessage>((message) =>
+    setUnsent((current) => current ?? message),
+  );
   const feedEndRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(
@@ -514,9 +523,9 @@ export default function WorkThreadView({
     feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [lastActivityScrollKey]);
 
-  function handleSelectImages(files: FileList | null) {
-    if (!files || files.length === 0) return;
-    const allowed = Array.from(files).filter(
+  function handleSelectImages(files: File[]) {
+    if (files.length === 0) return;
+    const allowed = files.filter(
       (f) => f.type === "image/png" || f.type === "image/jpeg",
     );
     if (allowed.length < files.length) {
@@ -571,10 +580,21 @@ export default function WorkThreadView({
     setFolderDialogOpen(true);
   }
 
-  async function handleSend(mode: "send" | "steer" | "queue") {
+  async function handleSend(mode: "send" | "steer" | "queue", retry?: UnsentWorkMessage) {
+    const images = retry?.images ?? attachedImages;
     const text =
-      draft.trim() || (attachedImages.length > 0 ? "Inspect the attached image(s)." : "");
+      retry?.text ?? (draft.trim() || (images.length > 0 ? "Inspect the attached image(s)." : ""));
     if (!text) return;
+    // A failed message moves to the "didn't send" banner so the box is free; Edit brings it back.
+    const failed = (err: unknown) => {
+      setError(err);
+      setUnsent({ text: retry?.text ?? draft, images, mode });
+      if (!retry) {
+        setDraft("");
+        setAttachedImages([]);
+      }
+    };
+    discardedMessage.clear();
 
     if (isNew) {
       if (!selectedProjectId) {
@@ -598,18 +618,21 @@ export default function WorkThreadView({
           },
           prompt: text,
           images:
-            harnessInfo?.supports_images && attachedImages.length > 0
-              ? attachedImages.map((img) => img.dataUrl)
+            harnessInfo?.supports_images && images.length > 0
+              ? images.map((img) => img.dataUrl)
               : undefined,
         });
         writeStorage(LAST_PROJECT_KEY, selectedProjectId);
         writeStorage(LAST_MODEL_KEY, encodeModelSelection(harnessId, modelId));
-        setDraft("");
-        setAttachedImages([]);
+        setUnsent(null);
+        if (!retry) {
+          setDraft("");
+          setAttachedImages([]);
+        }
         onChanged();
         onThreadCreated?.(created.id);
       } catch (err) {
-        setError(retryable(err, () => void handleSend(mode)));
+        failed(err);
       } finally {
         setBusy(false);
       }
@@ -618,21 +641,24 @@ export default function WorkThreadView({
 
     if (!threadId) return;
     // Live steering is text-only; always queue image-bearing follow-ups so attachments are preserved.
-    const effectiveMode = mode === "steer" && attachedImages.length > 0 ? "queue" : mode;
+    const effectiveMode = mode === "steer" && images.length > 0 ? "queue" : mode;
     setBusy(true);
     setError("");
     try {
       await sendWorkMessage(threadId, {
         prompt: text,
         mode: effectiveMode,
-        images: attachedImages.length > 0 ? attachedImages.map((img) => img.dataUrl) : undefined,
+        images: images.length > 0 ? images.map((img) => img.dataUrl) : undefined,
       });
-      setDraft("");
-      setAttachedImages([]);
+      setUnsent(null);
+      if (!retry) {
+        setDraft("");
+        setAttachedImages([]);
+      }
       await load(false);
       onChanged();
     } catch (err) {
-      setError(retryable(err, () => void handleSend(mode)));
+      failed(err);
     } finally {
       setBusy(false);
     }
@@ -860,239 +886,224 @@ export default function WorkThreadView({
     : null;
 
   const composer = (
-    <div className={`work-composer-dock ${isNew ? "is-new" : ""}`}>
-      {pending.length > 0 && (
-        <div className="work-pending-stack">
-          {pending.map((req) => (
-            <PendingCard key={req.id} request={req} busy={busy} onRespond={handleRespond} />
-          ))}
-        </div>
-      )}
-
-      {targetMachineOffline && (
-        <Notice>
-          {targetMachineName || "This computer"} is offline. Open Kadan on{" "}
-          {targetMachineName || "that computer"} to {isNew ? "start" : "continue"} work there.
-        </Notice>
-      )}
-
-      {unavailableHarnessNotice && (
-        <Notice
-          tone="warning"
-          actions={onOpenSettings && (
-            <button type="button" onClick={onOpenSettings}>
-              Open settings
-            </button>
-          )}
+    <ChatComposer
+      className={`work-composer-dock ${isNew ? "is-new" : ""} ${sendBlocked ? "is-blocked" : ""}`}
+      label="Message"
+      rows={isNew ? 3 : 2}
+      autoFocus={isNew}
+      value={draft}
+      onChange={setDraft}
+      placeholder={
+        active
+          ? "Add a follow-up or update while this runs…"
+          : isNew
+            ? "Describe a task, ask a question, or paste an error…"
+            : "Ask for follow-up changes…"
+      }
+      onSubmit={() => void handleSend(active ? followUpMode : "send")}
+      canSend={canSend}
+      onStop={active ? () => void handleInterrupt() : undefined}
+      stopDisabled={busy}
+      attach={currentHarness?.supports_images ? {
+        label: "Attach screenshots",
+        accept: "image/png,image/jpeg",
+        disabled: busy,
+        onFiles: handleSelectImages,
+      } : undefined}
+      tools={
+        <button
+          type="button"
+          className={`work-access-btn ${permissionMode === "full_auto" ? "is-full-access" : ""}`}
+          aria-pressed={permissionMode === "full_auto"}
+          disabled={busy || active}
+          title={
+            permissionMode === "full_auto"
+              ? "Full access: runs actions without asking for approval (click to switch to Supervised)"
+              : "Supervised: asks before risky actions (click to enable Full access)"
+          }
+          onClick={() => void handleToggleFullAccess()}
         >
-          {unavailableHarnessNotice}
-        </Notice>
-      )}
-
-      <div className={`work-composer ${active ? "is-running" : ""} ${sendBlocked ? "is-blocked" : ""}`}>
-        {attachedImages.length > 0 && (
+          {permissionMode === "full_auto" ? <ShieldOff size={14} /> : <Shield size={14} />}
+          <span>{permissionMode === "full_auto" ? "Full access" : "Supervised"}</span>
+        </button>
+      }
+      actions={<>
+        <ModelPicker
+          harnesses={harnesses}
+          harnessId={activeHarnessId}
+          modelId={activeModelId}
+          options={activeOptions}
+          machineName={targetMachineName}
+          disabled={busy || active}
+          onChange={(h, m, o) => void handleHarnessOrModelChange(h, m, o)}
+          onOpenSettings={onOpenSettings}
+        />
+        {active && currentHarness?.supports_steer && (
+          <button
+            type="button"
+            className="work-text-btn"
+            disabled={busy || !draft.trim() || attachedImages.length > 0}
+            title={
+              attachedImages.length > 0
+                ? "Follow-ups with images are queued as the next turn"
+                : "Send this as a live update to the running turn"
+            }
+            onClick={() => void handleSend("steer")}
+          >
+            Steer
+          </button>
+        )}
+        {active && (
+          <button
+            type="button"
+            className="work-text-btn"
+            disabled={!canSend}
+            title="Run this after the current turn finishes"
+            onClick={() => void handleSend("queue")}
+          >
+            Queue
+          </button>
+        )}
+      </>}
+      problem={<ProblemMessage className="work-problem" error={error} about={{ item: "task" }} retrying={busy}
+        onDismiss={() => setError("")} />}
+      unsent={unsent && !busy ? {
+        content: unsent.text,
+        details: unsent.images.length > 0 && (
           <div className="work-image-chips">
-            {attachedImages.map((img, idx) => (
+            {unsent.images.map((img, idx) => (
               <span key={`${img.name}-${idx}`} className="work-image-chip">
                 <img src={img.dataUrl} alt="" />
                 <span className="work-image-chip-name">{img.name}</span>
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label={`Remove ${img.name}`}
-                  onClick={() => setAttachedImages((prev) => prev.filter((_, i) => i !== idx))}
-                >
-                  <X size={12} />
-                </button>
               </span>
             ))}
           </div>
-        )}
-        <textarea
-          rows={isNew ? 3 : 2}
-          autoFocus={isNew}
-          value={draft}
-          aria-label="Message"
-          onChange={(event) => setDraft(event.target.value)}
-          placeholder={
-            active
-              ? "Add a follow-up or update while this runs…"
-              : isNew
-                ? "Describe a task, ask a question, or paste an error…"
-                : "Ask for follow-up changes…"
-          }
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              if (canSend) {
-                void handleSend(active ? followUpMode : "send");
-              }
-            }
-          }}
-        />
-        <div className="work-composer-bar">
-          <div className="work-composer-left">
-            {currentHarness?.supports_images && (
-              <label className="work-icon-btn" title="Attach screenshots" aria-label="Attach screenshots">
-                <Paperclip size={17} />
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  multiple
-                  hidden
-                  disabled={busy}
-                  onChange={(event) => {
-                    handleSelectImages(event.target.files);
-                    event.target.value = "";
-                  }}
-                />
-              </label>
-            )}
-            <button
-              type="button"
-              className={`work-access-btn ${permissionMode === "full_auto" ? "is-full-access" : ""}`}
-              aria-pressed={permissionMode === "full_auto"}
-              disabled={busy || active}
-              title={
-                permissionMode === "full_auto"
-                  ? "Full access: runs actions without asking for approval (click to switch to Supervised)"
-                  : "Supervised: asks before risky actions (click to enable Full access)"
-              }
-              onClick={() => void handleToggleFullAccess()}
-            >
-              {permissionMode === "full_auto" ? <ShieldOff size={14} /> : <Shield size={14} />}
-              <span>{permissionMode === "full_auto" ? "Full access" : "Supervised"}</span>
-            </button>
+        ),
+        retryDisabled: sendBlocked,
+        onRetry: () => void handleSend(unsent.mode, unsent),
+        onEdit: () => {
+          setDraft((current) => current ? `${current}\n${unsent.text}` : unsent.text);
+          setAttachedImages((current) => [...current, ...unsent.images].slice(0, 8));
+          setUnsent(null);
+        },
+        onDiscard: () => {
+          setUnsent(null);
+          discardedMessage.discard(unsent);
+        },
+      } : null}
+      discarded={discardedMessage.notice}
+      notices={<>
+        {pending.length > 0 && (
+          <div className="work-pending-stack">
+            {pending.map((req) => (
+              <PendingCard key={req.id} request={req} busy={busy} onRespond={handleRespond} />
+            ))}
           </div>
-          <div className="work-composer-right">
-            <ModelPicker
-              harnesses={harnesses}
-              harnessId={activeHarnessId}
-              modelId={activeModelId}
-              options={activeOptions}
-              machineName={targetMachineName}
-              disabled={busy || active}
-              onChange={(h, m, o) => void handleHarnessOrModelChange(h, m, o)}
-              onOpenSettings={onOpenSettings}
-            />
-            {active ? (
-              <>
-                {currentHarness?.supports_steer && (
-                  <button
-                    type="button"
-                    className="work-text-btn"
-                    disabled={busy || !draft.trim() || attachedImages.length > 0}
-                    title={
-                      attachedImages.length > 0
-                        ? "Follow-ups with images are queued as the next turn"
-                        : "Send this as a live update to the running turn"
-                    }
-                    onClick={() => void handleSend("steer")}
-                  >
-                    Steer
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="work-text-btn"
-                  disabled={!canSend}
-                  title="Run this after the current turn finishes"
-                  onClick={() => void handleSend("queue")}
-                >
-                  Queue
-                </button>
-                <button
-                  type="button"
-                  className="work-send is-stop"
-                  disabled={busy}
-                  title="Stop"
-                  onClick={() => void handleInterrupt()}
-                >
-                  <Square size={12} fill="currentColor" aria-hidden="true" />
-                  <span className="sr-only">Stop</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="work-send"
-                disabled={!canSend}
-                title="Send"
-                onClick={() => void handleSend("send")}
-              >
-                <ArrowUp size={17} aria-hidden="true" />
-                <span className="sr-only">Send</span>
+        )}
+        {targetMachineOffline && (
+          <Notice>
+            {targetMachineName || "This computer"} is offline. Open Kadan on{" "}
+            {targetMachineName || "that computer"} to {isNew ? "start" : "continue"} work there.
+          </Notice>
+        )}
+        {unavailableHarnessNotice && (
+          <Notice
+            tone="warning"
+            actions={onOpenSettings && (
+              <button type="button" onClick={onOpenSettings}>
+                Open settings
               </button>
             )}
-          </div>
-        </div>
-      </div>
-
-      <div className="work-composer-meta">
-        {isNew ? (
-          <ProjectPicker
-            projects={projects}
-            machines={machines}
-            value={selectedProjectId}
-            disabled={busy}
-            onChange={(id) => {
-              setSelectedProjectId(id);
-              writeStorage(LAST_PROJECT_KEY, id);
-            }}
-            onAddFolder={(machineId) => void handleChooseFolder(machineId)}
-            onManage={onOpenSettings}
-          />
-        ) : (
-          project && (
-            <span className="work-meta-item" title={project.root_path}>
-              <Folder size={14} />
-              {targetMachineName ? `${project.title} · ${targetMachineName}` : project.title}
-            </span>
-          )
-        )}
-        <span className="work-meta-spacer" />
-        {!isNew && contextUsage && (
-          <span
-            className={`work-meta-item work-context-meter ${
-              contextUsage.percent >= 90 ? "is-danger" : contextUsage.percent >= 75 ? "is-warn" : ""
-            }`}
-            title={`Context used: ${contextUsage.used.toLocaleString()} / ${contextUsage.limit.toLocaleString()} tokens (${contextUsage.percent}%)`}
-            aria-label={`Context used: ${contextUsage.percent}%`}
           >
-            <svg className="work-context-ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              <circle className="work-context-ring-track" cx="8" cy="8" r="5.5" />
-              <circle
-                className="work-context-ring-fill"
-                cx="8"
-                cy="8"
-                r="5.5"
-                strokeDasharray={`${(contextUsage.percent / 100) * 34.56} 34.56`}
-                transform="rotate(-90 8 8)"
-              />
-            </svg>
-            <span>
-              {formatCompactTokens(contextUsage.used)} / {formatCompactTokens(contextUsage.limit)}
-            </span>
-          </span>
+            {unavailableHarnessNotice}
+          </Notice>
         )}
-        {currentHarness?.auth.login_method === "local" && currentHarness.auth.status !== "ready" ? (
-          <span className="work-meta-item is-warn" role="status">
-            {describeHarnessUnavailableOnMachine(currentHarness)}
-            <ProblemDetails detail={currentHarness.auth.message} />
-          </span>
-        ) : (
-          currentHarness && (
-            <span className="work-meta-item">
-              {currentHarness.auth.login_method === "local"
-                ? "Runs on Kadan Server"
-                : targetMachineName
-                  ? `Runs on ${targetMachineName}`
-                  : "Runs on this computer"}
+      </>}
+      context={attachedImages.length > 0 && (
+        <div className="work-image-chips">
+          {attachedImages.map((img, idx) => (
+            <span key={`${img.name}-${idx}`} className="work-image-chip">
+              <img src={img.dataUrl} alt="" />
+              <span className="work-image-chip-name">{img.name}</span>
+              <button
+                type="button"
+                className="icon"
+                aria-label={`Remove ${img.name}`}
+                onClick={() => setAttachedImages((prev) => prev.filter((_, i) => i !== idx))}
+              >
+                <X size={12} />
+              </button>
             </span>
-          )
-        )}
-      </div>
-    </div>
+          ))}
+        </div>
+      )}
+      footer={
+        <div className="work-composer-meta">
+          {isNew ? (
+            <ProjectPicker
+              projects={projects}
+              machines={machines}
+              value={selectedProjectId}
+              disabled={busy}
+              onChange={(id) => {
+                setSelectedProjectId(id);
+                writeStorage(LAST_PROJECT_KEY, id);
+              }}
+              onAddFolder={(machineId) => void handleChooseFolder(machineId)}
+              onManage={onOpenSettings}
+            />
+          ) : (
+            project && (
+              <span className="work-meta-item" title={project.root_path}>
+                <Folder size={14} />
+                {targetMachineName ? `${project.title} · ${targetMachineName}` : project.title}
+              </span>
+            )
+          )}
+          <span className="work-meta-spacer" />
+          {!isNew && contextUsage && (
+            <span
+              className={`work-meta-item work-context-meter ${
+                contextUsage.percent >= 90 ? "is-danger" : contextUsage.percent >= 75 ? "is-warn" : ""
+              }`}
+              title={`Context used: ${contextUsage.used.toLocaleString()} / ${contextUsage.limit.toLocaleString()} tokens (${contextUsage.percent}%)`}
+              aria-label={`Context used: ${contextUsage.percent}%`}
+            >
+              <svg className="work-context-ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <circle className="work-context-ring-track" cx="8" cy="8" r="5.5" />
+                <circle
+                  className="work-context-ring-fill"
+                  cx="8"
+                  cy="8"
+                  r="5.5"
+                  strokeDasharray={`${(contextUsage.percent / 100) * 34.56} 34.56`}
+                  transform="rotate(-90 8 8)"
+                />
+              </svg>
+              <span>
+                {formatCompactTokens(contextUsage.used)} / {formatCompactTokens(contextUsage.limit)}
+              </span>
+            </span>
+          )}
+          {currentHarness?.auth.login_method === "local" && currentHarness.auth.status !== "ready" ? (
+            <span className="work-meta-item is-warn" role="status">
+              {describeHarnessUnavailableOnMachine(currentHarness)}
+              <ProblemDetails detail={currentHarness.auth.message} />
+            </span>
+          ) : (
+            currentHarness && (
+              <span className="work-meta-item">
+                {currentHarness.auth.login_method === "local"
+                  ? "Runs on Kadan Server"
+                  : targetMachineName
+                    ? `Runs on ${targetMachineName}`
+                    : "Runs on this computer"}
+              </span>
+            )
+          )}
+        </div>
+      }
+    />
   );
 
   const folderDialogMachine = folderDialogMachineId
@@ -1132,19 +1143,9 @@ export default function WorkThreadView({
   if (isNew) {
     return (
       <div className="work-thread-view is-new">
-        <ProblemMessage className="work-problem" error={error} about={{ item: "task" }} retrying={busy}
-          onDismiss={() => setError("")} />
         <div className="work-new-stage">
           {newThreadHeader}
-          <h1 className="work-new-title">
-            {project ? (
-              <>
-                What should we build in <span className="work-new-project">{project.title}</span>?
-              </>
-            ) : (
-              "What should we build?"
-            )}
-          </h1>
+          <h1 className="work-new-title">What would you like done?</h1>
           {!project && !loading ? (
             <button
               type="button"
@@ -1153,10 +1154,14 @@ export default function WorkThreadView({
               onClick={() => void handleChooseFolder()}
             >
               <FolderPlus size={15} />
-              Choose a project folder to get started
+              Choose a folder
             </button>
+          ) : project ? (
+            <p className="work-new-sub">
+              In <span className="work-new-project">{project.title}</span>
+            </p>
           ) : (
-            <p className="work-new-sub">Describe the task and Kadan will start a coding thread.</p>
+            <p className="work-new-sub" aria-hidden="true">&nbsp;</p>
           )}
           {composer}
         </div>
@@ -1296,9 +1301,6 @@ export default function WorkThreadView({
           </div>
         </header>
       )}
-
-      <ProblemMessage className="work-problem" error={error} about={{ item: "task" }} retrying={busy}
-        onDismiss={() => setError("")} />
 
       <div className="work-activity-feed">
         <div className="work-activity-inner">
