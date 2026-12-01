@@ -4984,12 +4984,9 @@ dialog.server-settings {
 .settings-row-note {
   margin: 0;
 }
-.settings-default-access {
-  padding-bottom: 12px;
+.settings-access-switch {
+  padding: 0 0 12px;
   border-bottom: 1px solid var(--line);
-}
-.settings-default-access .settings-row {
-  flex-wrap: wrap;
 }
 .settings-setting-text {
   display: flex;
@@ -5010,6 +5007,16 @@ dialog.server-settings {
   border-radius: var(--r-sm);
   background: var(--panel);
   border: 1px solid var(--line);
+}
+.settings-signin-code,
+.settings-signin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+.settings-signin-field label {
+  font-weight: 500;
 }
 .settings-project-info {
   display: flex;

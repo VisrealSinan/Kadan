@@ -253,57 +253,68 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
   assert.deepEqual(createdIds, ["thr-new"]);
 });
 
-test("harnessAuthLabel renders concise plain-language states", () => {
-  assert.equal(work.harnessAuthLabel({ status: "ready", login_method: "local" }, true), "Ready");
-  assert.equal(work.harnessAuthLabel({ status: "waiting", login_method: "local" }, true), "Downloading…");
-  assert.equal(work.harnessAuthLabel({ status: "unavailable", login_method: "local" }, true), "Download needed");
-  assert.equal(work.harnessAuthLabel({ status: "unavailable", login_method: "local" }, false), "Offline");
-  assert.equal(work.harnessAuthLabel({ status: "sign_in_required", login_method: "device_code" }, true), "Sign in");
+test("harnessStatus words each coding tool state as the next step", () => {
+  const label = (auth, installed = true) => work.harnessAuthLabel(auth, installed);
+  assert.equal(label({ status: "ready", login_method: "local" }), "Ready");
+  assert.equal(label({ status: "waiting", login_method: "local" }), "Downloading AI model…");
+  assert.equal(label({ status: "unavailable", login_method: "local" }), "AI model needed");
+  assert.equal(label({ status: "error", login_method: "local" }), "Couldn't get ready");
+  assert.equal(label({ status: "unavailable", login_method: "local" }, false), "Can't connect to Kadan");
+  assert.equal(label({ status: "ready", login_method: "device_code" }), "Ready");
+  assert.equal(label({ status: "sign_in_required", login_method: "device_code" }), "Sign in needed");
+  assert.equal(label({ status: "waiting", login_method: "oauth_code" }), "Signing in…");
+  assert.equal(label({ status: "error", login_method: "api_key" }), "Couldn't sign in");
+  assert.equal(label({ status: "unavailable", login_method: "device_code" }), "Not installed");
+  assert.equal(label({ status: "sign_in_required", login_method: "device_code" }, false), "Not installed");
+  assert.equal(work.harnessStatus({ status: "sign_in_required", login_method: "api_key" }, true).kind, "sign_in");
+  assert.equal(work.harnessStatus({ status: "ready", login_method: "api_key" }, true).tone, "ok");
 });
 
-test("the Coding tools section renders the compact Coding assistants list without external sign-in controls for Inkling", () => {
-  const jsx = (type, props) => ({ type, props });
-  const harnesses = [
-    {
-      id: "inkling",
-      display_name: "Inkling",
-      description: "Kadan Server model.",
-      installed: true,
-      supports_steer: true,
-      supports_images: true,
-      default_model: "inkling-2-mini-iq4-nl",
-      models: [{ id: "inkling-2-mini-iq4-nl", label: "Inkling 2 Mini" }],
-      auth: {
-        status: "unavailable",
-        login_method: "local",
-        authorize_url: null,
-        user_code: null,
-        needs_code: false,
-        account_label: null,
-        message: "Download Chat & thinking in Kadan Server → AI models.",
-      },
+function codingHarness(id, display_name, auth, installed = true) {
+  return {
+    id,
+    display_name,
+    description: "",
+    installed,
+    supports_steer: true,
+    default_model: null,
+    models: [],
+    auth: {
+      authorize_url: null,
+      user_code: null,
+      needs_code: false,
+      account_label: null,
+      message: "",
+      ...auth,
     },
-  ];
-  // State order: harnesses, loading, busy, error, expandedSignIn, signInInputs, defaultPermissionMode
-  const states = [harnesses, false, false, "", null, {}, "full_auto"];
-  let idx = 0;
-  const savedSettings = [];
+  };
+}
 
+function renderCodingTools(states, { onOpenSection = () => {} } = {}) {
+  const jsx = (type, props) => ({ type, props });
+  const setters = [];
+  const savedSettings = [];
+  let idx = 0;
   const CodingToolsSection = loadTs("./settings/CodingToolsSection.tsx", {
     react: {
       useCallback: fn => fn,
       useEffect() {},
+      useId: () => "id",
+      useRef: current => ({ current }),
       useState: initial => {
         const i = idx++;
         const val = i < states.length ? states[i] : (typeof initial === "function" ? initial() : initial);
-        return [val, () => {}];
+        const calls = [];
+        setters[i] = calls;
+        return [val, next => calls.push(next)];
       },
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "../ConfirmDialog": { default: "ConfirmDialog" },
     "../ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "../ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-    "../problem": { retryable: (cause, retry) => ({ cause, retry }) },
+    "../problem": { retryable: (cause, retry) => ({ cause, retry }), PlainError: Error },
     "../ProviderIcon": { default: "ProviderIcon" },
     "../work": {
       ...work,
@@ -313,44 +324,117 @@ test("the Coding tools section renders the compact Coding assistants list withou
       },
     },
   }).default;
-
   const tree = CodingToolsSection({
     desktopMode: true,
     desktopHost: "http://192.168.0.19:8000",
     status: null,
     linked: false,
-    onOpenSection() {},
+    onOpenSection,
     onOpenServerSettings() {},
     onChanged() {},
   });
-  const fullText = textOf(tree);
+  return { tree, setters, savedSettings };
+}
 
-  assert.ok(fullText.includes("Coding assistants"));
-  assert.ok(fullText.includes("Default access"));
-  assert.ok(fullText.indexOf("Default access") < fullText.indexOf("Inkling"));
-  assert.ok(fullText.includes("Inkling"));
-  assert.ok(fullText.includes("Download needed"));
-  assert.ok(!fullText.includes("Kadan Server → AI models"));
-  assert.equal(
-    elements(tree).find(n => n.type === "ProblemDetails").props.detail,
-    "Download Chat & thinking in Kadan Server → AI models.",
+function codingRow(tree, name) {
+  return elements(tree).find(n => n.type === "li" && textOf(n).includes(name));
+}
+
+test("the Coding tools section shows one switch and one status and button per tool", () => {
+  const harnesses = [
+    codingHarness("inkling", "Inkling", {
+      status: "unavailable",
+      login_method: "local",
+      message: "Download Chat & thinking in Kadan Server → AI models.",
+    }),
+    codingHarness("codex", "Codex", { status: "sign_in_required", login_method: "device_code" }),
+    codingHarness("claude", "Claude Code", { status: "ready", login_method: "oauth_code" }),
+    codingHarness("grok", "Grok", { status: "unavailable", login_method: "api_key" }, false),
+  ];
+  // State order: harnesses, loading, busy, error, expandedSignIn, signInInputs, defaultPermissionMode, confirmSignOut, copiedCode
+  const opened = [];
+  const { tree, setters, savedSettings } = renderCodingTools(
+    [harnesses, false, false, "", null, {}, "full_auto", null, null],
+    { onOpenSection: id => opened.push(id) },
   );
-  assert.ok(fullText.includes("Check"));
-  assert.ok(!fullText.includes("Sign in"));
-  assert.ok(!fullText.includes("Sign out"));
+  const fullText = textOf(tree);
+  assert.ok(fullText.includes("Ask me before making changes"));
+  assert.ok(fullText.includes("Your coding tool asks before it changes files or runs commands."));
+  for (const old of ["Default access", "Full access", "Supervised", "Coding assistants", "Check", "Kadan Server"]) {
+    assert.ok(!fullText.includes(old), old);
+  }
 
-  const modeGroup = elements(tree).find(n => n.props?.["aria-label"] === "Default access mode");
-  assert.ok(modeGroup);
-  const modeButtons = elements(modeGroup).filter(n => n.type === "button");
-  const fullBtn = modeButtons.find(b => textOf(b).includes("Full access"));
-  const supervisedBtn = modeButtons.find(b => textOf(b).includes("Supervised"));
-  assert.ok(fullBtn);
-  assert.ok(supervisedBtn);
-  assert.equal(fullBtn.props["aria-pressed"], true);
-  assert.equal(supervisedBtn.props["aria-pressed"], false);
+  for (const [name, status, button] of [
+    ["Inkling", "AI model needed", "Open AI models"],
+    ["Codex", "Sign in needed", "Sign in"],
+    ["Claude Code", "Ready", "Sign out"],
+    ["Grok", "Not installed", null],
+  ]) {
+    const row = codingRow(tree, name);
+    const pills = elements(row).filter(n => n.type === "StatusPill");
+    assert.equal(pills.length, 1, name);
+    assert.equal(textOf(pills[0]), status);
+    const buttons = elements(row).filter(n => n.type === "Button" || n.type === "button");
+    assert.equal(buttons.length, button ? 1 : 0, name);
+    if (button) assert.equal(textOf(buttons[0]), button);
+  }
+  assert.ok(textOf(codingRow(tree, "Grok")).includes("Install Grok on this computer, and Kadan will find it."));
 
-  supervisedBtn.props.onClick();
+  elements(codingRow(tree, "Inkling")).find(n => n.type === "Button").props.onClick();
+  assert.deepEqual(opened, ["ai-models"]);
+
+  elements(codingRow(tree, "Claude Code")).find(n => n.type === "Button").props.onClick();
+  assert.equal(setters[7].length, 1);
+  assert.equal(setters[7][0].id, "claude");
+
+  const toggle = elements(tree).find(n => n.props?.role === "switch");
+  assert.equal(toggle.props.checked, false);
+  toggle.props.onChange({ target: { checked: true } });
   assert.equal(JSON.stringify(savedSettings), JSON.stringify([{ default_permission_mode: "ask" }]));
+});
+
+test("the Coding tools section guides sign-in with a code to copy, a labelled field, and a confirmed sign-out", () => {
+  const harnesses = [
+    codingHarness("codex", "Codex", {
+      status: "waiting",
+      login_method: "device_code",
+      authorize_url: "https://example.test/device",
+      user_code: "ABCD-1234",
+    }),
+    codingHarness("grok", "Grok", {
+      status: "sign_in_required",
+      login_method: "api_key",
+      authorize_url: "https://example.test/keys",
+    }),
+  ];
+  const claude = codingHarness("claude", "Claude Code", { status: "ready", login_method: "oauth_code" });
+  const { tree } = renderCodingTools([harnesses, false, false, "", "grok", {}, "ask", claude, null]);
+
+  const codex = codingRow(tree, "Codex");
+  const codexText = textOf(codex);
+  assert.ok(codexText.includes("Signing in…"));
+  assert.ok(codexText.includes("Start over"));
+  assert.ok(codexText.includes("Open sign-in"));
+  assert.ok(codexText.includes("Enter this code on the page that opens."));
+  assert.ok(codexText.includes("ABCD-1234"));
+  assert.ok(elements(codex).some(n => n.type === "Button" && textOf(n).includes("Copy")));
+
+  const grok = codingRow(tree, "Grok");
+  const grokText = textOf(grok);
+  assert.ok(grokText.includes("Get a key"));
+  const label = elements(grok).find(n => n.type === "label");
+  assert.equal(textOf(label), "Grok key");
+  const input = elements(grok).find(n => n.type === "input");
+  assert.equal(input.props.id, label.props.htmlFor);
+  assert.equal(input.props.type, "password");
+  assert.ok(grokText.includes("Get a key from your xAI account, then paste it here."));
+
+  assert.equal(elements(tree).find(n => n.props?.role === "switch").props.checked, true);
+
+  const dialog = elements(tree).find(n => n.type === "ConfirmDialog");
+  assert.equal(dialog.props.title, "Sign out of Claude Code?");
+  assert.equal(dialog.props.confirm, "Sign out");
+  assert.equal(dialog.props.message, "Tasks can't use Claude Code until you sign in again.");
 });
 
 test("WorkThreadView enables screenshot attachment control and queues image follow-ups for Inkling threads", async () => {
@@ -559,7 +643,7 @@ test("ModelPicker shows the provider rail, models, reasoning levels and keeps ef
   assert.ok(textOf(trigger).includes("High"));
 
   const railLabels = nodes.filter(n => n.props?.className?.startsWith?.("model-picker-rail-btn")).map(n => n.props["aria-label"]);
-  assert.deepEqual(railLabels, ["Favorites", "Inkling", "Codex", "Grok · Sign in"]);
+  assert.deepEqual(railLabels, ["Favorites", "Inkling", "Codex", "Grok · Sign in needed"]);
 
   const items = nodes.filter(n => n.props?.role === "option");
   assert.deepEqual(items.map(n => textOf(n).replace(/Ctrl\+\d/, "")), ["GPT-5.3 Codex", "o3"]);
@@ -1128,7 +1212,7 @@ test("multi-computer Work helpers format statuses, unavailable notices, and comp
     auth: { status: "ready", login_method: "local", message: "" },
   };
   assert.equal(work.harnessMachineStatus(notInstalled).label, "Not installed");
-  assert.equal(work.harnessMachineStatus(notSignedIn).label, "Not signed in");
+  assert.equal(work.harnessMachineStatus(notSignedIn).label, "Sign in needed");
   assert.equal(work.harnessMachineStatus(ready).label, "Ready");
   assert.equal(
     work.describeHarnessUnavailableOnMachine(notInstalled, "Work Laptop"),
@@ -1391,7 +1475,7 @@ test("ComputersSettings renders machines, harness readiness, Connect-mode tray t
   assert.ok(fullText.includes("Work Laptop"));
   assert.ok(fullText.includes("Keep this computer available for Work in the background"));
   assert.ok(fullText.includes("Not installed"));
-  assert.ok(fullText.includes("Not signed in"));
+  assert.ok(fullText.includes("Sign in needed"));
   assert.ok(fullText.includes("Disconnect"));
 
   const checkbox = elements(tree).find(n => n.type === "input" && n.props?.type === "checkbox");
