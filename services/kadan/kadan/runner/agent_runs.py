@@ -128,13 +128,17 @@ MAX_CONTEXT = 48000
 # estimates transcript space. Reserve generation separately from template overhead.
 CHARACTERS_PER_TOKEN = 3
 RESERVED_TOKENS = REASONING_TOKENS + REPLY_TOKENS + 1024
-# Interactive chat defaults: light reasoning and stochastic sampling with a
-# mild presence penalty so replies stay natural instead of echoing prior turns.
+# Interactive chat defaults: light reasoning and Inkling's native full-softmax
+# distribution paired with mild presence + DRY n-gram penalties so replies stay
+# natural instead of locking onto verbatim phrasing from prior turns or routines.
 CHAT_REASONING_EFFORT: Literal["low", "medium", "high"] = "low"
-CHAT_TEMPERATURE = 0.7
-CHAT_TOP_P = 0.95
-CHAT_MIN_P = 0.05
-CHAT_PRESENCE_PENALTY = 0.4
+CHAT_TEMPERATURE = 0.9
+CHAT_TOP_P = 1.0
+CHAT_MIN_P = 0.0
+CHAT_PRESENCE_PENALTY = 0.2
+CHAT_DRY_MULTIPLIER = 0.8
+CHAT_DRY_BASE = 1.75
+CHAT_DRY_ALLOWED_LENGTH = 2
 
 
 def is_lease_lost(error: BaseException) -> bool:
@@ -1658,6 +1662,9 @@ class AgentRuns(RunClient):
                 "top_p": CHAT_TOP_P,
                 "min_p": CHAT_MIN_P,
                 "presence_penalty": CHAT_PRESENCE_PENALTY,
+                "dry_multiplier": CHAT_DRY_MULTIPLIER,
+                "dry_base": CHAT_DRY_BASE,
+                "dry_allowed_length": CHAT_DRY_ALLOWED_LENGTH,
                 "on_text_delta": publish_draft if can_stream_draft else None,
             }
             if task_class is not None:

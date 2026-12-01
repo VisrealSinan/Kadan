@@ -2696,3 +2696,86 @@ def test_oversized_routine_event_payloads_are_clamped_and_utf8_instructions_supp
                 assert parsed["truncated"] is True
 
     asyncio.run(scenario())
+
+
+def test_recurring_routine_context_includes_recent_deliveries_and_dry_sampling(
+    tmp_path,
+):
+    """Recurring routine runs receive recent prior deliveries and pass DRY sampling controls."""
+
+    async def scenario():
+        async with _tsuchi_harness(tmp_path) as env:
+            routine = await env.services.routines.create_routine(
+                env.agent_key,
+                AgentRoutineInput(
+                    title="Morning greeting",
+                    instructions="Send Andrew a warm good morning message.",
+                    schedule=RecurringFixedSchedule(
+                        cadence="daily",
+                        time_of_day="07:00",
+                        timezone="UTC",
+                    ),
+                ),
+            )
+            prior_run = await env.services.routines.create_routine_run(
+                env.agent_key,
+                RoutineRunCreate(
+                    source="routine",
+                    routine_id=routine.id,
+                    routine_title_snapshot=routine.title,
+                    trigger_reason="scheduled",
+                    instructions_snapshot=routine.instructions,
+                ),
+            )
+            fake_inf = _ScriptedInference(
+                _cmd(
+                    "send_to_primary_chat",
+                    content="Good morning, Andrew! Hope your day starts strong.",
+                    end_run=True,
+                )
+            )
+            env.services.routine_runs.inference = fake_inf
+            claimed_prior = await env.services.routines.claim_routine_run(
+                env.runner_id, worker_id=env.worker_id
+            )
+            assert claimed_prior is not None and claimed_prior.id == prior_run.id
+            await env.services.routine_runs.process(claimed_prior)
+
+            # Verify routine inference passes updated full-softmax + DRY controls.
+            first_kwargs = fake_inf.calls[0]["kwargs"]
+            assert first_kwargs["temperature"] == 0.9
+            assert first_kwargs["top_p"] == 1.0
+            assert first_kwargs["min_p"] == 0.0
+            assert first_kwargs["presence_penalty"] == 0.2
+            assert first_kwargs["dry_multiplier"] == 0.8
+            assert first_kwargs["dry_base"] == 1.75
+            assert first_kwargs["dry_allowed_length"] == 2
+
+            # Next run of the same routine should receive the prior delivery in context.
+            next_run = await env.services.routines.create_routine_run(
+                env.agent_key,
+                RoutineRunCreate(
+                    source="routine",
+                    routine_id=routine.id,
+                    routine_title_snapshot=routine.title,
+                    trigger_reason="scheduled",
+                    instructions_snapshot=routine.instructions,
+                ),
+            )
+            ctx = await env.services.routine_runs.context(next_run)
+            observations = [
+                item
+                for item in ctx
+                if isinstance(item, RoutineObservationEntry)
+                and item.name == "recent_routine_deliveries"
+            ]
+            assert len(observations) == 1
+            delivered = observations[0].data["messages"]
+            assert len(delivered) == 1
+            assert (
+                delivered[0]["content"]
+                == "Good morning, Andrew! Hope your day starts strong."
+            )
+            assert "Do not repeat" in observations[0].data["note"]
+
+    asyncio.run(scenario())

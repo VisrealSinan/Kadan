@@ -813,6 +813,10 @@ def test_call_and_chat_model_forward_and_validate_sampling_controls():
                 min_p=0.05,
                 repetition_penalty=1.08,
                 presence_penalty=0.4,
+                dry_multiplier=0.8,
+                dry_base=1.75,
+                dry_allowed_length=2,
+                dry_penalty_last_n=2048,
                 seed=7,
             )
             await inference.call(
@@ -830,6 +834,17 @@ def test_call_and_chat_model_forward_and_validate_sampling_controls():
                 {"min_p": 1.1},
                 {"repetition_penalty": 0.9},
                 {"presence_penalty": 2.5},
+                {"dry_multiplier": -0.1},
+                {"dry_multiplier": 4.5},
+                {"dry_multiplier": True},
+                {"dry_base": 1.0},
+                {"dry_base": 4.5},
+                {"dry_base": False},
+                {"dry_allowed_length": 0},
+                {"dry_allowed_length": 33},
+                {"dry_allowed_length": 1.5},
+                {"dry_penalty_last_n": -1},
+                {"dry_penalty_last_n": 70000},
                 {"seed": -1},
             ):
                 with pytest.raises(ValidationError):
@@ -847,6 +862,10 @@ def test_call_and_chat_model_forward_and_validate_sampling_controls():
     assert seen[0]["min_p"] == 0.05
     assert seen[0]["repetition_penalty"] == 1.08
     assert seen[0]["presence_penalty"] == 0.4
+    assert seen[0]["dry_multiplier"] == 0.8
+    assert seen[0]["dry_base"] == 1.75
+    assert seen[0]["dry_allowed_length"] == 2
+    assert seen[0]["dry_penalty_last_n"] == 2048
     assert seen[0]["seed"] == 7
     for omitted in (
         "reasoning_effort",
@@ -856,6 +875,10 @@ def test_call_and_chat_model_forward_and_validate_sampling_controls():
         "min_p",
         "repetition_penalty",
         "presence_penalty",
+        "dry_multiplier",
+        "dry_base",
+        "dry_allowed_length",
+        "dry_penalty_last_n",
         "seed",
     ):
         assert omitted not in seen[1]

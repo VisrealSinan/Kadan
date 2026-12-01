@@ -41,6 +41,11 @@ def test_every_tool_has_a_unique_name_and_a_description():
     assert "read_primary_chat_recent" not in TOOLS_BY_NAME
     assert "read_request_references" not in TOOLS_BY_NAME
     assert all(tool.description for tool in ALL_TOOLS)
+    assert "plain assistant text" in send_message.description.lower()
+    assert (
+        "use this for everything they should see"
+        not in send_message.description.lower()
+    )
 
 
 def test_no_computer_tools_are_bound():

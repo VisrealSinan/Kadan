@@ -292,10 +292,13 @@ def test_finish_completes_without_delivering_a_message(boundary):
     assert len(boundary.conversation.messages) == 1
     kwargs = boundary.controller.inference.call_kwargs[0]
     assert kwargs["reasoning_effort"] == "low"
-    assert kwargs["temperature"] == 0.7
-    assert kwargs["top_p"] == 0.95
-    assert kwargs["min_p"] == 0.05
-    assert kwargs["presence_penalty"] == 0.4
+    assert kwargs["temperature"] == 0.9
+    assert kwargs["top_p"] == 1.0
+    assert kwargs["min_p"] == 0.0
+    assert kwargs["presence_penalty"] == 0.2
+    assert kwargs["dry_multiplier"] == 0.8
+    assert kwargs["dry_base"] == 1.75
+    assert kwargs["dry_allowed_length"] == 2
 
 
 def test_message_is_delivered_while_run_is_still_running(boundary):
