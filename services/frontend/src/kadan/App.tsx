@@ -277,8 +277,8 @@ export default function App() {
       setStatus(await api<Status>("/status"));
     } catch {
       setStatus({
-        tsuchi: { state: "unavailable", message: "Kadan can’t reach the server right now." },
-        hikari: { state: "unavailable", message: "Kadan can’t reach its AI models right now.", model_id: null },
+        tsuchi: { state: "unavailable", message: "Can't connect to Kadan." },
+        hikari: { state: "unavailable", message: "Can't connect to Kadan.", model_id: null },
       });
     }
   }

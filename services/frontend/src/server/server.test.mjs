@@ -313,12 +313,26 @@ test("abilities use plain names and states for each model's download", () => {
   assert.equal(abilities.toAbility(row("flux.2-klein-4b", null)).state, "not_running");
 });
 
-test("the Home summary explains the server in one sentence", () => {
+test("the AI models summary says how many abilities are ready", () => {
   const list = (...states) => states.map((state) => ({ state }));
-  assert.equal(abilities.overallStatus(list("ready", "ready"), true).title, "Everything is ready");
-  assert.equal(plain(abilities.overallStatus(list("ready", "downloading"), true)).tone, "busy");
-  assert.match(abilities.overallStatus(list("ready", "needs_download"), true).detail, /1 of 2/);
-  assert.equal(abilities.overallStatus(list("ready"), false).tone, "error");
+  assert.equal(abilities.modelsSummary(list("ready", "ready")).title, "Everything is ready");
+  assert.equal(abilities.modelsSummary(list("ready", "ready")).tone, "ok");
+  assert.equal(abilities.modelsSummary(list("ready", "downloading")).tone, "busy");
+  assert.equal(abilities.modelsSummary(list("waiting")).title, "Downloading…");
+  const missing = abilities.modelsSummary(list("ready", "needs_download"));
+  assert.equal(missing.tone, "warn");
+  assert.match(missing.detail, /1 of 2 abilities ready/);
+});
+
+test("old /server addresses for moved pages open the matching Settings section", () => {
+  const sections = load("../kadan/settings/sections.ts");
+  const moved = load("./movedToSettings.ts", { "../kadan/settings/sections": sections });
+  assert.equal(moved.movedSection("/server/models"), "ai-models");
+  assert.equal(moved.movedSection("/server/models/extra"), "ai-models");
+  assert.equal(moved.movedSection("/server"), null);
+  assert.equal(moved.movedSection("/server/agent/memories"), null);
+  assert.equal(moved.movedSection("/server/toString"), null);
+  assert.equal(moved.settingsAddress("ai-models"), "/#settings/ai-models");
 });
 
 test("Activity and memory labels avoid technical terms", () => {

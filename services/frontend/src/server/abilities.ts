@@ -4,7 +4,7 @@ import type { StatusTone } from "../kadan/ui";
 
 /** What each AI model lets Kadan do, in the words a person would use. */
 export const ABILITY_TEXT: Record<string, { name: string; description: string }> = {
-  "inkling-2-mini": { name: "Chat & thinking", description: "Writes replies, works on coding threads and makes decisions." },
+  "inkling-2-mini": { name: "Chat & thinking", description: "Writes replies, works on tasks and makes decisions." },
   "flux.2-klein-4b": { name: "Images", description: "Creates and edits pictures, including pets." },
   "qwen3-asr-1.7b": { name: "Dictation", description: "Turns what you say into text." },
   "qwen-tts-1.7b-custom": { name: "Reading aloud", description: "Speaks text in a natural voice." },
@@ -73,18 +73,15 @@ export const STATE_TONE: Record<AbilityState, StatusTone> = {
   not_running: "problem",
 };
 
-/** One sentence about the whole server, for the top of Home. */
-export function overallStatus(abilities: Ability[], storageReady: boolean): { tone: "ok" | "warn" | "busy" | "error"; title: string; detail: string } {
+/** The one status line at the top of AI models in Settings. */
+export function modelsSummary(abilities: Ability[]): { tone: StatusTone; title: string; detail: string } {
   const ready = abilities.filter((ability) => ability.state === "ready").length;
-  const busy = abilities.some((ability) => ability.state === "downloading" || ability.state === "waiting");
-  if (!storageReady) {
-    return { tone: "error", title: "Kadan can’t reach its storage", detail: "Your agent can’t save or load anything right now. Restart Kadan from Settings; if it keeps happening, check Logs there." };
-  }
+  const count = `${ready} of ${abilities.length} abilities ready.`;
   if (abilities.length && ready === abilities.length) {
-    return { tone: "ok", title: "Everything is ready", detail: "Your agent can chat, create images, listen and read aloud." };
+    return { tone: "ok", title: "Everything is ready", detail: "Your agent can chat, make images, listen and read aloud." };
   }
-  if (busy) {
-    return { tone: "busy", title: "Getting ready", detail: `${ready} of ${abilities.length} abilities are ready. Downloads continue in the background.` };
+  if (abilities.some((ability) => ability.state === "downloading" || ability.state === "waiting")) {
+    return { tone: "busy", title: "Downloading…", detail: `${count} You can keep using Kadan.` };
   }
-  return { tone: "warn", title: "Some abilities need setting up", detail: `${ready} of ${abilities.length} abilities are ready. Download the rest from AI models.` };
+  return { tone: "warn", title: "Some abilities need a download", detail: count };
 }
