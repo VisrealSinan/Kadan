@@ -344,7 +344,7 @@ test("This computer summarizes Kadan's services in one line", () => {
   assert.equal(page.hostSummary(status(true, "running", "running", "running")).label, "Running on this computer");
   assert.equal(page.hostSummary(status(true, "running", "starting", "stopped")).label, "Starting…");
   assert.equal(page.hostSummary(status(false, "stopped", "stopped", "stopped")).label, "Stopped");
-  assert.equal(page.hostSummary(status(true, "running", "error", "running")).tone, "error");
+  assert.equal(page.hostSummary(status(true, "running", "error", "running")).tone, "problem");
 });
 
 test("Kadan names where it runs in plain words", () => {

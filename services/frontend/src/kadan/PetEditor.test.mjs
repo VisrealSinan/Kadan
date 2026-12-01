@@ -78,6 +78,8 @@ async function editor(t, jobs = []) {
     "./uuid": { randomUuid: () => `import-${++uuid}` },
     "./problem": problem,
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./api": {
       async upgradePet(key, id, body) {
         requests.push({ key, id, body });
@@ -121,7 +123,7 @@ async function editor(t, jobs = []) {
   }
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
   const find = predicate => elements().find(predicate);
   const button = label => find(node => node.type === "button" && node.props.children === label);

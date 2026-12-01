@@ -3,6 +3,7 @@ import { Egg, FileArchive, FolderOpen, Plus, Sparkles, Upload, Wrench, X } from 
 import { agentPath, api, ApiError, upgradePet } from "./api";
 import { retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
+import { Notice, StatusPill, type StatusTone } from "./ui";
 import Pet, { agentPet } from "./Pet.tsx";
 import { petSheet, usePetImage } from "./PetContext";
 import PetStage, { animationLabel } from "./PetStage";
@@ -15,6 +16,10 @@ import { canUpgradePet, creationRequest, parsePendingCreation, type CreationRequ
 const statuses: Record<PetJob["status"], string> = {
   queued: "Queued", running: "Creating", cancelling: "Cancelling", cancelled: "Cancelled",
   interrupted: "Interrupted", failed: "Failed", ready: "Ready to preview",
+};
+const statusTones: Record<PetJob["status"], StatusTone> = {
+  queued: "busy", running: "busy", cancelling: "busy", cancelled: "muted",
+  interrupted: "warn", failed: "problem", ready: "ok",
 };
 const active = (job: PetJob) => ["queued", "running", "cancelling"].includes(job.status);
 const NEW = "new";
@@ -441,10 +446,10 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
   const newPanel = (
     <section className="pet-panel" aria-labelledby="pet-new-title">
       <h3 id="pet-new-title">New pet</h3>
-      <div className="tabs" role="tablist" aria-label="How to add a pet">
-        <button type="button" role="tab" aria-selected={newTab === "describe"} className={newTab === "describe" ? "active" : ""}
+      <div className="choice" role="tablist" aria-label="How to add a pet">
+        <button type="button" role="tab" aria-selected={newTab === "describe"} className={newTab === "describe" ? "selected" : ""}
           onClick={() => { setNewTab("describe"); setError(""); }}><Sparkles size={14} /> Describe</button>
-        <button type="button" role="tab" aria-selected={newTab === "import"} className={newTab === "import" ? "active" : ""}
+        <button type="button" role="tab" aria-selected={newTab === "import"} className={newTab === "import" ? "selected" : ""}
           onClick={() => { setNewTab("import"); setError(""); }}><Upload size={14} /> Import</button>
       </div>
       {newTab === "describe" ? <form className="pet-form" onSubmit={create}>
@@ -453,7 +458,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
           placeholder="Who is this pet, and how should it be drawn?"
           onChange={(event) => setPrompt(event.target.value)} />
         <div className="pet-ideas" aria-label="Ideas">
-          {ideas.map((idea) => <button key={idea} type="button" className="chip" onClick={() => setPrompt(idea)}>{idea}</button>)}
+          {ideas.map((idea) => <button key={idea} type="button" className="button" onClick={() => setPrompt(idea)}>{idea}</button>)}
         </div>
         <p className="field-hint">
           Kadan draws a reference portrait and 11 animation and look strips in the background. You can close this window; your current pet stays in use until you choose the new one.
@@ -520,7 +525,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     <section className="pet-panel" aria-labelledby="pet-default-title">
       <div className="pet-panel-head">
         <h3 id="pet-default-title">Default pet</h3>
-        <span className={`pet-badge ${selected ? "" : "in-use"}`}>{selected ? "Default" : "In use"}</span>
+        <StatusPill tone={selected ? "muted" : "ok"}>{selected ? "Default" : "In use"}</StatusPill>
       </div>
       <p className="pet-description">Kadan’s built-in animated pet, ready with every animation and look direction.</p>
       <PetStage sheet={defaultPet} />
@@ -539,8 +544,10 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       <section className="pet-panel" aria-labelledby="pet-candidate-title">
         <div className="pet-panel-head">
           <h3 id="pet-candidate-title">{title}</h3>
-          <span className={`pet-badge ${inUse ? "in-use" : candidate.status}`} role="status">
-            {inUse ? "In use" : statuses[candidate.status]}
+          <span role="status">
+            <StatusPill tone={inUse ? "ok" : statusTones[candidate.status]}>
+              {inUse ? "In use" : statuses[candidate.status]}
+            </StatusPill>
           </span>
         </div>
         {detail && <p className="pet-description">{detail}</p>}
@@ -658,10 +665,10 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
         </nav>
         <div className="pet-main">
           {!importErrorInline && <ProblemMessage error={error} retrying={busy} />}
-          {revisionPending && <div className="banner" role="status">
+          {revisionPending && <Notice tone="warning"
+            actions={<button disabled={busy} onClick={() => void submitRevision()}>Retry confirmation</button>}>
             Checking whether the request was saved.
-            <button disabled={busy} onClick={() => void submitRevision()}>Retry confirmation</button>
-          </div>}
+          </Notice>}
           <ProblemMessage error={selectionError} onRetry={() => void refreshSelection()} retrying={busy} />
           <ProblemMessage error={pollError} onRetry={() => void refresh()} />
           {view === NEW ? newPanel

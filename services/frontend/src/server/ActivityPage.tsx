@@ -2,7 +2,8 @@ import { useState } from "react";
 import type { RequestRecord, RequestsResponse } from "../hikari/api/generated/types.gen";
 import ProblemMessage from "../kadan/ProblemMessage";
 import { usePoll } from "./api";
-import { PageHeader, StatusPill } from "./common";
+import { PageHeader } from "./common";
+import { EmptyState, Loading, StatusPill, type StatusTone } from "../kadan/ui";
 
 /** What each kind of request did, in plain words. */
 export const REQUEST_LABEL: Record<RequestRecord["type"], string> = {
@@ -13,8 +14,8 @@ export const REQUEST_LABEL: Record<RequestRecord["type"], string> = {
   Decision: "Decision",
 };
 
-export function requestOutcome(request: Pick<RequestRecord, "status">): { tone: "ok" | "warn" | "error"; label: string } {
-  if (request.status >= 500) return { tone: "error", label: "Failed" };
+export function requestOutcome(request: Pick<RequestRecord, "status">): { tone: StatusTone; label: string } {
+  if (request.status >= 500) return { tone: "problem", label: "Failed" };
   if (request.status >= 400) return { tone: "warn", label: "Couldn’t run" };
   return { tone: "ok", label: "Done" };
 }
@@ -59,7 +60,7 @@ export default function ActivityPage() {
   return (
     <div className="srv-page">
       <PageHeader title="Activity" description="What the AI models on this computer have worked on recently. Kadan keeps a short history while it runs." />
-      <div className="srv-filters" role="group" aria-label="Show">
+      <div className="choice" role="group" aria-label="Show">
         {(["", "LLM", "Image", "STT", "TTS", "Decision"] as const).map((value) => (
           <button key={value} className={type === value ? "selected" : ""} aria-pressed={type === value}
             onClick={() => { setType(value); setOffset(0); setOpen(null); }}>
@@ -68,8 +69,8 @@ export default function ActivityPage() {
         ))}
       </div>
       <ProblemMessage error={error} onRetry={reload} />
-      {!data && !error && <p className="srv-loading">Loading activity…</p>}
-      {data && data.requests.length === 0 && <p className="srv-empty">Nothing yet. Activity shows up here as your agent works.</p>}
+      {!data && !error && <Loading>Loading activity…</Loading>}
+      {data && data.requests.length === 0 && <EmptyState>Nothing yet. Activity shows up here as your agent works.</EmptyState>}
       {data && data.requests.length > 0 && (
         <ul className="srv-activity">
           {data.requests.map((request) => {

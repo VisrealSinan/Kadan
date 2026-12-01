@@ -28,6 +28,7 @@ import ModelPicker from "./ModelPicker";
 import { retryable, SOMETHING_WENT_WRONG } from "./problem";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
+import { Loading, Notice, StatusPill } from "./ui";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
   coalesceWorkActivity,
@@ -56,6 +57,7 @@ import {
   respondWorkPendingRequest,
   sendWorkMessage,
   updateWorkThread,
+  runStatusTone,
   workStatusLabel,
   type WorkActivityItem,
   type WorkHarness,
@@ -164,7 +166,7 @@ function PendingCard({
     >
       <div className="work-pending-head">
         <strong>{request.title || (isApproval ? "Approval needed" : "Question")}</strong>
-        {request.tool_name && <span className="work-pill">{request.tool_name}</span>}
+        {request.tool_name && <StatusPill>{request.tool_name}</StatusPill>}
       </div>
       <p className="work-pending-prompt">{request.prompt}</p>
       {isApproval ? (
@@ -276,9 +278,9 @@ function ActivityRow({ item, isLive = false }: { item: WorkActivityItem; isLive?
           <div className="work-item-meta">
             {steered && <span>Sent as a live update</span>}
             {imageCount > 0 && (
-              <span className="work-pill">
+              <StatusPill>
                 {imageCount} {imageCount === 1 ? "image" : "images"}
-              </span>
+              </StatusPill>
             )}
           </div>
         )}
@@ -305,7 +307,7 @@ function ActivityRow({ item, isLive = false }: { item: WorkActivityItem; isLive?
           <span className="work-step-label">
             {item.kind === "tool_call" ? "Running" : "Finished"} <code>{toolName}</code>
           </span>
-          {isError && <span className="work-pill error">Failed</span>}
+          {isError && <StatusPill tone="problem">Failed</StatusPill>}
           {item.text && <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />}
         </summary>
         {item.text && <pre className="work-code-block">{item.text}</pre>}
@@ -319,7 +321,7 @@ function ActivityRow({ item, isLive = false }: { item: WorkActivityItem; isLive?
       <div className="work-item work-item-step work-item-file">
         <FileCode2 size={13} aria-hidden="true" />
         <span className="work-file-path">{filePath}</span>
-        <span className={`work-pill change-${changeType}`}>{changeType}</span>
+        <StatusPill tone={changeType === "deleted" ? "problem" : changeType === "added" || changeType === "created" ? "ok" : "muted"}>{changeType}</StatusPill>
       </div>
     );
   }
@@ -767,20 +769,13 @@ export default function WorkThreadView({
 
   if (!isNew && loading && !detail) {
     return (
-      <div className="center-empty" role="status">
-        <span className="sr-only">Loading work thread</span>
-        <span className="loader" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-      </div>
+      <Loading fill>Loading work thread…</Loading>
     );
   }
 
   if (!isNew && !detail) {
     return (
-      <div className="center-empty">
+      <div className="center-stage">
         <h2>Can't open this task</h2>
         <ProblemMessage error={error || SOMETHING_WENT_WRONG} about={{ item: "task" }} onRetry={error ? undefined : () => void load(true)} />
       </div>
@@ -875,25 +870,23 @@ export default function WorkThreadView({
       )}
 
       {targetMachineOffline && (
-        <div className="work-composer-notice is-offline" role="status">
-          <AlertCircle size={15} aria-hidden="true" />
-          <span>
-            {targetMachineName || "This computer"} is offline. Open Kadan on{" "}
-            {targetMachineName || "that computer"} to {isNew ? "start" : "continue"} work there.
-          </span>
-        </div>
+        <Notice>
+          {targetMachineName || "This computer"} is offline. Open Kadan on{" "}
+          {targetMachineName || "that computer"} to {isNew ? "start" : "continue"} work there.
+        </Notice>
       )}
 
       {unavailableHarnessNotice && (
-        <div className="work-composer-notice is-warn" role="status">
-          <AlertCircle size={15} aria-hidden="true" />
-          <span>{unavailableHarnessNotice}</span>
-          {onOpenSettings && (
-            <button type="button" className="work-notice-link" onClick={onOpenSettings}>
+        <Notice
+          tone="warning"
+          actions={onOpenSettings && (
+            <button type="button" onClick={onOpenSettings}>
               Open settings
             </button>
           )}
-        </div>
+        >
+          {unavailableHarnessNotice}
+        </Notice>
       )}
 
       <div className={`work-composer ${active ? "is-running" : ""} ${sendBlocked ? "is-blocked" : ""}`}>
@@ -1197,20 +1190,17 @@ export default function WorkThreadView({
               </span>
             )}
             {startedByLabel && (
-              <span className="work-status-badge work-origin-badge">
+              <StatusPill>
                 <Bot size={12} aria-hidden="true" />
                 Started by {startedByLabel}
-              </span>
+              </StatusPill>
             )}
-            <span className={`work-status-badge status-${thread.run_status}`}>
-              {isThreadActive(thread.run_status) && <span className="work-status-pulse" aria-hidden="true" />}
-              {workStatusLabel(thread.run_status)}
-            </span>
+            <StatusPill tone={runStatusTone(thread.run_status)}>{workStatusLabel(thread.run_status)}</StatusPill>
             {thread.bucket === "snoozed" && thread.snoozed_until && (
-              <span className="work-status-badge">
+              <StatusPill>
                 <AlarmClock size={12} />
                 Snoozed · {formatSnoozeLabel(thread.snoozed_until)}
-              </span>
+              </StatusPill>
             )}
           </div>
 
@@ -1274,7 +1264,7 @@ export default function WorkThreadView({
 
             {thread.bucket === "settled" ? (
               <button
-                className="work-header-pill"
+                className="button"
                 disabled={busy}
                 title="Move back to your active threads"
                 onClick={() => void handleOrganize("unsettle")}

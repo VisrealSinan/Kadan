@@ -114,7 +114,7 @@ export default function AgentCard({
           ) : null,
           onDelete ? <hr key="divider" className="agent-card-divider" /> : null,
           onDelete ? (
-            <button key="delete" className="danger-button" disabled={agentDisabled} title={`Delete ${agentName}`} onClick={() => onDelete()}>
+            <button key="delete" className="button danger" disabled={agentDisabled} title={`Delete ${agentName}`} onClick={() => onDelete()}>
               <Trash2 size={18} />
               Delete agent
             </button>

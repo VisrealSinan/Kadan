@@ -40,6 +40,7 @@ import { ItemIcon, contentUrl } from "./SpaceIcon";
 import ConfirmDialog from "./ConfirmDialog";
 import { isRetryable, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
+import { EmptyState, Loading, Notice } from "./ui";
 import type { SpaceItem } from "./types";
 
 interface Props {
@@ -420,7 +421,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
               </label>
               {!inTrash && (
                 <div className="space-create" ref={createBox}>
-                  <button className="space-create-button" aria-haspopup="menu" aria-expanded={createOpen}
+                  <button className="primary" aria-haspopup="menu" aria-expanded={createOpen}
                     onClick={() => setCreateOpen(!createOpen)}>
                     Create <ChevronDown size={15} />
                   </button>
@@ -444,10 +445,10 @@ export default function SpaceLibrary({ agentKey }: Props) {
             {!inTrash && (
               <div className="space-toolbar">
                 {section === "items" && (
-                  <div className="space-tabs" role="tablist" aria-label="Item type">
+                  <div className="choice space-tabs" role="tablist" aria-label="Item type">
                     {SPACE_TABS.filter((entry) => entry.id !== "pinned").map((entry) => (
                       <button key={entry.id} role="tab" aria-selected={tab === entry.id}
-                        className={tab === entry.id ? "active" : ""} onClick={() => setTab(entry.id)}>
+                        className={tab === entry.id ? "selected" : ""} onClick={() => setTab(entry.id)}>
                         {entry.label}
                       </button>
                     ))}
@@ -464,25 +465,23 @@ export default function SpaceLibrary({ agentKey }: Props) {
             <ProblemMessage error={error}
               onRetry={isRetryable(error) ? undefined : () => setRevision((n) => n + 1)}
               onDismiss={() => setError("")} />
-            {notice && <p className="plugin-notice" role="status">{notice}</p>}
-            {uploading > 0 && <p className="plugin-notice" role="status">Uploading {uploading} file{uploading === 1 ? "" : "s"}…</p>}
+            {notice && <Notice tone="success">{notice}</Notice>}
+            {uploading > 0 && <Loading>Uploading {uploading} file{uploading === 1 ? "" : "s"}…</Loading>}
             {inTrash && rows.length > 0 && (
               <p className="field-hint">Items in trash can be restored. A page or file inside a trashed folder comes back once its folder is restored.</p>
             )}
             {loading && !items.length && !trashed.length ? (
-              <p className="page-empty" role="status">Loading Space…</p>
+              <Loading>Loading Space…</Loading>
             ) : rows.length === 0 ? (
-              <div className="space-empty">
-                {inTrash ? <Trash2 size={22} /> : <FileText size={22} />}
-                <p>{query.trim() ? `Nothing matches “${query.trim()}”.`
+              <EmptyState action={!inTrash && section === "items" && !query.trim() && (
+                <button className="primary" onClick={() => void createPage()}><Plus size={15} />New page</button>
+              )}>
+                {query.trim() ? `Nothing matches “${query.trim()}”.`
                   : inTrash ? "Trash is empty."
                     : section === "pinned" ? "Pin items to keep them here."
                       : folder ? "This folder is empty."
-                        : "Pages, slides and files you or your agent save appear here."}</p>
-                {!inTrash && section === "items" && !query.trim() && (
-                  <button className="primary" onClick={() => void createPage()}><Plus size={15} />New page</button>
-                )}
-              </div>
+                        : "Pages, slides and files you or your agent save appear here."}
+              </EmptyState>
             ) : layout === "grid" && !inTrash ? (
               <div className="item-grid">
                 {rows.map((item) => (

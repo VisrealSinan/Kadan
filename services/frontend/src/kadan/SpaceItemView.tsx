@@ -5,6 +5,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import Markdown from "./Markdown";
 import { retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
+import { EmptyState, Loading } from "./ui";
 import { childrenOf, folderTrail, formatSize, itemDate, TYPE_LABEL } from "./spaceItems";
 import { ItemIcon, contentUrl } from "./SpaceIcon";
 import type { SpaceItem, SpacePageContent, SpaceSlides } from "./types";
@@ -65,7 +66,7 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
   if (!page) {
     return error ? (
       <ProblemMessage error={error} about={{ item: "page" }} onRetry={() => setAttempt((n) => n + 1)} />
-    ) : <p className="page-empty" role="status">Opening page…</p>;
+    ) : <Loading>Opening page…</Loading>;
   }
   if (editing) {
     const dirty = title !== page.title || markdown !== page.markdown;
@@ -151,8 +152,8 @@ function SlidesView({ agentKey, item }: { agentKey: string; item: SpaceItem }) {
     return () => document.removeEventListener("keydown", keys);
   }, [deck]);
   if (error) return <ProblemMessage error={error} about={{ item: "slide deck" }} onRetry={() => setAttempt((n) => n + 1)} />;
-  if (!deck) return <p className="page-empty" role="status">Opening slides…</p>;
-  if (!deck.slides.length) return <p className="page-empty">This deck has no slides yet.</p>;
+  if (!deck) return <Loading>Opening slides…</Loading>;
+  if (!deck.slides.length) return <EmptyState>This deck has no slides yet.</EmptyState>;
   const slide = deck.slides[Math.min(index, deck.slides.length - 1)];
   return (
     <div className="slides-view">

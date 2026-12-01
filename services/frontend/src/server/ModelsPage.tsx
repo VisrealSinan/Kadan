@@ -15,7 +15,8 @@ import {
 import { modelName, modelSize, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
 import { formatBytes } from "./api";
 import ProblemMessage from "../kadan/ProblemMessage";
-import { PageHeader, StatusPill } from "./common";
+import { PageHeader } from "./common";
+import { Loading, StatusPill } from "../kadan/ui";
 import { useModels } from "./useModels";
 
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -92,7 +93,7 @@ export default function ModelsPage() {
   const failure = models.actionError || models.error;
   const problem = (
     <>
-      <ProblemMessage className="srv-banner" error={failure} onRetry={models.reload} retrying={models.submitting} />
+      <ProblemMessage error={failure} onRetry={models.reload} retrying={models.submitting} />
       {Boolean(failure) && models.needsRefresh && (
         <p className="field-hint">Some downloads may have started.</p>
       )}
@@ -111,7 +112,7 @@ export default function ModelsPage() {
         )}
       />
       {!confirm && problem}
-      {!rows && !models.error && <p className="srv-loading">Loading AI models…</p>}
+      {!rows && !models.error && <Loading>Loading AI models…</Loading>}
 
       {rows && (
         <section className="srv-card">

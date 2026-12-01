@@ -41,7 +41,7 @@ test("the agent card shows Call as disabled Coming soon, then Rename, Persona, E
   const buttons = children.filter(child => child.type === "button");
   assert.deepEqual(buttons.map(button => button.props.children[1]), ["Rename", "Persona", "Edit pet", "Delete agent"]);
   assert.ok(buttons.every(button => button.props.disabled !== true));
-  assert.equal(buttons[3].props.className, "danger-button");
+  assert.equal(buttons[3].props.className, "button danger");
   buttons.forEach(button => button.props.onClick());
   assert.deepEqual(renames, [[]]);
   assert.deepEqual(personas, [[]]);

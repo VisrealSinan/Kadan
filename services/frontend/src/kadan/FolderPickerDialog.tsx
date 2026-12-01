@@ -83,7 +83,7 @@ export default function FolderPickerDialog({
   return (
     <dialog
       ref={dialog}
-      className="rename-agent folder-picker-dialog"
+      className="form-dialog folder-picker-dialog"
       aria-labelledby="folder-picker-title"
       onCancel={(event) => {
         event.preventDefault();

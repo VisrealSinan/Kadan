@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Palette } from "lucide-react";
 import PetAvatar from "./PetAvatar";
+import { busyLabel } from "./confirmLabels";
 import ProblemMessage from "./ProblemMessage";
 import { usePetRefSheet } from "./PetContext";
 import { saveProfile, USER_SEED, type UserProfile } from "./profile";
@@ -92,7 +93,7 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onReload, o
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={close}>Cancel</button>
           <button className="primary" disabled={busy || stale || !name.trim()}>
-            {busy ? "Waiting…" : "Save"}
+            {busy ? busyLabel("Save") : "Save"}
           </button>
         </div>
       </form>

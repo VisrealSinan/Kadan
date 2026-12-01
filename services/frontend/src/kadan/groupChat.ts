@@ -1,4 +1,5 @@
 import type { PetRef } from "./profile";
+import type { StatusTone } from "./ui";
 
 export type GroupChatParticipantKind = "kadan_agent" | "external_agent";
 export type GroupChatSenderKind = "user" | "kadan_agent" | "external_agent";
@@ -214,7 +215,7 @@ export function resolveTaggedParticipantIds(
 
 export function participantStatusBadge(
   participant: Pick<GroupChatParticipant, "push_status" | "last_seen_at">,
-): { label: string; tone: "ok" | "warn" | "error" | "muted" } {
+): { label: string; tone: StatusTone } {
   switch (participant.push_status) {
     case "built_in":
       return { label: "Built-in agent", tone: "ok" };
@@ -225,7 +226,7 @@ export function participantStatusBadge(
     case "expired":
       return { label: "Needs to reconnect", tone: "warn" };
     case "error":
-      return { label: "Can’t reach agent", tone: "error" };
+      return { label: "Can’t reach agent", tone: "problem" };
     case "revoked":
       return { label: "Revoked", tone: "muted" };
     case "idle":

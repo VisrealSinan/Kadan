@@ -709,12 +709,12 @@ export default function Sidebar(props: Props) {
       </nav>
 
       <div className="sidebar-mode-bar">
-        <div className="sidebar-mode-toggle" role="tablist" aria-label="Threads and routines">
+        <div className="choice sidebar-mode-choice" role="tablist" aria-label="Threads and routines">
           <button
             type="button"
             role="tab"
             aria-selected={activeMode === "threads"}
-            className={`sidebar-mode-btn ${activeMode === "threads" ? "selected" : ""}`}
+            className={activeMode === "threads" ? "selected" : ""}
             onClick={() => selectMode("threads")}
           >
             Threads
@@ -723,7 +723,7 @@ export default function Sidebar(props: Props) {
             type="button"
             role="tab"
             aria-selected={activeMode === "routines"}
-            className={`sidebar-mode-btn ${activeMode === "routines" ? "selected" : ""}`}
+            className={activeMode === "routines" ? "selected" : ""}
             onClick={() => selectMode("routines")}
           >
             <span>Routines</span>

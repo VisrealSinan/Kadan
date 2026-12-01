@@ -14,6 +14,8 @@ const modules = {
   "./AttachmentPicker": "export default function AttachmentPicker() {}",
   "./voiceInput": "export const microphoneUnavailable = () => null; export class VoiceInput {}",
   "./ProblemMessage": "export default function ProblemMessage() {}",
+  "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+  "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
   "./problem": "export class PlainError extends Error {}",
 };
 const composerUrl = new URL("./Composer.tsx", import.meta.url).href;
@@ -52,7 +54,7 @@ function compose(overrides = {}) {
 }
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children].flat(Infinity).flatMap(elements)];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(elements)];
 }
 const find = (tree, type) => elements(tree).find(node => node.type === type);
 const prompt = tree => elements(tree).find(node => node.props?.className === "plan-prompt");

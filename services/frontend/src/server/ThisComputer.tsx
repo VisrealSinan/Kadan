@@ -15,19 +15,19 @@ import {
 } from "../kadan/desktop";
 import { retryable } from "../kadan/problem";
 import ProblemMessage, { ProblemDetails } from "../kadan/ProblemMessage";
-import { StatusPill } from "./common";
+import { Loading, StatusPill, type StatusTone } from "../kadan/ui";
 
-const PHASE: Record<HostService["phase"], { tone: "ok" | "busy" | "muted" | "error"; label: string }> = {
+const PHASE: Record<HostService["phase"], { tone: StatusTone; label: string }> = {
   running: { tone: "ok", label: "Running" },
   starting: { tone: "busy", label: "Starting" },
   stopped: { tone: "muted", label: "Stopped" },
-  error: { tone: "error", label: "Problem" },
+  error: { tone: "problem", label: "Problem" },
 };
 
 /** One line for the whole computer: running, starting, stopped or in trouble. */
-export function hostSummary(status: HostStatus["status"]): { tone: "ok" | "busy" | "muted" | "error"; label: string } {
+export function hostSummary(status: HostStatus["status"]): { tone: StatusTone; label: string } {
   const phases = status.services.map((service) => service.phase);
-  if (phases.includes("error")) return { tone: "error", label: "Something needs attention" };
+  if (phases.includes("error")) return { tone: "problem", label: "Something needs attention" };
   if (phases.includes("starting")) return { tone: "busy", label: "Starting…" };
   if (status.running && phases.every((phase) => phase === "running")) return { tone: "ok", label: "Running on this computer" };
   if (!status.running) return { tone: "muted", label: "Stopped" };
@@ -55,7 +55,7 @@ function Logs() {
         </span>
       </summary>
       <div className="srv-advanced-body">
-        <div className="srv-filters" role="group" aria-label="Show logs from">
+        <div className="choice" role="group" aria-label="Show logs from">
           {[["", "Everything"], ["api", "Main service"], ["runner", "Agent"], ["worker", "AI models"]].map(([value, label]) => (
             <button key={value} className={service === value ? "selected" : ""} aria-pressed={service === value}
               onClick={() => setService(value)}>{label}</button>
@@ -184,7 +184,7 @@ export default function ThisComputer() {
   if (!host) {
     return error
       ? <ProblemMessage error={error} onRetry={() => setRefresh((value) => value + 1)} />
-      : <p className="srv-loading">Checking this computer…</p>;
+      : <Loading>Checking this computer…</Loading>;
   }
 
   if (host.mode === "connect") {
@@ -236,7 +236,7 @@ export default function ThisComputer() {
         </ul>
         <div className="form-actions srv-editor-actions">
           {host.status.running ? (
-            <button className="danger-button" disabled={busy} onClick={() => void act(stopHost)}>
+            <button className="button danger" disabled={busy} onClick={() => void act(stopHost)}>
               <Square size={14} />
               Stop Kadan’s services
             </button>

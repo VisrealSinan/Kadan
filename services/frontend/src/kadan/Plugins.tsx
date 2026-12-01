@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Check, Plus, Search } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Plus, Search } from "lucide-react";
 import { api } from "./api";
 import ConfirmDialog from "./ConfirmDialog";
+import { busyLabel } from "./confirmLabels";
 import PluginIcon from "./PluginIcon";
 import { isRetryable, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
+import { EmptyState, Loading, Notice, StatusPill } from "./ui";
 import {
   statusLabel,
+  statusTone,
   T3_TOOL_GROUPS,
   toggleGroupTools,
   type McpConnectResponse,
@@ -254,7 +257,7 @@ export default function Plugins({ agentName }: Props) {
   const messages = (
     <>
       <ProblemMessage error={error} onRetry={isRetryable(error) ? undefined : () => void refresh()} retrying={busy || loading} />
-      {notice && <p className="plugin-notice" role="status">{notice}</p>}
+      {notice && <Notice tone="success">{notice}</Notice>}
       {pendingAuthUrl && !manualCallback && (
         <a className="text-link" href={pendingAuthUrl} target="_blank" rel="noreferrer">
           Open the approval page again <ArrowUpRight size={14} />
@@ -286,7 +289,7 @@ export default function Plugins({ agentName }: Props) {
           </p>
           <div className="form-actions">
             <button className="primary" disabled={busy || !callbackUrl.trim()}>
-              {busy ? "Finishing…" : "Finish sign-in"}
+              {busy ? busyLabel("Sign in") : "Finish sign-in"}
             </button>
           </div>
         </form>
@@ -375,7 +378,7 @@ export default function Plugins({ agentName }: Props) {
           <div className="page-inner narrow">
             {back}
             {messages}
-            <p className="page-empty">{loading ? "Loading plugin…" : "This plugin was removed."}</p>
+            {loading ? <Loading>Loading plugin…</Loading> : <EmptyState>This plugin was removed.</EmptyState>}
           </div>
         </section>
       );
@@ -392,7 +395,7 @@ export default function Plugins({ agentName }: Props) {
               <h1 id="plugin-title">{server.name}</h1>
               <p>{t3 ? T3_DESCRIPTION : server.url}</p>
             </div>
-            <span className={`plugin-badge ${server.enabled ? server.status : "paused"}`}>{statusLabel(server)}</span>
+            <StatusPill tone={statusTone(server)}>{statusLabel(server)}</StatusPill>
           </header>
           {messages}
           {!pendingAuthUrl && server.status_error && (
@@ -423,7 +426,7 @@ export default function Plugins({ agentName }: Props) {
                 return `Signed out of ${server.name}.`;
               })}>Sign out</button>
             )}
-            <button className="danger" disabled={busy} onClick={() => setConfirmRemove(server)}>Remove</button>
+            <button className="button danger" disabled={busy} onClick={() => setConfirmRemove(server)}>Remove</button>
           </div>
           {confirmRemove && (
             <ConfirmDialog
@@ -508,7 +511,7 @@ export default function Plugins({ agentName }: Props) {
         {(installed.length > 0 || (loading && !servers.length)) && (
           <>
             <h2 className="page-section-title">Installed</h2>
-            {loading && !servers.length ? <p className="page-empty">Loading plugins…</p> : (
+            {loading && !servers.length ? <Loading>Loading plugins…</Loading> : (
               <div className="plugin-grid">
                 {installed.map((server) => (
                   <button key={server.id} className="plugin-card" onClick={() => open({ name: "server", id: server.id })}>
@@ -517,10 +520,7 @@ export default function Plugins({ agentName }: Props) {
                       <strong>{server.name}</strong>
                       <span>{server.preset === "t3_code" ? T3_DESCRIPTION : `${server.tools.length} tools`}</span>
                     </span>
-                    <span className={`plugin-badge ${server.enabled ? server.status : "paused"}`}>
-                      {server.enabled && server.status === "connected" && <Check size={12} />}
-                      {statusLabel(server)}
-                    </span>
+                    <StatusPill tone={statusTone(server)}>{statusLabel(server)}</StatusPill>
                   </button>
                 ))}
               </div>
@@ -528,7 +528,7 @@ export default function Plugins({ agentName }: Props) {
           </>
         )}
         <h2 className="page-section-title">Available</h2>
-        {catalog.length === 0 ? <p className="page-empty">No plugins match “{query}”.</p> : (
+        {catalog.length === 0 ? <EmptyState>No plugins match “{query}”.</EmptyState> : (
           <div className="plugin-grid">
             {catalog.map((entry) => (
               <button key={entry.preset} className="plugin-card" onClick={() => open({ name: "setup", preset: entry.preset })}>

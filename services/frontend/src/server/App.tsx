@@ -5,6 +5,7 @@ import PetAvatar from "../kadan/PetAvatar";
 import { PetContext, useAgentPet } from "../kadan/PetContext";
 import { agentHue } from "../kadan/pet";
 import ProblemMessage from "../kadan/ProblemMessage";
+import { Loading } from "../kadan/ui";
 import type { PetJob } from "../kadan/types";
 import { getJson, kadanPath, type Agent } from "./api";
 import ActivityPage from "./ActivityPage";
@@ -93,7 +94,7 @@ export default function ServerApp() {
           <Routes>
             <Route index element={<HomePage agent={agent} />} />
             <Route path="models" element={<ModelsPage />} />
-            <Route path="agent/*" element={agent ? <AgentPage agent={agent} /> : <p className="srv-loading">Loading your agent…</p>} />
+            <Route path="agent/*" element={agent ? <AgentPage agent={agent} /> : <Loading>Loading your agent…</Loading>} />
             <Route path="activity" element={<ActivityPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<HomePage agent={agent} />} />

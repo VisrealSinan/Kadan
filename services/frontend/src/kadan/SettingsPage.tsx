@@ -16,6 +16,7 @@ import FolderPickerDialog from "./FolderPickerDialog";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProviderIcon from "./ProviderIcon";
 import { retryable } from "./problem";
+import { StatusPill } from "./ui";
 import RemoteAccessSettings from "./RemoteAccessSettings";
 import {
   getDesktopWorkComputer,
@@ -365,7 +366,7 @@ export default function SettingsPage({
                 </span>
               </div>
               <div
-                className="work-segmented"
+                className="choice"
                 role="group"
                 aria-label="Default access mode"
               >
@@ -417,11 +418,9 @@ export default function SettingsPage({
                     <div className="settings-row-main">
                       <ProviderIcon harness={harness.id} size={18} />
                       <strong>{harness.display_name}</strong>
-                      <span
-                        className={`work-pill ${isReady ? "ok" : harness.installed ? "warn" : ""}`}
-                      >
+                      <StatusPill tone={isReady ? "ok" : harness.installed ? "warn" : "muted"}>
                         {harnessAuthLabel(harness.auth, harness.installed)}
-                      </span>
+                      </StatusPill>
                     </div>
 
                     <div className="settings-row-actions">

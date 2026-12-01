@@ -47,7 +47,7 @@ export default function AgentPage({ agent }: { agent: Agent }) {
           <p>Everything {agent.name} remembers and has saved.</p>
         </div>
       </header>
-      <nav className="srv-tabs" aria-label={`${agent.name}’s data`}>
+      <nav className="choice" aria-label={`${agent.name}’s data`}>
         {TABS.map(([path, label]) => (
           <button key={path} className={current === path ? "selected" : ""} aria-current={current === path ? "page" : undefined}
             onClick={() => navigate(path ? `/server/agent/${path}` : "/server/agent")}>

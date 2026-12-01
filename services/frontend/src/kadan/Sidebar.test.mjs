@@ -99,13 +99,13 @@ function renderSidebar(overrides = {}, stateOverrides = []) {
 
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  return [node.props?.children].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
 }
 
 test("sidebar opens chat from the agent row at the top of navigation, without multi-chat controls or Tsuchi/Hikari links", () => {

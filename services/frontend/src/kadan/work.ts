@@ -1,4 +1,5 @@
 import { api } from "./api";
+import type { StatusTone } from "./ui";
 
 export type WorkBucket = "default" | "working" | "snoozed" | "settled";
 export type WorkPermissionMode = "ask" | "full_auto";
@@ -318,6 +319,24 @@ export function reasoningPreview(text: string): string {
     if (line) return line;
   }
   return "";
+}
+
+/** The status pill tone for a task or routine run. */
+export function runStatusTone(status: WorkRunStatus): StatusTone {
+  switch (status) {
+    case "preparing":
+    case "queued":
+    case "running":
+      return "busy";
+    case "waiting":
+      return "warn";
+    case "completed":
+      return "ok";
+    case "failed":
+      return "problem";
+    default:
+      return "muted";
+  }
 }
 
 export function workStatusLabel(status: WorkRunStatus): string {

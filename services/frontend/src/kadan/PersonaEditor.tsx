@@ -150,11 +150,11 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
         </header>
 
         <div className="persona-modal-toolbar">
-          <div className="persona-modal-tabs" role="group" aria-label="Editor view">
+          <div className="choice" role="group" aria-label="Editor view">
             <button
               type="button"
               aria-pressed={mode === "write"}
-              className={mode === "write" ? "active" : ""}
+              className={mode === "write" ? "selected" : ""}
               disabled={loading}
               onClick={() => setMode("write")}
             >
@@ -164,7 +164,7 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
             <button
               type="button"
               aria-pressed={mode === "preview"}
-              className={mode === "preview" ? "active" : ""}
+              className={mode === "preview" ? "selected" : ""}
               disabled={loading}
               onClick={() => setMode("preview")}
             >

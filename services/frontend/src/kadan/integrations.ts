@@ -1,3 +1,4 @@
+import type { StatusTone } from "./ui";
 export interface McpToolSummary {
   name: string;
   description: string;
@@ -73,6 +74,13 @@ export function statusLabel(server: McpServer): string {
   if (server.status === "connected") return "Connected";
   if (server.status === "error") return "Needs attention";
   return "Not connected";
+}
+
+export function statusTone(server: McpServer): StatusTone {
+  if (!server.enabled) return "warn";
+  if (server.status === "connected") return "ok";
+  if (server.status === "error") return "problem";
+  return "muted";
 }
 
 export function toggleGroupTools(

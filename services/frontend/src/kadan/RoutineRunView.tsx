@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  AlertCircle,
   ArrowUpRight,
   Bell,
   CalendarClock,
@@ -13,6 +12,8 @@ import {
 import Markdown from "./Markdown";
 import { cantFind, describeProblem, isRetryable, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
+import { EmptyState, Loading, StatusPill } from "./ui";
+import { runStatusTone } from "./work";
 import {
   acknowledgeRoutineRun,
   formatAuditToolName,
@@ -106,7 +107,7 @@ function AuditEntryRow({
           <span className="work-step-label">
             {failed ? `${label} ran into a problem` : `${label} finished`}
           </span>
-          {failed && <span className="work-pill error">Failed</span>}
+          {failed && <StatusPill tone="problem">Failed</StatusPill>}
           <span className="routine-step-time">{timeLabel}</span>
           {text && <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />}
         </summary>
@@ -262,20 +263,13 @@ export default function RoutineRunView({
 
   if (loading) {
     return (
-      <div className="center-empty" role="status">
-        <span className="sr-only">Loading run details</span>
-        <span className="loader" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-      </div>
+      <Loading fill>Loading run details…</Loading>
     );
   }
 
   if (!detail) {
     return (
-      <div className="center-empty">
+      <div className="center-stage">
         <h2>Can't open this run</h2>
         <ProblemMessage error={error || cantFind("run")} about={{ item: "run" }}
           onRetry={() => {
@@ -299,10 +293,7 @@ export default function RoutineRunView({
       <header className="work-thread-header routine-header">
         <div className="work-thread-heading">
           <h2 title={detail.routine_title_snapshot}>{detail.routine_title_snapshot}</h2>
-          <span className={`work-status-badge status-${detail.status}`}>
-            {active && <span className="work-status-pulse" aria-hidden="true" />}
-            {statusLabel}
-          </span>
+          <StatusPill tone={runStatusTone(detail.status)}>{statusLabel}</StatusPill>
           {detail.source === "routine" && detail.routine_exists && detail.routine_id ? (
             <button
               type="button"
@@ -329,7 +320,7 @@ export default function RoutineRunView({
 
         <div className="work-thread-controls">
           {detail.posted_to_primary_chat && (
-            <button type="button" className="work-header-pill" onClick={onOpenChat}>
+            <button type="button" className="button" onClick={onOpenChat}>
               <MessageSquare size={14} aria-hidden="true" />
               View in chat
             </button>
@@ -337,7 +328,7 @@ export default function RoutineRunView({
           {active && (
             <button
               type="button"
-              className="work-header-pill is-danger"
+              className="button danger"
               disabled={stopping}
               onClick={() => void handleStop()}
             >
@@ -354,14 +345,11 @@ export default function RoutineRunView({
             onRetry={isRetryable(error) ? undefined : () => setReloadCount((n) => n + 1)} />
 
           {detail.status === "failed" && (
-            <div className="routine-failure-banner" role="alert">
-              <div className="routine-failure-head">
-                <AlertCircle size={16} aria-hidden="true" />
-                <strong>This run couldn’t finish</strong>
-              </div>
-              <p>{detail.error || "An unexpected problem stopped this run."}</p>
+            <div className="problem routine-failure" role="alert">
+              <p className="problem-message"><strong>This run couldn’t finish</strong></p>
+              <p className="routine-failure-text">{detail.error || "An unexpected problem stopped this run."}</p>
               {detail.error_details && detail.error_details !== detail.error && (
-                <details className="routine-failure-details">
+                <details className="problem-details">
                   <summary>Details</summary>
                   <pre className="work-code-block">{detail.error_details}</pre>
                 </details>
@@ -401,7 +389,7 @@ export default function RoutineRunView({
                   Waiting for activity…
                 </div>
               ) : (
-                <p className="routine-empty">No steps were recorded for this run.</p>
+                <EmptyState>No steps were recorded for this run.</EmptyState>
               )
             ) : (
               <div className="routine-audit-list">

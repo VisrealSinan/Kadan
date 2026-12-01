@@ -26,6 +26,7 @@ import {
 } from "./remoteAccess";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import { retryable } from "./problem";
+import { Notice, StatusPill } from "./ui";
 
 interface Props {
   ownerPasswordConfigured: boolean;
@@ -196,7 +197,7 @@ export default function TailscaleSetupSection({
         <div className="remote-access-title-row">
           <h3 id="tailscale-setup-title">Access from other devices & external apps</h3>
           {badge && (
-            <span className={`work-pill ${badge.tone}`}>{badge.label}</span>
+            <StatusPill tone={badge.tone || "muted"}>{badge.label}</StatusPill>
           )}
         </div>
         <button
@@ -217,9 +218,7 @@ export default function TailscaleSetupSection({
 
       <ProblemMessage error={error} />
       {notice && (
-        <div className="remote-access-notice" role="status">
-          {notice}
-        </div>
+        <Notice tone="success">{notice}</Notice>
       )}
 
       {activation && (
@@ -277,13 +276,13 @@ export default function TailscaleSetupSection({
             <div className="tailscale-address-card">
               <div className="tailscale-address-head">
                 <strong>Your Kadan address</strong>
-                <span className="work-pill ok">
+                <StatusPill tone="ok">
                   {ts.funnel_enabled
                     ? "Private + Public Group Chat link"
                     : ts.serve_enabled
                       ? "Private Tailnet only"
                       : "Saved address"}
-                </span>
+                </StatusPill>
               </div>
               <div className="gc-copy-row">
                 <code>{liveAddress}</code>
@@ -468,7 +467,7 @@ export default function TailscaleSetupSection({
                           <Lock size={15} aria-hidden="true" />
                           <strong>Private access (your devices)</strong>
                           {ts.sharing_mode === "tailnet" && (
-                            <span className="work-pill ok">Active</span>
+                            <StatusPill tone="ok">Active</StatusPill>
                           )}
                         </div>
                         <p className="field-hint">
@@ -508,7 +507,7 @@ export default function TailscaleSetupSection({
                           <Globe size={15} aria-hidden="true" />
                           <strong>Public link for external apps</strong>
                           {ts.sharing_mode === "funnel" && (
-                            <span className="work-pill ok">Active</span>
+                            <StatusPill tone="ok">Active</StatusPill>
                           )}
                         </div>
                         <p className="field-hint">

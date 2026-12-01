@@ -19,13 +19,13 @@ function loadHelpers() {
 
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  return [node.props?.children].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
 }
 
 function renderGroupChat({ stateValues = [], props = {}, desktop } = {}) {
@@ -73,6 +73,8 @@ function renderGroupChat({ stateValues = [], props = {}, desktop } = {}) {
     "./PetContext": { useAgentPet: () => null, usePetRefJob: () => null },
     "./PetEditor": { default: "PetEditor" },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./profile": { USER_SEED: "kadan:user" },
@@ -210,7 +212,7 @@ test("participantStatusBadge and turnCapNotice return clear plain-language label
   });
   assert.deepEqual(plain(participantStatusBadge({ push_status: "error", last_seen_at: null })), {
     label: "Can’t reach agent",
-    tone: "error",
+    tone: "problem",
   });
   assert.deepEqual(plain(participantStatusBadge({ push_status: "revoked", last_seen_at: null })), {
     label: "Revoked",

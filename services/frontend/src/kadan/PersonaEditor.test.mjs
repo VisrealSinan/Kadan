@@ -42,6 +42,8 @@ async function openEditor(responses = []) {
     "./Markdown": { default: "Markdown" },
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./api": {
       agentPath: key => `/agents/${key}`,
@@ -65,7 +67,7 @@ async function openEditor(responses = []) {
   }
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
   render();
   await settle();

@@ -26,13 +26,13 @@ const work = loadTs("./work.ts", {
 
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  return [node.props?.children].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
 }
 
 test("groupThreadsByBucket filters settled threads by search query and preserves all four buckets", () => {
@@ -127,6 +127,8 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": work,
@@ -208,6 +210,8 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": {
@@ -300,6 +304,8 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     "./ComputersSettings": { default: () => null, RemoveFolderDialog: "RemoveFolderDialog" },
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
@@ -427,6 +433,8 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": {
@@ -500,6 +508,8 @@ function loadModelPicker(states) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ProblemMessage": { ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./ProviderIcon": { default: "ProviderIcon" },
     "./popover": { usePopover: () => "up" },
     "./work": work,
@@ -753,6 +763,8 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView exp
       "./ModelPicker": { default: function ModelPicker() { return null; } },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+      "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+      "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
       "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
       "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
       "./work": work,
@@ -858,6 +870,8 @@ test("telemetry status rows stay out of the message stream and render context us
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": work,
@@ -941,6 +955,8 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
       "./ModelPicker": { default: function ModelPicker() { return null; } },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+      "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+      "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
       "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
       "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
       "./work": {
@@ -1071,6 +1087,8 @@ test("mergeWorkActivity orders by position and WorkThreadView offers Show earlie
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
     "./work": {
@@ -1238,6 +1256,8 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": {
       isDesktopApp: () => false,
@@ -1295,6 +1315,8 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./ModelPicker": { default: function ModelPicker() { return null; } },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./desktop": {
       isDesktopApp: () => false,
@@ -1323,7 +1345,9 @@ test("ComputersSettings renders machines, harness readiness, Connect-mode tray t
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./ProblemMessage": { default: "ProblemMessage" },
     "./ProviderIcon": { default: "ProviderIcon" },
+    "./ui": { StatusPill: "StatusPill" },
     "./work": work,
   }).default;
 
@@ -1413,6 +1437,8 @@ test("FolderPickerDialog displays remote computer title, Windows drive roots, an
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./work": work,
   }).default;
 

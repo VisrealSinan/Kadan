@@ -62,18 +62,18 @@ export default function PetStage({ sheet, ready = true, failed = false }: Props)
           })}
         </div>}
       </div>
-      {(visibleGroups.length > 1 || directions) && <div className="pet-stage-controls" role="group" aria-label="Preview category">
+      {(visibleGroups.length > 1 || directions) && <div className="choice pet-stage-controls" role="group" aria-label="Preview category">
         {[...visibleGroups.map(({ label }) => label), ...(directions ? ["Look directions"] : [])].map((label, index) =>
-          <button key={label} type="button" className={`chip ${group === index ? "active" : ""}`}
+          <button key={label} type="button" className={group === index ? "selected" : ""}
             aria-pressed={group === index} onClick={() => {
               setGroup(index);
               setState(visibleGroups[index]?.animations[0].value ?? "idle");
               setLook(undefined);
             }}>{label}</button>)}
       </div>}
-      {!showDirections && <div className="pet-stage-controls" role="group" aria-label={currentGroup.label}>
+      {!showDirections && <div className="choice pet-stage-controls" role="group" aria-label={currentGroup.label}>
         {currentGroup.animations.map((animation) => <button key={animation.value} type="button"
-          className={`chip ${look === undefined && state === animation.value ? "active" : ""}`}
+          className={look === undefined && state === animation.value ? "selected" : ""}
           aria-pressed={look === undefined && state === animation.value}
           onClick={() => { setState(animation.value); setLook(undefined); }}>
           {animation.label}

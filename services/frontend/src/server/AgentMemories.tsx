@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import ConfirmDialog from "../kadan/ConfirmDialog";
 import ProblemMessage from "../kadan/ProblemMessage";
+import { EmptyState, Loading, Notice } from "../kadan/ui";
 import type { Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
 
@@ -42,7 +43,7 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
       {Boolean(action.error) && stale && <p className="field-hint">Your changes are still here.</p>}
       {stale && <button disabled={action.busy} onClick={() => void reload()}>Load the saved version</button>}
       <div className="form-actions srv-editor-actions">
-        <button className="danger-button" disabled={action.busy} onClick={() => setConfirmForget(true)}>Forget…</button>
+        <button className="button danger" disabled={action.busy} onClick={() => setConfirmForget(true)}>Forget…</button>
         <span className="srv-spacer" />
         <button disabled={action.busy} onClick={onClose}>Close</button>
         <button className="primary" disabled={action.busy || stale || !changed || !title.trim()} onClick={() => void action.run(async () => {
@@ -108,7 +109,7 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
         <input type="search" placeholder="Search memories" aria-label="Search memories" value={query}
           onChange={(event) => setQuery(event.target.value)} />
       </label>
-      {notice && <div className="banner srv-banner" role="status"><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
+      {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
       <ProblemMessage error={error} onRetry={() => setRefresh((value) => value + 1)} />
       {open && (
         <MemoryEditor key={open.id} agent={agent} memory={open}
@@ -123,9 +124,9 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
           }}
           onClose={() => setOpen(null)} />
       )}
-      {!memories && !error && <p className="srv-loading">Loading memories…</p>}
+      {!memories && !error && <Loading>Loading memories…</Loading>}
       {memories && memories.length === 0 && (
-        <p className="srv-empty">{query ? "No memories match that search." : `${agent.name} hasn’t saved any memories yet.`}</p>
+        <EmptyState>{query ? "No memories match that search." : `${agent.name} hasn’t saved any memories yet.`}</EmptyState>
       )}
       {memories && memories.length > 0 && (
         <ul className="srv-list">

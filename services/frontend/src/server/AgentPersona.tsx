@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Markdown from "../kadan/Markdown";
 import ProblemMessage from "../kadan/ProblemMessage";
+import { Loading, Notice } from "../kadan/ui";
 import type { Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
 
@@ -38,7 +39,7 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
 
   const changed = markdown !== (persona?.markdown ?? "");
 
-  if (persona === undefined && !loadError) return <p className="srv-loading">Loading persona…</p>;
+  if (persona === undefined && !loadError) return <Loading>Loading persona…</Loading>;
 
   return (
     <div className="srv-stack">
@@ -47,7 +48,7 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
         also update it while you chat.
       </p>
       <ProblemMessage error={loadError} onRetry={() => setRefresh((value) => value + 1)} />
-      {notice && <div className="banner srv-banner" role="status"><span>{notice}</span><button onClick={() => setNotice("")}>Dismiss</button></div>}
+      {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
       <section className="srv-card srv-editor">
         <label>
           Persona

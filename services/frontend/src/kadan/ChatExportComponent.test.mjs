@@ -121,6 +121,8 @@ test("Chat passes saved history to export while its draft and optimistic outgoin
     "./Pet.tsx": { default: "Pet", useMood: () => ["idle", () => {}] },
     "./attachments": { ChatAttachments: class { entries = []; } },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": problem,
     "./SaveChatResult": {},
     "./AgentCard": {}, "./ChatExport.tsx": { default: "ChatExport" },

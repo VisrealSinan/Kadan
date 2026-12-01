@@ -44,6 +44,8 @@ function openDialog(agent = { key: "mi", name: "Mi" }, apiImpl = async () => und
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": { Trash2: "Trash2" },
     "./ProblemMessage": { default: function ProblemMessage() {} },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./api": {
       agentPath: key => `/agents/${key}`,
       async api(path, body, method) {
@@ -69,7 +71,7 @@ function openDialog(agent = { key: "mi", name: "Mi" }, apiImpl = async () => und
   }
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
   render();
   return {
@@ -82,7 +84,7 @@ function openDialog(agent = { key: "mi", name: "Mi" }, apiImpl = async () => und
 
 test("delete stays disabled until the user types '<agent name> Delete', then sends DELETE and clears local drafts", async () => {
   const view = openDialog({ key: "mi", name: "Mi" });
-  const submitBtn = () => view.find(node => node.props?.className === "danger-primary");
+  const submitBtn = () => view.find(node => node.props?.className === "button danger");
   const input = () => view.find(node => node.type === "input");
 
   assert.equal(submitBtn().props.disabled, true);
