@@ -12,7 +12,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 async function openEditor(responses = []) {
   const slots = [], effects = [], requests = [];
-  let cursor = 0, tree, closed = 0, confirmed = true;
+  let cursor = 0, tree, closed = 0;
   const react = {
     useState(initial) {
       const index = cursor++;
@@ -40,6 +40,7 @@ async function openEditor(responses = []) {
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": { Check: "Check", Eye: "Eye", Pencil: "Pencil", X: "X" },
     "./Markdown": { default: "Markdown" },
+    "./ConfirmDialog": { default: "ConfirmDialog" },
     "./api": {
       agentPath: key => `/agents/${key}`,
       async api(path, body, method) {
@@ -53,7 +54,6 @@ async function openEditor(responses = []) {
   const exports = {};
   runInNewContext(source, {
     exports,
-    window: { confirm: () => confirmed },
     require: name => { assert.ok(name in modules, name); return modules[name]; },
   });
   function render() {
@@ -71,7 +71,6 @@ async function openEditor(responses = []) {
   return {
     render, requests, elements,
     closed: () => closed,
-    setConfirm: value => { confirmed = value; },
     find: predicate => elements().find(predicate),
   };
 }
@@ -123,4 +122,36 @@ test("conflict reload shows the latest saved version without discarding the draf
 
   assert.equal(view.find(node => node.type === "textarea").props.value, "My draft");
   assert.equal(view.find(node => node.type === "Markdown").props.children, "Updated elsewhere");
+});
+
+test("closing with unsaved edits asks with the confirmation dialog before discarding", async () => {
+  const initial = { id: "p1", title: "Mi", markdown: "Original", version: 1 };
+  const view = await openEditor([initial]);
+  const dialog = () => view.find(node => node.type === "ConfirmDialog");
+  const closeButton = () => view.find(node => node.type === "button" && node.props["aria-label"] === "Close persona editor");
+
+  view.find(node => node.type === "textarea").props.onChange({ target: { value: "Edited" } });
+  view.render();
+  closeButton().props.onClick();
+  view.render();
+  assert.equal(view.closed(), 0);
+  assert.equal(dialog().props.title, "Discard your changes?");
+  assert.equal(dialog().props.message, "Your edits to how Mi acts and talks won't be saved.");
+  assert.equal(dialog().props.confirm, "Discard");
+
+  dialog().props.onClose();
+  view.render();
+  assert.equal(dialog(), undefined);
+  assert.equal(view.closed(), 0);
+
+  closeButton().props.onClick();
+  view.render();
+  await dialog().props.onConfirm();
+  assert.equal(view.closed(), 1);
+});
+
+test("closing without edits closes right away", async () => {
+  const view = await openEditor([{ id: "p1", title: "Mi", markdown: "Original", version: 1 }]);
+  view.find(node => node.type === "button" && node.props["aria-label"] === "Close persona editor").props.onClick();
+  assert.equal(view.closed(), 1);
 });

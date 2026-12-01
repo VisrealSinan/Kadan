@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Check, Plus, Search } from "lucide-react";
 import { api } from "./api";
+import ConfirmDialog from "./ConfirmDialog";
 import PluginIcon from "./PluginIcon";
 import {
   statusLabel,
@@ -28,6 +29,7 @@ export default function Plugins({ agentName }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pendingAuthUrl, setPendingAuthUrl] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<McpServer | null>(null);
   const [manualCallback, setManualCallback] = useState(false);
   const [callbackUrl, setCallbackUrl] = useState("");
   const [query, setQuery] = useState("");
@@ -417,12 +419,21 @@ export default function Plugins({ agentName }: Props) {
                 return `Signed out of ${server.name}.`;
               })}>Sign out</button>
             )}
-            <button className="danger" disabled={busy} onClick={() => void run(async () => {
-              await api<void>(`/mcp/servers/${server.id}`, undefined, "DELETE");
-              if (active.current) setSelection({ name: "catalog" });
-              return `Removed ${server.name}.`;
-            })}>Remove</button>
+            <button className="danger" disabled={busy} onClick={() => setConfirmRemove(server)}>Remove</button>
           </div>
+          {confirmRemove && (
+            <ConfirmDialog
+              title={`Remove "${confirmRemove.name}"?`}
+              message="It's removed from Kadan and signed out. You can add it again later."
+              confirm="Remove"
+              onConfirm={() => run(async () => {
+                await api<void>(`/mcp/servers/${confirmRemove.id}`, undefined, "DELETE");
+                if (active.current) setSelection({ name: "catalog" });
+                return `Removed ${confirmRemove.name}.`;
+              })}
+              onClose={() => setConfirmRemove(null)}
+            />
+          )}
           {t3 && server.tools.length > 0 && (
             <section className="plugin-section" aria-labelledby="tool-groups">
               <h2 id="tool-groups">Always ready</h2>

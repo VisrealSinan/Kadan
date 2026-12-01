@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
+import ConfirmDialog from "./ConfirmDialog";
 import {
   CHATGPT_DOT_WAKEUP_PROMPT,
   applyMention,
@@ -195,11 +196,12 @@ export default function GroupChat({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
-  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<GroupChatParticipant | null>(null);
   const [petFor, setPetFor] = useState<GroupChatParticipant | null>(null);
   const petForJob = usePetRefJob(petFor?.pet);
   const [replyTo, setReplyTo] = useState<GroupChatMessage | null>(null);
   const [checkingReadiness, setCheckingReadiness] = useState(false);
+  const [confirmNewCode, setConfirmNewCode] = useState<GroupChatParticipant | null>(null);
 
   const activeRef = useRef(true);
   const storageReady = status?.tsuchi.state !== "unavailable";
@@ -524,7 +526,6 @@ export default function GroupChat({
         });
       }
       setEditingId(null);
-      setConfirmRevokeId(null);
       setNotice(successMessage);
       await refresh(true);
     } catch (e) {
@@ -1186,47 +1187,19 @@ export default function GroupChat({
                               {participant.enabled ? <Pause size={13} /> : <Play size={13} />}
                               {participant.enabled ? "Pause" : "Resume"}
                             </button>
+                            <button type="button" disabled={managing} onClick={() => setConfirmNewCode(participant)}>
+                              <KeyRound size={13} />
+                              New connection code
+                            </button>
                             <button
                               type="button"
+                              className="danger"
                               disabled={managing}
-                              onClick={() =>
-                                void handleUpdateParticipant(
-                                  participant,
-                                  { rotate_token: true },
-                                  `Made a new connection key for ${participant.display_name}. Copy it now.`,
-                                )
-                              }
+                              onClick={() => setConfirmDisconnect(participant)}
                             >
-                              <KeyRound size={13} />
-                              New connection key
+                              <ShieldOff size={13} />
+                              Disconnect
                             </button>
-                            {confirmRevokeId === participant.id ? (
-                              <button
-                                type="button"
-                                className="danger"
-                                disabled={managing}
-                                onClick={() =>
-                                  void handleUpdateParticipant(
-                                    participant,
-                                    { revoke: true },
-                                    `Revoked access for ${participant.display_name}.`,
-                                  )
-                                }
-                              >
-                                <ShieldOff size={13} />
-                                Confirm revoke
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="danger"
-                                disabled={managing}
-                                onClick={() => setConfirmRevokeId(participant.id)}
-                              >
-                                <ShieldOff size={13} />
-                                Revoke
-                              </button>
-                            )}
                           </div>
                         )}
                       </>
@@ -1470,6 +1443,37 @@ export default function GroupChat({
           </aside>
         )}
       </div>
+      {confirmNewCode && (
+        <ConfirmDialog
+          title={`Replace the connection code for "${confirmNewCode.display_name}"?`}
+          message={`The current code stops working right away. You'll need to paste the new one into ${confirmNewCode.display_name}.`}
+          confirm="Replace"
+          tone="primary"
+          onConfirm={() =>
+            handleUpdateParticipant(
+              confirmNewCode,
+              { rotate_token: true },
+              `Made a new connection code for ${confirmNewCode.display_name}. Copy it now.`,
+            )
+          }
+          onClose={() => setConfirmNewCode(null)}
+        />
+      )}
+      {confirmDisconnect && (
+        <ConfirmDialog
+          title={`Disconnect "${confirmDisconnect.display_name}"?`}
+          message="It can no longer read or post in Group Chat. This can't be undone."
+          confirm="Disconnect"
+          onConfirm={() =>
+            handleUpdateParticipant(
+              confirmDisconnect,
+              { revoke: true },
+              `Disconnected ${confirmDisconnect.display_name}.`,
+            )
+          }
+          onClose={() => setConfirmDisconnect(null)}
+        />
+      )}
       {petFor && (
         <PetEditor
           agentKey={agentKey}

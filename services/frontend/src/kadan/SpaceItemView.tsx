@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, Pencil } from "lucide-react";
 import { agentPath, api } from "./api";
+import ConfirmDialog from "./ConfirmDialog";
 import Markdown from "./Markdown";
 import { childrenOf, folderTrail, formatSize, itemDate, TYPE_LABEL } from "./spaceItems";
 import { ItemIcon, contentUrl } from "./SpaceIcon";
@@ -25,6 +26,7 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
   const [markdown, setMarkdown] = useState("");
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   useEffect(() => {
     let current = true;
     setError("");
@@ -62,25 +64,39 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
   }
   if (editing) {
     const dirty = title !== page.title || markdown !== page.markdown;
+    const stopEditing = () => {
+      setTitle(page.title);
+      setMarkdown(page.markdown);
+      setError("");
+      setEditing(false);
+    };
     return (
-      <form className="page-editor" onSubmit={save}>
-        <input className="page-editor-title" aria-label="Page title" value={title} maxLength={500} autoFocus={startEditing}
-          onFocus={(event) => { if (startEditing && page.title === "Untitled page") event.currentTarget.select(); }}
-          onChange={(event) => setTitle(event.target.value)} />
-        <textarea aria-label="Page text" value={markdown} placeholder="Start writing… Markdown works here."
-          onChange={(event) => setMarkdown(event.target.value)} />
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="form-actions">
-          <button type="button" disabled={saving} onClick={() => {
-            if (dirty && !window.confirm("Discard your changes to this page?")) return;
-            setTitle(page.title);
-            setMarkdown(page.markdown);
-            setError("");
-            setEditing(false);
-          }}>Cancel</button>
-          <button className="primary" disabled={saving || !title.trim() || !dirty}>{saving ? "Saving…" : "Save"}</button>
-        </div>
-      </form>
+      <>
+        <form className="page-editor" onSubmit={save}>
+          <input className="page-editor-title" aria-label="Page title" value={title} maxLength={500} autoFocus={startEditing}
+            onFocus={(event) => { if (startEditing && page.title === "Untitled page") event.currentTarget.select(); }}
+            onChange={(event) => setTitle(event.target.value)} />
+          <textarea aria-label="Page text" value={markdown} placeholder="Start writing… Markdown works here."
+            onChange={(event) => setMarkdown(event.target.value)} />
+          {error && <p className="error" role="alert">{error}</p>}
+          <div className="form-actions">
+            <button type="button" disabled={saving} onClick={() => {
+              if (dirty) setConfirmDiscard(true);
+              else stopEditing();
+            }}>Cancel</button>
+            <button className="primary" disabled={saving || !title.trim() || !dirty}>{saving ? "Saving…" : "Save"}</button>
+          </div>
+        </form>
+        {confirmDiscard && (
+          <ConfirmDialog
+            title={`Discard changes to "${page.title}"?`}
+            message="Your edits to this page won't be saved."
+            confirm="Discard"
+            onConfirm={stopEditing}
+            onClose={() => setConfirmDiscard(false)}
+          />
+        )}
+      </>
     );
   }
   return (

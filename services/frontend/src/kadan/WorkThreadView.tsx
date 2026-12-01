@@ -1121,9 +1121,9 @@ export default function WorkThreadView({
       )}
       {confirmDelete && (
         <ConfirmDialog
-          title="Delete this work thread?"
-          message="This deletes the thread transcript. Your project folder is untouched."
-          confirm="Delete thread"
+          title={thread ? `Delete "${thread.title}"?` : "Delete this task?"}
+          message="Its history is deleted. Your folder and files stay. This can't be undone."
+          confirm="Delete"
           onConfirm={handleDelete}
           onClose={() => setConfirmDelete(false)}
         />

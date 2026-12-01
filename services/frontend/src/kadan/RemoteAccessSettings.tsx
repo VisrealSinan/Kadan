@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, KeyRound, Laptop, LogOut, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
+import ConfirmDialog from "./ConfirmDialog";
 import TailscaleSetupSection from "./TailscaleSetupSection";
 import {
   changeOwnerPassword,
@@ -492,41 +493,23 @@ export default function RemoteAccessSettings({
 
           {status.is_local && (
             <div className="remote-access-danger">
-              {!confirmRemove ? (
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy}
-                  onClick={() => setConfirmRemove(true)}
-                >
-                  <ShieldOff size={14} />
-                  Disable remote sign-in
-                </button>
-              ) : (
-                <div className="remote-access-subpanel">
-                  <p className="field-hint">
-                    Removing your owner password signs out every remote device and blocks
-                    remote access until you create a new password.
-                  </p>
-                  <div className="remote-access-actions">
-                    <button
-                      type="button"
-                      className="button danger"
-                      disabled={busy}
-                      onClick={() => void handleRemovePassword()}
-                    >
-                      {busy ? "Removing…" : "Remove password"}
-                    </button>
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={busy}
-                      onClick={() => setConfirmRemove(false)}
-                    >
-                      Keep password
-                    </button>
-                  </div>
-                </div>
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => setConfirmRemove(true)}
+              >
+                <ShieldOff size={14} />
+                Disable remote sign-in
+              </button>
+              {confirmRemove && (
+                <ConfirmDialog
+                  title="Remove your Kadan password?"
+                  message="Every other device is signed out and can't sign in until you set a new password."
+                  confirm="Remove"
+                  onConfirm={handleRemovePassword}
+                  onClose={() => setConfirmRemove(false)}
+                />
               )}
             </div>
           )}

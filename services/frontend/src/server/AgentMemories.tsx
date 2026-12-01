@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
+import ConfirmDialog from "../kadan/ConfirmDialog";
 import type { Resource } from "../kadan/types";
 import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction, type Agent } from "./api";
 
@@ -44,37 +45,36 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
       )}
       {stale && <button disabled={action.busy} onClick={() => void reload()}>Load the saved version</button>}
       <div className="form-actions srv-editor-actions">
-        {confirmForget ? (
-          <>
-            <span className="field-hint">Move this memory to trash? You can restore it later.</span>
-            <button disabled={action.busy} onClick={() => setConfirmForget(false)}>Keep it</button>
-            <button className="danger-button" disabled={action.busy} onClick={() => void action.run(async () => {
-              await sendJson(`${storagePath(agent.key)}/resources/${memory.id}?expected_version=${base.version}`, "DELETE");
-              onForgotten();
-            })}>Forget</button>
-          </>
-        ) : (
-          <>
-            <button className="danger-button" disabled={action.busy} onClick={() => setConfirmForget(true)}>Forget…</button>
-            <span className="srv-spacer" />
-            <button disabled={action.busy} onClick={onClose}>Close</button>
-            <button className="primary" disabled={action.busy || stale || !changed || !title.trim()} onClick={() => void action.run(async () => {
-              try {
-                const saved = await sendJson<Resource>(`${kadanPath(agent.key)}/memories/${memory.id}`, "PUT", {
-                  title: title.trim(), markdown, expected_version: base.version,
-                });
-                setBase(saved);
-                onSaved(saved);
-              } catch (error) {
-                setStale(true);
-                throw error;
-              }
-            })}>
-              {action.busy ? "Saving…" : "Save"}
-            </button>
-          </>
-        )}
+        <button className="danger-button" disabled={action.busy} onClick={() => setConfirmForget(true)}>Forget…</button>
+        <span className="srv-spacer" />
+        <button disabled={action.busy} onClick={onClose}>Close</button>
+        <button className="primary" disabled={action.busy || stale || !changed || !title.trim()} onClick={() => void action.run(async () => {
+          try {
+            const saved = await sendJson<Resource>(`${kadanPath(agent.key)}/memories/${memory.id}`, "PUT", {
+              title: title.trim(), markdown, expected_version: base.version,
+            });
+            setBase(saved);
+            onSaved(saved);
+          } catch (error) {
+            setStale(true);
+            throw error;
+          }
+        })}>
+          {action.busy ? "Saving…" : "Save"}
+        </button>
       </div>
+      {confirmForget && (
+        <ConfirmDialog
+          title={`Move "${base.title}" to Trash?`}
+          message={`${agent.name} forgets it. You can restore it from Trash.`}
+          confirm="Move to Trash"
+          onConfirm={() => action.run(async () => {
+            await sendJson(`${storagePath(agent.key)}/resources/${memory.id}?expected_version=${base.version}`, "DELETE");
+            onForgotten();
+          })}
+          onClose={() => setConfirmForget(false)}
+        />
+      )}
     </section>
   );
 }

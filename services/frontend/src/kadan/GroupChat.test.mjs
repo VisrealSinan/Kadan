@@ -72,6 +72,7 @@ function renderGroupChat({ stateValues = [], props = {}, desktop } = {}) {
     "./PetAvatar": { ParticipantAvatar: "ParticipantAvatar", UserAvatar: "UserAvatar" },
     "./PetContext": { useAgentPet: () => null, usePetRefJob: () => null },
     "./PetEditor": { default: "PetEditor" },
+    "./ConfirmDialog": { default: "ConfirmDialog" },
     "./profile": { USER_SEED: "kadan:user" },
     "./uuid": { randomUuid: () => "00000000-0000-0000-0000-000000000099" },
   };
@@ -363,8 +364,8 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   assert.ok(drawerText.includes("will not be shown again"));
   assert.ok(drawerText.includes("Replies when tagged"));
   assert.ok(drawerText.includes("Create connection key"));
-  assert.ok(drawerText.includes("New connection key"));
-  assert.ok(drawerText.includes("Revoke"));
+  assert.ok(drawerText.includes("New connection code"));
+  assert.ok(drawerText.includes("Disconnect"));
 
   // Every participant who can still change has an Edit pet button, Kadan's agent included.
   const petButtons = elements(drawer).filter(node => node.type === "button" && textOf(node) === "Edit pet");

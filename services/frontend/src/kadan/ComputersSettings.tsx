@@ -34,6 +34,23 @@ interface Props {
   onToggleBackground: (enabled: boolean) => Promise<void>;
 }
 
+/** Asks before a folder and its saved tasks are removed from Kadan. Shared with Settings. */
+export function RemoveFolderDialog({ project, onConfirm, onClose }: {
+  project: WorkProject;
+  onConfirm: () => Promise<void>;
+  onClose: () => void;
+}) {
+  return (
+    <ConfirmDialog
+      title={`Remove "${project.title}"?`}
+      message="Its tasks are deleted from Kadan. The folder and its files stay. This can't be undone."
+      confirm="Remove"
+      onConfirm={onConfirm}
+      onClose={onClose}
+    />
+  );
+}
+
 export default function ComputersSettings({
   machines,
   projects,
@@ -50,6 +67,7 @@ export default function ComputersSettings({
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmRemove, setConfirmRemove] = useState<WorkMachine | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<WorkMachine | null>(null);
+  const [confirmRemoveFolder, setConfirmRemoveFolder] = useState<WorkProject | null>(null);
 
   const sortedMachines = useMemo(
     () =>
@@ -201,7 +219,7 @@ export default function ComputersSettings({
                           onClick={() => setConfirmRevoke(machine)}
                         >
                           <Unlink size={13} />
-                          Revoke
+                          Disconnect
                         </button>
                       )}
                       {!machine.online && (
@@ -292,7 +310,7 @@ export default function ComputersSettings({
                             className="icon"
                             aria-label={`Remove ${project.title}`}
                             disabled={busy}
-                            onClick={() => void onDeleteProject(project)}
+                            onClick={() => setConfirmRemoveFolder(project)}
                           >
                             <Trash2 size={14} />
                           </button>
@@ -309,29 +327,29 @@ export default function ComputersSettings({
 
       {confirmRevoke && (
         <ConfirmDialog
-          title={`Revoke access for ${confirmRevoke.display_name}?`}
-          message="This immediately disconnects the computer and marks it offline until you sign in again there."
-          confirm="Revoke access"
-          onConfirm={async () => {
-            const target = confirmRevoke;
-            setConfirmRevoke(null);
-            await onRevokeMachine(target);
-          }}
+          title={`Disconnect "${confirmRevoke.display_name}"?`}
+          message="It goes offline right away. Sign in on it again to use it. Its tasks stay saved."
+          confirm="Disconnect"
+          onConfirm={() => onRevokeMachine(confirmRevoke)}
           onClose={() => setConfirmRevoke(null)}
         />
       )}
 
       {confirmRemove && (
         <ConfirmDialog
-          title={`Remove ${confirmRemove.display_name}?`}
-          message="This removes its saved projects and Work threads from Kadan. Folders on disk are untouched."
-          confirm="Remove computer"
-          onConfirm={async () => {
-            const target = confirmRemove;
-            setConfirmRemove(null);
-            await onDeleteMachine(target);
-          }}
+          title={`Remove "${confirmRemove.display_name}"?`}
+          message="Its folders and tasks are deleted from Kadan. Files on that computer stay. This can't be undone."
+          confirm="Remove"
+          onConfirm={() => onDeleteMachine(confirmRemove)}
           onClose={() => setConfirmRemove(null)}
+        />
+      )}
+
+      {confirmRemoveFolder && (
+        <RemoveFolderDialog
+          project={confirmRemoveFolder}
+          onConfirm={() => onDeleteProject(confirmRemoveFolder)}
+          onClose={() => setConfirmRemoveFolder(null)}
         />
       )}
     </section>
