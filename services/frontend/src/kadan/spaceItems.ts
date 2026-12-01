@@ -1,14 +1,15 @@
 import type { SpaceItem } from "./types.ts";
 
-export type SpaceTab = "all" | "page" | "slides" | "image" | "file" | "pinned";
+export type SpaceFilter = "all" | "page" | "slides" | "image" | "file";
+export type SpaceSection = "items" | "pinned" | "trash";
 
-export const SPACE_TABS: { id: SpaceTab; label: string }[] = [
-  { id: "all", label: "All" },
+/** The one "Show" filter. */
+export const SPACE_FILTERS: { id: SpaceFilter; label: string }[] = [
+  { id: "all", label: "Everything" },
   { id: "page", label: "Pages" },
   { id: "slides", label: "Slides" },
   { id: "image", label: "Images" },
   { id: "file", label: "Files" },
-  { id: "pinned", label: "Pinned" },
 ];
 
 /** Folders first, then the most recently changed. */
@@ -19,20 +20,81 @@ export function sortItems(items: SpaceItem[]): SpaceItem[] {
     || a.id.localeCompare(b.id));
 }
 
+const matches = (item: SpaceItem, needle: string) =>
+  !needle || `${item.title} ${item.filename ?? ""}`.toLowerCase().includes(needle);
+
 /**
- * The rows to show. Browsing "All" without a search shows one folder level; a type tab,
- * Pinned or a search lists every match across all folders.
+ * Whether the list leaves the current folder: a type filter, Pinned or a search lists
+ * matches from every folder, and the heading says so.
  */
-export function visibleItems(items: SpaceItem[], tab: SpaceTab, query: string, folderId: string | null): SpaceItem[] {
+export function isFlat(section: SpaceSection, filter: SpaceFilter, query: string): boolean {
+  return section !== "items" || filter !== "all" || !!query.trim();
+}
+
+/** The rows to show for a section, filter, search and folder. */
+export function visibleItems(items: SpaceItem[], section: SpaceSection, filter: SpaceFilter, query: string, folderId: string | null): SpaceItem[] {
   const needle = query.trim().toLowerCase();
-  const flat = tab !== "all" || !!needle;
+  const flat = isFlat(section, filter, query);
   return sortItems(items.filter((item) => {
     if (!flat && item.parent_id !== folderId) return false;
-    if (tab === "pinned" && !item.pinned) return false;
-    if (tab !== "all" && tab !== "pinned" && item.type !== tab) return false;
-    if (needle && !`${item.title} ${item.filename ?? ""}`.toLowerCase().includes(needle)) return false;
-    return true;
+    if (section === "pinned" && !item.pinned) return false;
+    if (section === "items" && filter !== "all" && item.type !== filter) return false;
+    return matches(item, needle);
   }));
+}
+
+/** Trash rows, newest first, narrowed by the search. */
+export function trashRows(trashed: SpaceItem[], query: string): SpaceItem[] {
+  const needle = query.trim().toLowerCase();
+  return sortItems(trashed.filter((item) => matches(item, needle)));
+}
+
+const FILTER_HEADING: Record<Exclude<SpaceFilter, "all">, string> = {
+  page: "All pages",
+  slides: "All slides",
+  image: "All images",
+  file: "All files",
+};
+
+/** The heading always names what is listed under it. */
+export function spaceHeading(section: SpaceSection, filter: SpaceFilter, query: string, folder: SpaceItem | null): string {
+  if (section === "trash") return "Trash";
+  if (section === "pinned") return "Pinned";
+  if (query.trim()) return "Search results";
+  if (filter !== "all") return FILTER_HEADING[filter];
+  return folder?.title ?? "Your items";
+}
+
+const FILTER_EMPTY: Record<Exclude<SpaceFilter, "all">, string> = {
+  page: "No pages yet.",
+  slides: "No slides yet.",
+  image: "No images yet.",
+  file: "No files yet.",
+};
+
+/** The empty line that matches the heading. */
+export function spaceEmptyText(section: SpaceSection, filter: SpaceFilter, query: string, folder: SpaceItem | null): string {
+  if (query.trim()) return `Nothing matches "${query.trim()}".`;
+  if (section === "trash") return "Trash is empty.";
+  if (section === "pinned") return "Pin items to keep them here.";
+  if (filter !== "all") return FILTER_EMPTY[filter];
+  if (folder) return "This folder is empty.";
+  return "Pages, slides, images and files you or your agent save appear here.";
+}
+
+/** The item and everything inside it, parents before children. */
+export function subtreeOf(items: SpaceItem[], root: SpaceItem): SpaceItem[] {
+  const order = [root];
+  const seen = new Set([root.id]);
+  for (let index = 0; index < order.length; index++) {
+    for (const item of items) {
+      if (item.parent_id === order[index].id && !seen.has(item.id)) {
+        seen.add(item.id);
+        order.push(item);
+      }
+    }
+  }
+  return order;
 }
 
 export function childrenOf(items: SpaceItem[], parentId: string): SpaceItem[] {
@@ -104,10 +166,70 @@ export function itemDate(value: string, now = new Date()): string {
   });
 }
 
-export function itemMeta(item: SpaceItem, now = new Date()): string {
-  const parts = [itemDate(item.updated_at, now)];
+/** Date and size, plus where the item lives when the list leaves its folder. */
+export function itemMeta(item: SpaceItem, now = new Date(), place?: string): string {
+  const parts = place ? [`In ${place}`, itemDate(item.updated_at, now)] : [itemDate(item.updated_at, now)];
   if (item.size_bytes !== null && item.type !== "folder") parts.push(formatSize(item.size_bytes));
   return parts.join(" · ");
+}
+
+/** The folder or page an item sits in, or "Your items" at the top. */
+export function itemPlace(items: SpaceItem[], item: SpaceItem): string {
+  return (item.parent_id && items.find((row) => row.id === item.parent_id)?.title) || "Your items";
+}
+
+const KIND_BY_EXTENSION: Record<string, string> = {
+  pdf: "PDF document",
+  doc: "Word document",
+  docx: "Word document",
+  odt: "Text document",
+  rtf: "Text document",
+  txt: "Text file",
+  md: "Text file",
+  csv: "Spreadsheet",
+  xls: "Excel spreadsheet",
+  xlsx: "Excel spreadsheet",
+  ods: "Spreadsheet",
+  ppt: "PowerPoint presentation",
+  pptx: "PowerPoint presentation",
+  odp: "Presentation",
+  zip: "Zip archive",
+  json: "Data file",
+  html: "Web page",
+  htm: "Web page",
+};
+
+const KIND_BY_MEDIA: Record<string, string> = {
+  "application/pdf": "PDF document",
+  "application/msword": "Word document",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word document",
+  "application/vnd.ms-excel": "Excel spreadsheet",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "Excel spreadsheet",
+  "application/vnd.ms-powerpoint": "PowerPoint presentation",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PowerPoint presentation",
+  "application/zip": "Zip archive",
+  "application/json": "Data file",
+  "text/csv": "Spreadsheet",
+  "text/html": "Web page",
+  "text/plain": "Text file",
+  "text/markdown": "Text file",
+};
+
+/** A plain name for a file's type: "PDF document", "PNG image", "Audio". */
+export function fileKind(item: Pick<SpaceItem, "media_type" | "filename">): string {
+  const media = item.media_type?.split(";")[0].trim().toLowerCase() ?? "";
+  const extension = item.filename?.includes(".") ? item.filename.split(".").pop()!.toLowerCase() : "";
+  if (KIND_BY_MEDIA[media]) return KIND_BY_MEDIA[media];
+  if (KIND_BY_EXTENSION[extension]) return KIND_BY_EXTENSION[extension];
+  const [group, subtype = ""] = media.split("/");
+  if (group === "image") {
+    const name = (subtype === "jpeg" ? "jpg" : subtype.replace(/^svg\+xml$/, "svg").replace(/^x-/, "")).toUpperCase();
+    return name && name.length <= 4 ? `${name} image` : "Image";
+  }
+  if (group === "audio") return "Audio";
+  if (group === "video") return "Video";
+  if (group === "text") return "Text file";
+  return "File";
 }
 
 export const TYPE_LABEL: Record<SpaceItem["type"], string> = {

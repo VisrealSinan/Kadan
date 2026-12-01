@@ -20,7 +20,11 @@ export interface PetJsonInfo {
 export type PetPackage<F = File> =
   | { kind: "zip"; files: F[]; zip: F }
   | { kind: "files"; files: F[]; sheet: F; manifest: F | null; info: PetJsonInfo | null }
-  | { kind: "error"; message: string; detail?: string };
+  /** `detail` names what is wrong; the screen shows it under Details beside NOT_A_PET_FILE. */
+  | { kind: "error"; detail: string };
+
+/** The one problem shown for any file that can't be imported as a pet. */
+export const NOT_A_PET_FILE = "That doesn't look like a pet file.";
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const dirname = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -67,18 +71,18 @@ export async function resolvePetPackage<F>(
   if (zips.length) {
     return zips.length === 1 && items.length === 1
       ? { kind: "zip", files: [zips[0].file], zip: zips[0].file }
-      : { kind: "error", message: "Choose a single zip on its own." };
+      : { kind: "error", detail: "Choose one zip file on its own." };
   }
   const manifests = items
     .filter((item) => basename(item.path) === "pet.json")
     .sort((a, b) => depth(a.path) - depth(b.path));
   if (manifests.length > 1 && depth(manifests[0].path) === depth(manifests[1].path)) {
-    return { kind: "error", message: "That selection contains more than one pet. Import one at a time." };
+    return { kind: "error", detail: "This has more than one pet. Import one at a time." };
   }
   const images = items.filter((item) => isImage(item.path));
   const manifest = manifests[0] ?? null;
   const info = manifest ? parsePetJson(await readText(manifest.file)) : null;
-  if (manifest && !info) return { kind: "error", message: "pet.json could not be read." };
+  if (manifest && !info) return { kind: "error", detail: "Can't read pet.json." };
   let sheet = images.length === 1 ? images[0] : undefined;
   if (manifest) {
     const declared = info?.spritesheetPath ?? "spritesheet.webp";
@@ -87,14 +91,14 @@ export async function resolvePetPackage<F>(
     sheet = images.find((item) => item.path === wanted)
       // Only loose files have lost the directory context needed for an exact match.
       ?? (loose ? images.find((item) => wanted && item.path === basename(wanted)) : undefined);
-    if (!sheet) return { kind: "error", message: `The selection is missing the spritesheet ${declared} named in pet.json.` };
+    if (!sheet) return { kind: "error", detail: `Include ${declared}.` };
   }
   if (!sheet) {
     return {
       kind: "error",
-      message: images.length
-        ? "Several images were selected. Include the pet.json, or choose only the spritesheet."
-        : "Add the pet's spritesheet (.webp or .png), its folder, or a zip of it.",
+      detail: images.length
+        ? "Include pet.json or choose only the pet image."
+        : "Choose the pet image (.webp or .png), its folder, or a zip of that folder.",
     };
   }
   return {

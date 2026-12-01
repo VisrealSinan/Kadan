@@ -3,20 +3,17 @@ import { Egg, FileArchive, FolderOpen, Plus, Sparkles, Upload, Wrench, X } from 
 import { agentPath, api, ApiError, upgradePet } from "./api";
 import { retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
-import { Notice, StatusPill, type StatusTone } from "./ui";
+import { Button, Notice, StatusPill, type StatusTone } from "./ui";
 import Pet, { agentPet } from "./Pet.tsx";
 import { petSheet, usePetImage } from "./PetContext";
-import PetStage, { animationLabel } from "./PetStage";
+import PetStage from "./PetStage";
+import { isConnectionHiccup, partLabel, PET_STATUS } from "./petLabels";
 import { agentHue, cellPosition, COLUMNS, ROWS, sheetRows, type PetSheet, type PetState, type PetVersion } from "./pet";
-import { atlasVersion, resolvePetPackage, type PetPackage, type PickedFile } from "./petImport";
+import { atlasVersion, NOT_A_PET_FILE, resolvePetPackage, type PetPackage, type PickedFile } from "./petImport";
 import type { PetJob } from "./types";
 import { randomUuid } from "./uuid";
 import { canUpgradePet, creationRequest, parsePendingCreation, type CreationRequest } from "./petCreation";
 
-const statuses: Record<PetJob["status"], string> = {
-  queued: "Queued", running: "Creating", cancelling: "Cancelling", cancelled: "Cancelled",
-  interrupted: "Interrupted", failed: "Failed", ready: "Ready to preview",
-};
 const statusTones: Record<PetJob["status"], StatusTone> = {
   queued: "busy", running: "busy", cancelling: "busy", cancelled: "muted",
   interrupted: "warn", failed: "problem", ready: "ok",
@@ -38,7 +35,8 @@ interface RevisionRequest {
   frame_names: string[];
   reason: string;
 }
-interface ImportPreview { url: string; version: PetVersion | null; size: string }
+interface ImportPreview { url: string; version: PetVersion }
+const CONNECTION_TROUBLE = "Having trouble connecting. Trying again…";
 
 function readPendingRevision(key: string): RevisionRequest | null {
   try {
@@ -54,19 +52,6 @@ function readPendingCreation(key: string): CreationRequest | null {
   try {
     return parsePendingCreation(sessionStorage.getItem(key));
   } catch { return null; }
-}
-
-function frameLabel(name: string): string {
-  if (!name.includes("/")) {
-    if (name === "look-0") return "Look directions (0°–157.5°)";
-    if (name === "look-1") return "Look directions (180°–337.5°)";
-    return animationLabel(name);
-  }
-  const [animation, index] = name.split("/");
-  const label = animation.startsWith("look-")
-    ? `Look ${Number(animation.slice(5)) * 180 + Number(index) * 22.5}°`
-    : animationLabel(animation);
-  return `${label} · frame ${Number(index) + 1}`;
 }
 
 /** Generated prompts are one description; imports store the name then the description. */
@@ -159,10 +144,13 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
   const [importName, setImportName] = useState("");
   const [dragging, setDragging] = useState(false);
+  // An unconfirmed repair whose last attempt failed; it is retried quietly.
+  const [revisionTrouble, setRevisionTrouble] = useState(!!initialRevision);
   const importSelection = useRef<{ package: PetPackage | null; url: string | null; ready: boolean } | null>(null);
   const pendingImport = useRef<{ id: string; signature: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const resendRevision = useRef(() => {});
   const candidate = jobs.find((job) => job.id === view) ?? null;
   const characterSheet = candidate?.steps.find((step) => step.name === "character-sheet");
   const isStripMode = candidate?.reference_mode === "template_strips";
@@ -201,6 +189,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
         pendingRevision.current = null;
         sessionStorage.removeItem(revisionKey);
         setRevisionPending(false);
+        setRevisionTrouble(false);
         setRepairReason("");
         setView(completedRevision.id);
         setError("");
@@ -243,6 +232,13 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
   }, [refresh, refreshSelection]);
 
   useEffect(() => () => releaseImportSelection(), []);
+  // Resend an unconfirmed repair with the same id until it is confirmed or refused.
+  useEffect(() => { resendRevision.current = () => void submitRevision(); });
+  useEffect(() => {
+    if (!revisionPending || busy) return;
+    const timer = window.setTimeout(() => resendRevision.current(), 5000);
+    return () => clearTimeout(timer);
+  }, [revisionPending, busy]);
   useEffect(() => {
     folderInput.current?.setAttribute("webkitdirectory", "");
   }, [view, newTab]);
@@ -311,20 +307,28 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       probe.onload = () => {
         if (!current()) return;
         const version = atlasVersion(probe.naturalWidth, probe.naturalHeight);
-        selection.ready = version !== null;
-        setImportPreview({ url, version, size: `${probe.naturalWidth}x${probe.naturalHeight}` });
+        if (version === null) {
+          releaseImportSelection();
+          setImportPackage({
+            kind: "error",
+            detail: `This image is ${probe.naturalWidth} × ${probe.naturalHeight} pixels. Choose an image that is 1536 × 1872, 1536 × 2288, or 1536 × 6032 pixels.`,
+          });
+          return;
+        }
+        selection.ready = true;
+        setImportPreview({ url, version });
       };
       probe.onerror = () => {
         if (!current()) return;
         releaseImportSelection();
         setImportPreview(null);
-        setImportPackage({ kind: "error", message: "The spritesheet could not be read as an image." });
+        setImportPackage({ kind: "error", detail: "Can't open this image." });
       };
       probe.src = url;
     } catch (e) {
       if (!current()) return;
       releaseImportSelection();
-      setImportPackage({ kind: "error", message: "Can't read these files.", detail: (e as Error).message || undefined });
+      setImportPackage({ kind: "error", detail: (e as Error).message || "Can't read these files." });
     }
   }
 
@@ -403,6 +407,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       sessionStorage.removeItem(revisionKey);
       if (alive.current) {
         setRevisionPending(false);
+        setRevisionTrouble(false);
         setRepairReason("");
       }
     } catch (e) {
@@ -411,10 +416,14 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       if (e instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(e.status)) {
         pendingRevision.current = null;
         sessionStorage.removeItem(revisionKey);
-        if (alive.current) setRevisionPending(false);
+        if (alive.current) { setRevisionPending(false); setRevisionTrouble(false); }
         await refresh();
+        if (alive.current) setError(e);
+      } else if (alive.current) {
+        // Still unconfirmed: the effect above resends it.
+        setRevisionTrouble(true);
+        setError(isConnectionHiccup(e) ? "" : e);
       }
-      if (alive.current) setError(e);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -423,101 +432,93 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
   async function select(id: string | null) {
     if (busy) return;
     setBusy(true);
-    setSelectionError("");
+    setError("");
     try {
       // App owns the request so reconciliation survives closing this editor.
       await onSelect(id);
     } catch (e) {
-      if (alive.current) setSelectionError(e);
+      if (alive.current) setError(retryable(e, () => void select(id)));
     } finally {
       if (alive.current) setBusy(false);
     }
   }
 
-  const importSheet: PetSheet | null = importPreview?.version
-    ? { url: importPreview.url, version: importPreview.version }
-    : null;
+  const importSheet: PetSheet | null = importPreview ? { url: importPreview.url, version: importPreview.version } : null;
   const importReady = !!importPackage && importPackage.kind !== "error"
     && (importPackage.kind === "zip" || !!importSheet);
 
   const showsNewPanel = view === NEW || (view !== DEFAULT_PET_VIEW && !candidate && !loading);
-  // The import form shows its own error beside the button, where a failed upload is noticed.
+  // The import form shows its own problem beside the button, where a failed upload is noticed.
   const importErrorInline = showsNewPanel && newTab === "import";
+  const connectionTrouble = (revisionPending && revisionTrouble) || isConnectionHiccup(pollError) || isConnectionHiccup(selectionError);
+  const switchTo = (tab: "describe" | "import") => { setNewTab(tab); setError(""); };
   const newPanel = (
     <section className="pet-panel" aria-labelledby="pet-new-title">
       <h3 id="pet-new-title">New pet</h3>
-      <div className="choice" role="tablist" aria-label="How to add a pet">
-        <button type="button" role="tab" aria-selected={newTab === "describe"} className={newTab === "describe" ? "selected" : ""}
-          onClick={() => { setNewTab("describe"); setError(""); }}><Sparkles size={14} /> Describe</button>
-        <button type="button" role="tab" aria-selected={newTab === "import"} className={newTab === "import" ? "selected" : ""}
-          onClick={() => { setNewTab("import"); setError(""); }}><Upload size={14} /> Import</button>
-      </div>
-      {newTab === "describe" ? <form className="pet-form" onSubmit={create}>
-        <label htmlFor="pet-prompt">Character and art style</label>
-        <textarea id="pet-prompt" value={prompt} rows={4} maxLength={4000} required
-          placeholder="Who is this pet, and how should it be drawn?"
-          onChange={(event) => setPrompt(event.target.value)} />
-        <div className="pet-ideas" aria-label="Ideas">
-          {ideas.map((idea) => <button key={idea} type="button" className="button" onClick={() => setPrompt(idea)}>{idea}</button>)}
-        </div>
-        <p className="field-hint">
-          Kadan draws a reference portrait and 11 animation and look strips in the background. You can close this window; your current pet stays in use until you choose the new one.
-        </p>
-        {hasActive && <p className="field-hint">Another pet is being created. Wait for it to finish or cancel it first.</p>}
-        <div className="form-actions">
-          <button className="primary" disabled={busy || loading || hasActive || revisionPending || !prompt.trim()}>
-            {busy ? "Saving…" : "Create pet"}
-          </button>
-        </div>
-      </form> : <form className="pet-form" onSubmit={importPet}>
-        <p className="quiet">
-          Bring over a pet made for ChatGPT or Codex. Use its folder (with <code>pet.json</code> and the spritesheet), a zip of that folder, or just the spritesheet.
-        </p>
-        <div className={`pet-drop ${dragging ? "dragging" : ""}`} hidden={!!importPackage && importPackage.kind !== "error"}
-          onDragOver={(event) => { event.preventDefault(); if (!busy) setDragging(true); }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDragging(false);
-            if (busy) return;
-            void choosePackage(droppedFiles(event.dataTransfer));
-          }}>
-          <Upload size={22} aria-hidden="true" />
-          <p>Drop a pet folder, zip or spritesheet here</p>
-          <div className="pet-drop-actions">
-            <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}><FileArchive size={16} /> Choose files</button>
-            <button type="button" disabled={busy} onClick={() => folderInput.current?.click()}><FolderOpen size={16} /> Choose folder</button>
+      {newTab === "describe" ? <>
+        <form className="pet-form" onSubmit={create}>
+          <label htmlFor="pet-prompt">Describe your pet</label>
+          <textarea id="pet-prompt" value={prompt} rows={4} maxLength={4000} required
+            placeholder="Who is it, and how should it look?"
+            onChange={(event) => setPrompt(event.target.value)} />
+          <div className="pet-ideas" aria-label="Pet ideas">
+            {ideas.map((idea) => <button key={idea} type="button" className="button" onClick={() => setPrompt(idea)}>{idea}</button>)}
           </div>
-          <input ref={fileInput} type="file" multiple hidden disabled={busy}
-            accept=".zip,.json,.webp,.png,application/zip,application/json,image/webp,image/png"
-            onChange={(event) => void choosePackage(Array.from(event.target.files ?? [], (file) => ({ file, path: file.name })))} />
-          <input ref={folderInput} type="file" multiple hidden disabled={busy}
-            onChange={(event) => void choosePackage(Array.from(event.target.files ?? [], (file) => ({ file, path: file.webkitRelativePath || file.name })))} />
-        </div>
-        {importPackage?.kind === "error" && (
-          <ProblemMessage error={{ message: importPackage.message, detail: importPackage.detail }} />
-        )}
-        {importPackage && importPackage.kind !== "error" && <>
-          <div className="pet-import-files">
-            <span>{importPackage.files.map((file) => file.name).join(" + ")}</span>
-            <button type="button" className="icon" aria-label="Choose different files" title="Choose different files" disabled={busy} onClick={clearImport}><X size={16} /></button>
+          <p className="field-hint">
+            {hasActive ? "Another pet is being drawn. Wait for it to finish, or stop it." : "Your current pet stays in use until you switch."}
+          </p>
+          <div className="form-actions">
+            <Button variant="primary" type="submit" busy={busy} busyLabel="Starting…"
+              disabled={loading || hasActive || revisionPending || !prompt.trim()}>Draw pet</Button>
           </div>
-          {importPackage.kind === "files" && importPackage.info?.description && <p className="pet-description">{importPackage.info.description}</p>}
-          <label htmlFor="pet-import-name">Name</label>
-          <input id="pet-import-name" value={importName} maxLength={200} disabled={busy}
-            placeholder={importPackage.kind === "zip" ? "Uses the name in pet.json" : "Imported pet"}
-            onChange={(event) => setImportName(event.target.value)} />
-          {importPackage.kind === "zip"
-            ? <p className="field-hint">The zip is checked when you import it. You can preview the pet before using it.</p>
-            : importPreview && !importSheet
-              ? <p className="error" role="alert">This spritesheet is {importPreview.size}. Choose a pet image sized 1536 × 1872, 1536 × 2288, or 1536 × 6032.</p>
+        </form>
+        <button type="button" className="text-link pet-switch" onClick={() => switchTo("import")}>Have a pet file?</button>
+      </> : <>
+        <form className="pet-form pet-import" onSubmit={importPet}>
+          <p className="field-hint">Use a pet made for ChatGPT or Codex.</p>
+          <div className={`pet-drop ${dragging ? "dragging" : ""}`} hidden={!!importPackage && importPackage.kind !== "error"}
+            onDragOver={(event) => { event.preventDefault(); if (!busy) setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragging(false);
+              if (busy) return;
+              void choosePackage(droppedFiles(event.dataTransfer));
+            }}>
+            <Upload size={22} aria-hidden="true" />
+            <p>Drop your pet file or folder here</p>
+            <div className="pet-drop-actions">
+              <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}><FileArchive size={16} /> Choose file</button>
+              <button type="button" disabled={busy} onClick={() => folderInput.current?.click()}><FolderOpen size={16} /> Choose folder</button>
+            </div>
+            <input ref={fileInput} type="file" multiple hidden disabled={busy}
+              accept=".zip,.json,.webp,.png,application/zip,application/json,image/webp,image/png"
+              onChange={(event) => void choosePackage(Array.from(event.target.files ?? [], (file) => ({ file, path: file.name })))} />
+            <input ref={folderInput} type="file" multiple hidden disabled={busy}
+              onChange={(event) => void choosePackage(Array.from(event.target.files ?? [], (file) => ({ file, path: file.webkitRelativePath || file.name })))} />
+          </div>
+          {importPackage?.kind === "error" && <ProblemMessage error={{ message: NOT_A_PET_FILE, detail: importPackage.detail }} />}
+          {importPackage && importPackage.kind !== "error" && <>
+            <div className="pet-import-files">
+              <span>{importPackage.files.map((file) => file.name).join(" + ")}</span>
+              <button type="button" className="icon" aria-label="Remove selected file or folder" title="Remove selected file or folder" disabled={busy} onClick={clearImport}><X size={16} /></button>
+            </div>
+            {importPackage.kind === "files" && importPackage.info?.description && <p className="pet-description">{importPackage.info.description}</p>}
+            <label htmlFor="pet-import-name">Name</label>
+            <input id="pet-import-name" value={importName} maxLength={200} disabled={busy}
+              placeholder={importPackage.kind === "zip" ? "Name from the pet file" : "Imported pet"}
+              onChange={(event) => setImportName(event.target.value)} />
+            {importPackage.kind === "zip"
+              ? <p className="field-hint">You can preview your pet before using it.</p>
               : importSheet && <PetStage key={importSheet.url} sheet={importSheet} />}
-        </>}
-        <ProblemMessage error={error} retrying={busy} />
-        <div className="form-actions">
-          <button className="primary" disabled={busy || loading || !importReady}>{busy ? "Importing…" : "Import pet"}</button>
-        </div>
-      </form>}
+          </>}
+          <ProblemMessage error={error} retrying={busy} />
+          <div className="form-actions">
+            <button className="primary" disabled={busy || loading || !importReady}>{busy ? "Importing…" : "Import pet"}</button>
+          </div>
+        </form>
+        <button type="button" className="text-link pet-switch" disabled={busy} onClick={() => { clearImport(); switchTo("describe"); }}>Describe a pet instead</button>
+      </>}
     </section>
   );
 
@@ -525,98 +526,84 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     <section className="pet-panel" aria-labelledby="pet-default-title">
       <div className="pet-panel-head">
         <h3 id="pet-default-title">Default pet</h3>
-        <StatusPill tone={selected ? "muted" : "ok"}>{selected ? "Default" : "In use"}</StatusPill>
+        {!selected && <StatusPill tone="ok">In use</StatusPill>}
       </div>
-      <p className="pet-description">Kadan’s built-in animated pet, ready with every animation and look direction.</p>
+      <p className="pet-description">The pet that comes with Kadan.</p>
       <PetStage sheet={defaultPet} />
-      <div className="form-actions">
-        <button className="primary" disabled={busy || !selected} onClick={() => void select(null)}>
-          {selected ? "Use default pet" : "In use"}
-        </button>
-      </div>
+      {selected && <div className="form-actions">
+        <button className="primary" disabled={busy} onClick={() => void select(null)}>Use default pet</button>
+      </div>}
     </section>
   );
 
   const candidatePanel = candidate && (() => {
     const { title, detail } = petTitle(candidate);
     const inUse = selected?.id === candidate.id;
+    const pill = inUse ? "In use" : candidate.status === "running" ? "" : PET_STATUS[candidate.status];
     return (
       <section className="pet-panel" aria-labelledby="pet-candidate-title">
         <div className="pet-panel-head">
           <h3 id="pet-candidate-title">{title}</h3>
           <span role="status">
-            <StatusPill tone={inUse ? "ok" : statusTones[candidate.status]}>
-              {inUse ? "In use" : statuses[candidate.status]}
-            </StatusPill>
+            {pill && <StatusPill tone={inUse ? "ok" : statusTones[candidate.status]}>{pill}</StatusPill>}
           </span>
         </div>
         {detail && <p className="pet-description">{detail}</p>}
-        {candidate.reference_mode === "character_sheet" && <p className="field-hint">
-          Character sheet reference{characterSheet && <> · <a
+        {(candidate.origin === "imported" || candidate.parent_pet_id || characterSheet) && <p className="field-hint">
+          {candidate.origin === "imported" ? "Imported" : candidate.parent_pet_id ? "Edited version" : ""}
+          {candidate.origin !== "imported" && candidate.parent_pet_id && characterSheet && " · "}
+          {characterSheet && <a
             href={`/kadan/api${agentPath(agentKey)}/assets/${encodeURIComponent(characterSheet.output_asset_id)}/content`}
-            target="_blank" rel="noreferrer">View sheet</a></>}
+            target="_blank" rel="noreferrer">See original drawing</a>}
         </p>}
-        <p className="field-hint">
-          {candidate.origin === "imported"
-            ? "Imported"
-            : candidate.parent_pet_id ? "Revised candidate" : "Generated"}
-        </p>
         {active(candidate) && <div className="pet-progress">
-          <progress value={candidate.completed_steps} max={candidate.total_steps} aria-label="Pet creation progress" />
-          <div className="pet-progress-label">
-            <span>{candidate.stage.replaceAll("_", " ")}</span>
-            <span>{candidate.completed_steps} / {candidate.total_steps}</span>
-          </div>
-          <p className="field-hint">Creation continues when you close this window. Your current pet stays in use.</p>
+          <p className="pet-progress-title">Drawing your pet…</p>
+          <progress value={candidate.completed_steps} max={candidate.total_steps} aria-label="Drawing your pet" />
+          <p className="field-hint">This takes a few minutes. You can close this window.</p>
         </div>}
-        {candidate.error && <ProblemMessage error={{ message: "This option couldn't be created.", detail: candidate.error }} />}
-        {candidate.status === "interrupted" && <p className="field-hint">Resume to continue from the saved artwork.</p>}
+        {candidate.error && <ProblemMessage error={{ message: "Kadan couldn't finish drawing this pet.", detail: candidate.error }} />}
+        {candidate.status === "interrupted" && !hasActive && <p className="field-hint">Continue from where you left off.</p>}
         {!active(candidate) && candidate.status !== "ready" && hasActive && <p className="field-hint">
-          Another pet is being created. Resume this one after it finishes.
+          Another pet is being drawn. You can continue this one when it's done.
         </p>}
         {sheet && <PetStage key={candidate.id} sheet={sheet} ready={image.ready} failed={image.failed} />}
         <div className="form-actions">
-          {active(candidate) && <button disabled={busy || revisionPending || candidate.status === "cancelling"} onClick={() => void changeJob("cancel")}>
-            {candidate.status === "cancelling" ? "Cancelling…" : "Cancel creation"}
-          </button>}
-          {["failed", "interrupted", "cancelled"].includes(candidate.status) && <button disabled={busy || hasActive || revisionPending} onClick={() => void changeJob("resume")}>Resume creation</button>}
+          {active(candidate) && <Button busy={candidate.status === "cancelling"} busyLabel="Stopping…" disabled={busy || revisionPending}
+            onClick={() => void changeJob("cancel")}>Stop drawing</Button>}
+          {["failed", "interrupted", "cancelled"].includes(candidate.status) && <button disabled={busy || hasActive || revisionPending} onClick={() => void changeJob("resume")}>Continue drawing</button>}
           {canUpgradePet(candidate) && <button type="button" disabled={busy || hasActive || revisionPending}
-            onClick={() => void submitRevision(true)}>Add new expressions</button>}
-          {sheet && <button className="primary" disabled={busy || !image.ready || inUse}
-            onClick={() => void select(candidate.id)}>{inUse ? "In use" : "Use pet"}</button>}
+            onClick={() => void submitRevision(true)}>Add feelings</button>}
+          {sheet && !inUse && <button className="primary" disabled={busy || !image.ready}
+            onClick={() => void select(candidate.id)}>Use pet</button>}
         </div>
         {!active(candidate) && frame && <details className="pet-repair" open={revisionPending || undefined}>
-          <summary><Wrench size={14} aria-hidden="true" /> {isStripMode ? "Repair an animation" : "Repair a frame"}</summary>
+          <summary><Wrench size={14} aria-hidden="true" /> Fix something</summary>
           <div className="pet-repair-body">
             {frame.output_asset_id ? <img className="pet-repair-image" width={isStripMode ? 240 : 144} height={isStripMode ? 80 : 156}
               src={`/kadan/api${agentPath(agentKey)}/assets/${encodeURIComponent(frame.output_asset_id)}/content`}
-              alt={`${frameLabel(frame.name)} saved artwork`} />
+              alt={partLabel(frame.name)} />
               : sheet && <Pet sheet={sheet} size={72}
                 state={frame.name.startsWith("look-") ? "idle" : frame.name as PetState}
                 lookDirection={frame.name === "look-0" ? 0 : frame.name === "look-1" ? 180 : undefined} />}
             <div className="pet-form">
-              <label htmlFor="pet-repair-frame">{isStripMode ? "Animation" : "Frame"}</label>
+              <label htmlFor="pet-repair-frame">Part to redraw</label>
               <select id="pet-repair-frame" value={frame.name} disabled={busy || revisionPending}
                 onChange={(event) => setRepairFrame(event.target.value)}>
-                {repairFrames.map((step) => <option key={step.name} value={step.name}>{frameLabel(step.name)}</option>)}
+                {repairFrames.map((step) => <option key={step.name} value={step.name}>{partLabel(step.name)}</option>)}
               </select>
               {!isStripMode && ["idle/0", "idle/5"].includes(frame.name) && <p className="field-hint">
-                This neutral frame will reuse the original reference to keep its standing pose consistent.
+                Kadan uses the original drawing to keep the same standing pose.
               </p>}
               <label htmlFor="pet-repair-reason">What needs fixing?</label>
               <textarea id="pet-repair-reason" rows={2} maxLength={1000} value={repairReason}
-                disabled={busy || revisionPending} placeholder="The feet float above the floor during the blink."
+                disabled={busy || revisionPending} placeholder="Its feet float above the ground when it blinks."
                 onChange={(event) => setRepairReason(event.target.value)} />
             </div>
           </div>
-          <p className="field-hint">
-            {isStripMode
-              ? "Creates a revised candidate that keeps every other saved animation. Preview it before choosing Use pet."
-              : "Creates a revised candidate that keeps every other saved frame. Preview it before choosing Use pet."}
-          </p>
+          <p className="field-hint">Kadan redraws only this part. You can preview the edited version before using it.</p>
           <div className="form-actions">
             <button disabled={busy || hasActive || revisionPending || !repairReason.trim()}
-              onClick={() => void submitRevision()}>{isStripMode ? "Regenerate animation" : "Regenerate frame"}</button>
+              onClick={() => void submitRevision()}>Redraw</button>
           </div>
         </details>}
       </section>
@@ -629,21 +616,20 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <header className="pet-editor-head">
         <h2 id="pet-editor-title">{title ?? `${agentName}’s pet`}</h2>
-        <button className="icon" aria-label="Close pet editor" onClick={onClose}><X size={18} /></button>
+        <button className="icon" aria-label="Close pet editor" title="Close pet editor" onClick={onClose}><X size={18} /></button>
       </header>
       <div className="pet-editor-body">
         <nav className="pet-gallery" aria-label="Pets">
           <button className={`pet-card new ${view === NEW ? "current" : ""}`} aria-current={view === NEW || undefined}
             onClick={() => show(NEW)}>
             <span className="pet-thumb"><Plus size={18} aria-hidden="true" /></span>
-            <span className="pet-card-text"><span className="pet-card-title">New pet</span>
-              <span className="pet-card-meta">Describe or import</span></span>
+            <span className="pet-card-text"><span className="pet-card-title">New pet</span></span>
           </button>
           <button className={`pet-card ${view === DEFAULT_PET_VIEW ? "current" : ""}`} aria-current={view === DEFAULT_PET_VIEW || undefined}
             onClick={() => show(DEFAULT_PET_VIEW)}>
             <span className="pet-thumb"><SheetThumb sheet={defaultPet} /></span>
             <span className="pet-card-text"><span className="pet-card-title"><Egg size={12} aria-hidden="true" /> Default pet</span>
-              <span className={`pet-card-meta ${selected ? "" : "in-use"}`}>{selected ? "Default" : "In use"}</span></span>
+              {!selected && <span className="pet-card-meta in-use">In use</span>}</span>
           </button>
           {loading && <p className="quiet" role="status">Loading pets…</p>}
           {jobs.map((job) => {
@@ -656,8 +642,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
               <span className="pet-card-text">
                 <span className="pet-card-title">{petTitle(job).title}</span>
                 <span className={`pet-card-meta ${inUse ? "in-use" : job.status}`}>
-                  {inUse ? "In use" : active(job) ? `${statuses[job.status]} · ${Math.round((job.completed_steps / job.total_steps) * 100)}%`
-                    : job.status === "ready" ? job.origin === "imported" ? "Imported" : "Ready" : statuses[job.status]}
+                  {inUse ? "In use" : job.status === "ready" && job.origin === "imported" ? "Imported" : PET_STATUS[job.status]}
                 </span>
               </span>
             </button>;
@@ -665,12 +650,9 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
         </nav>
         <div className="pet-main">
           {!importErrorInline && <ProblemMessage error={error} retrying={busy} />}
-          {revisionPending && <Notice tone="warning"
-            actions={<button disabled={busy} onClick={() => void submitRevision()}>Try again</button>}>
-            Checking whether your request was saved…
-          </Notice>}
-          <ProblemMessage error={selectionError} onRetry={() => void refreshSelection()} retrying={busy} />
-          <ProblemMessage error={pollError} onRetry={() => void refresh()} />
+          {connectionTrouble && <Notice tone="warning">{CONNECTION_TROUBLE}</Notice>}
+          {!isConnectionHiccup(selectionError) && <ProblemMessage error={selectionError} onRetry={() => void refreshSelection()} retrying={busy} />}
+          {!isConnectionHiccup(pollError) && <ProblemMessage error={pollError} onRetry={() => void refresh()} />}
           {view === NEW ? newPanel
             : view === DEFAULT_PET_VIEW ? defaultPetPanel
             : candidatePanel ?? (loading ? <p className="quiet" role="status">Loading pets…</p> : newPanel)}

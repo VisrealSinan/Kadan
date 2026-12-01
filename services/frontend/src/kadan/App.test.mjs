@@ -87,6 +87,7 @@ async function app(petResponses = [], agentResponses = [[agent]]) {
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./ServerSettings": { default: "ServerSettings", runLocationLabel: (config) => config.mode === "connect" ? config.active_host : "This computer" },
     "./SettingsPage": { default: "SettingsPage" },
+    "./settings/sections": { parseSettingsHash: () => null },
     "./WorkThreadView": { default: "WorkThreadView" },
     "./NewRoutineView": { default: "NewRoutineView" },
     "./RoutineDetailView": { default: "RoutineDetailView" },
@@ -296,7 +297,7 @@ for (const reconciled of [false, true]) {
 }
 
 async function switchAgent(view) {
-  view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   await settle();
   view.render();
   await settle();
@@ -366,7 +367,7 @@ test("a new agent never receives the old agent's resources when its load fails",
   });
   assert.equal(view.findAll(node => node.type === "Chat")[0].props.chain, chain);
   selected = other;
-  view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   await tick();
   view.render();
   assert.equal(view.findAll(node => node.type === "Chat").length, 0);
@@ -390,7 +391,7 @@ test("late resource responses from a previous refresh cannot replace the latest 
       assert.fail(path);
     },
   });
-  const refresh = () => view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  const refresh = () => view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   refresh(); await tick(); view.render();
   refresh(); await tick(); view.render(); await tick(); view.render();
   assert.equal(view.findAll(node => node.type === "Chat")[0].props.chain, newest);
@@ -415,7 +416,7 @@ test("a late pet selection from another agent cannot replace the current pet", a
     },
   });
   selected = other;
-  view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   await tick(); view.render(); await tick(); view.render();
   delayed.resolve({ id: "old-pet", version: 1 });
   await tick(); view.render();
@@ -437,7 +438,7 @@ test("the newest agent refresh wins when an earlier agent request finishes late"
     },
     allResources: async key => [{ ...persona, agent_key: key }],
   });
-  const refresh = () => view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  const refresh = () => view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   refresh(); refresh(); await tick(); view.render(); await tick(); view.render(); await tick(); view.render();
   assert.equal(view.findAll(node => node.type === "Chat")[0].props.agentKey, "other");
   delayed.resolve([agent]); await tick(); view.render();
@@ -458,7 +459,7 @@ test("a failed refresh for the same agent retains its last loaded conversation",
     },
   });
   fail = true;
-  view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   await tick(); view.render(); await tick(); view.render();
   assert.equal(view.findAll(node => node.type === "Chat")[0].props.chain, chain);
   assert.match(view.findAll(node => node.props?.role === "alert")[0].props.children[0], /unavailable/);
@@ -477,7 +478,7 @@ test("a delayed refresh cannot replace newer messages received during that refre
       assert.fail(path);
     },
   });
-  view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   await tick(); view.render();
   view.findAll(node => node.type === "Chat")[0].props.onChange(newer);
   delayed.resolve({ ...chain, version: 2 });
@@ -501,7 +502,7 @@ test("a previous agent's chat callback cannot update the newly loaded agent", as
   });
   const previous = view.findAll(node => node.type === "Chat")[0].props.onChange;
   selected = other;
-  view.findAll(node => node.type === "Sidebar")[0].props.onRefresh();
+  view.findAll(node => node.type === "Sidebar")[0].props.onRetry();
   await tick(); view.render(); await tick(); view.render(); await tick(); view.render();
   previous({ ...chain, version: 10 });
   view.render();

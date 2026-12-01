@@ -349,8 +349,8 @@ test("This computer summarizes Kadan's services in one line", () => {
 
 test("Kadan names where it runs in plain words", () => {
   const stub = new Proxy({}, { get: () => () => null });
-  const settings = load("../kadan/ServerSettings.tsx", { react: stub, "react/jsx-runtime": stub, "lucide-react": stub, "./desktop": stub });
+  const settings = load("../kadan/runLocation.ts", { "./desktop": stub });
   assert.equal(settings.runLocationLabel({ mode: "host", active_host: "http://10.0.0.2:8000" }), "This computer");
-  assert.equal(settings.runLocationLabel({ mode: "connect", active_host: "http://10.0.0.2:8000" }), "http://10.0.0.2:8000");
+  assert.equal(settings.runLocationLabel({ mode: "connect", active_host: "http://10.0.0.2:8000" }), "Another computer");
   assert.equal(settings.runLocationLabel({ active_host: "http://10.0.0.2:8000" }), "This computer");
 });
