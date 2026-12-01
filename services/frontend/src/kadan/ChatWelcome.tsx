@@ -12,7 +12,7 @@ export default function ChatWelcome({ name, hint, onPick }: {
       <h2>{sayHello(name)}</h2>
       {hint && <p className="chat-welcome-hint">{hint}</p>}
       {onPick && (
-        <ul className="chat-starters" aria-label="Ideas to start with">
+        <ul className="chat-starters" aria-label="Starter messages">
           {CHAT_STARTERS.map(text => (
             <li key={text}><button type="button" onClick={() => onPick(text)}>{text}</button></li>
           ))}

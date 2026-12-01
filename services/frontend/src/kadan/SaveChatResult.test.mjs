@@ -69,7 +69,7 @@ const now = () => new Date().toISOString();
 
 test("replies get a labelled menu whose Save to Space works in one click with an automatic title", async () => {
   const view = reply();
-  assert.equal(view.menu().props.label, "More options for this reply");
+  assert.equal(view.menu().props.label, "Reply options");
   assert.deepEqual(Array.from(view.menu().props.items, item => item.label), ["Save to Space"]);
   view.save();
   view.render();
@@ -114,7 +114,7 @@ test("a reply saved earlier says Already in Space and offers no Undo", async () 
   const view = reply();
   view.save();
   await view.settle({ id: "page", created_at: "2020-01-01T00:00:00Z" });
-  assert.equal(view.status().props.children[0], "Already in Space");
+  assert.equal(view.status().props.children[0], "Already saved to Space");
   assert.ok(view.button("Open"));
   assert.equal(view.button("Undo"), undefined);
 });
@@ -144,7 +144,7 @@ test("a reply whose page is in Trash says so and points to Space", async () => {
   const view = reply();
   view.save();
   await view.settle(Object.assign(new Error("This result is in trash."), { status: 409 }), true);
-  assert.equal(problem.describeProblem(view.problem()).message, "This reply is in Space's Trash.");
+  assert.equal(problem.describeProblem(view.problem()).message, "This reply's page is in Space's Trash.");
   assert.ok(view.button("Open Space"));
 });
 

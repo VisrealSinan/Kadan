@@ -18,7 +18,7 @@ import AgentCard from "./AgentCard";
 import { api } from "./api";
 import ChatMenu from "./ChatMenu";
 import ChatWelcome from "./ChatWelcome";
-import { CLOSE_SEARCH, JUMP_TO_LATEST, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
+import { CLOSE_SEARCH, CLOSE_SEARCH_AND_JUMP, JUMP_TO_LATEST, matchLabel, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
 import { readiness } from "./Composer";
 import {
   formatLastSeen,
@@ -786,7 +786,7 @@ export default function DirectChat({
                   className={`message ${role} ${first ? "first" : ""} ${last ? "last" : ""} ${isPending ? "sending" : ""} ${msg.id === match?.id ? "find-match" : ""}`}
                   aria-label={
                     msg.id === match?.id
-                      ? `Matching message ${matchIndex + 1} of ${matches.length}`
+                      ? matchLabel(matchIndex, matches.length)
                       : undefined
                   }
                   title={stamp(msg.created_at)}
@@ -855,7 +855,7 @@ export default function DirectChat({
       {(away || query) && (
         <button type="button" className="jump-latest" onClick={jumpToLatest}>
           <ArrowDown size={14} aria-hidden="true" />
-          {JUMP_TO_LATEST}
+          {find.open ? CLOSE_SEARCH_AND_JUMP : JUMP_TO_LATEST}
         </button>
       )}
 

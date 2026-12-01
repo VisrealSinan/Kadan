@@ -194,9 +194,9 @@ test("find reveals a saved message outside the newest 200 and scrolls to it", ()
   assert.equal(view.all(node => node.type === "article").length, 200);
   view.scrolls.length = 0;
   view.search("NEEDLE");
-  assert.equal(view.status(), "1 of 1 match");
+  assert.equal(view.status(), "Match 1 of 1");
   assert.equal(view.all(node => node.type === "article").length, 202);
-  assert.equal(selected(view)[0].props["aria-label"], "Matching message 1 of 1");
+  assert.equal(selected(view)[0].props["aria-label"], "Match 1 of 1");
   assert.equal(view.scrolls.at(-1).node.type, "article");
   assert.equal(view.scrolls.at(-1).options.block, "center");
   assert.ok(view.scrolls.every(scroll => scroll.node.type === "article"));
@@ -208,19 +208,19 @@ test("find counts messages once, treats punctuation literally and excludes retir
     message("plain", "a"), message("tool", "[a]", "tool"),
   ]));
   view.search("[a]");
-  assert.equal(view.status(), "1 of 2 matches");
+  assert.equal(view.status(), "Match 1 of 2");
   view.all(node => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
   view.render();
-  assert.equal(view.status(), "2 of 2 matches");
+  assert.equal(view.status(), "Match 2 of 2");
   view.all(node => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
   view.render();
-  assert.equal(view.status(), "1 of 2 matches");
+  assert.equal(view.status(), "Match 1 of 2");
   view.field().props.onKeyDown({ key: "Enter", shiftKey: true, preventDefault() {} });
   view.render();
-  assert.equal(view.status(), "2 of 2 matches");
+  assert.equal(view.status(), "Match 2 of 2");
   view.named("Previous match").props.onClick();
   view.render();
-  assert.equal(view.status(), "1 of 2 matches");
+  assert.equal(view.status(), "Match 1 of 2");
 });
 
 test("empty and missing queries give honest state without moving the conversation", () => {
@@ -276,8 +276,8 @@ test("updates keep the selected message and do not pull a search to the newest r
   view.scrolls.length = 0;
   view.props.chain = { ...view.props.chain, version: 2, messages: [...view.props.chain.messages, message("third", "needle")] };
   view.render();
-  assert.equal(view.status(), "2 of 3 matches");
-  assert.equal(selected(view)[0].props["aria-label"], "Matching message 2 of 3");
+  assert.equal(view.status(), "Match 2 of 3");
+  assert.equal(selected(view)[0].props["aria-label"], "Match 2 of 3");
   assert.equal(view.scrolls.length, 0);
 });
 
@@ -399,7 +399,7 @@ test("Jump to latest returns to the bottom, resumes following and gives focus to
 test("Jump explicitly closes Find and clears its selected match before following latest", () => {
   const view = chat(conversation([message("saved", "needle")]));
   view.search("needle");
-  assert.equal(jump(view).props.children.at(-1), "Jump to latest");
+  assert.equal(jump(view).props.children.at(-1), "Close search and jump to latest");
   view.scrolls.length = 0;
   jump(view).props.onClick();
   view.render();

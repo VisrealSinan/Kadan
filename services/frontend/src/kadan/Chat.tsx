@@ -22,7 +22,7 @@ import SaveChatResult from "./SaveChatResult";
 import ProblemMessage from "./ProblemMessage";
 import { StatusPill } from "./ui";
 import { useUndoDiscard, type UnsentMessage } from "./ChatComposer";
-import { CLOSE_SEARCH, JUMP_TO_LATEST, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
+import { CLOSE_SEARCH, CLOSE_SEARCH_AND_JUMP, JUMP_TO_LATEST, matchLabel, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
 
 interface Props {
   agentKey: string;
@@ -699,7 +699,7 @@ export default function Chat({
                     else messageElements.current.delete(message.id);
                   }}
                   className={`message ${message.role} ${first ? "first" : ""} ${last ? "last" : ""} ${message === outgoing ? "sending" : ""} ${message.id === match?.id ? "find-match" : ""}`}
-                  aria-label={message.id === match?.id ? `Matching message ${matchIndex + 1} of ${matches.length}` : undefined}
+                  aria-label={message.id === match?.id ? matchLabel(matchIndex, matches.length) : undefined}
                   title={stamp(message.created_at)}
                 >
                   <h3 className={message.role === "user" || message.role === "assistant" ? "sr-only" : "role"}>
@@ -743,7 +743,7 @@ export default function Chat({
         </div>
       </div>
       {(away || query) && <button type="button" className="jump-latest" onClick={jumpToLatest}>
-        <ArrowDown size={14} aria-hidden="true" />{JUMP_TO_LATEST}
+        <ArrowDown size={14} aria-hidden="true" />{find.open ? CLOSE_SEARCH_AND_JUMP : JUMP_TO_LATEST}
       </button>}
       <Composer
         agentName={agentName}

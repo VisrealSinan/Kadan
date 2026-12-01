@@ -10,21 +10,25 @@ export const PREVIOUS_MATCH = "Previous match";
 export const NEXT_MATCH = "Next match";
 export const CLOSE_SEARCH = "Close search";
 export const JUMP_TO_LATEST = "Jump to latest";
+export const CLOSE_SEARCH_AND_JUMP = "Close search and jump to latest";
 
-/** "2 of 5 matches", "No matches", or nothing before anything is typed. */
+/** "Match 2 of 5", "No matches", or nothing before anything is typed. */
 export function searchCount(query: string, index: number, total: number): string {
   if (!query) return "";
   if (!total) return "No matches";
-  return `${index + 1} of ${total} ${total === 1 ? "match" : "matches"}`;
+  return matchLabel(index, total);
 }
+
+/** "Match 2 of 5": the search count and the highlighted message's name. */
+export const matchLabel = (index: number, total: number) => `Match ${index + 1} of ${total}`;
 
 // Saving a reply to Space.
 export const SAVE_TO_SPACE = "Save to Space";
 export const SAVED_TO_SPACE = "Saved to Space";
-export const ALREADY_IN_SPACE = "Already in Space";
+export const ALREADY_IN_SPACE = "Already saved to Space";
 export const SAVE_FAILED = "Can't save this reply to Space.";
-export const IN_TRASH = "This reply is in Space's Trash.";
-export const REPLY_MENU_LABEL = "More options for this reply";
+export const IN_TRASH = "This reply's page is in Space's Trash.";
+export const REPLY_MENU_LABEL = "Reply options";
 
 /** A page title from the reply's first line. */
 export function replyTitle(content: string): string {
@@ -35,8 +39,8 @@ export function replyTitle(content: string): string {
 /** Ideas a new chat offers so the person knows what to say first. */
 export const CHAT_STARTERS = [
   "What can you help me with?",
-  "Help me plan my day",
-  "Tell me something fun",
+  "Help me plan my day.",
+  "Tell me something fun.",
 ] as const;
 
 export const sayHello = (name: string) => `Say hello to ${name}`;

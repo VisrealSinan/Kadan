@@ -8,8 +8,8 @@ import * as chatActions from "./chatActions.ts";
 test("search counts say what they count", () => {
   assert.equal(chatActions.searchCount("", 0, 3), "");
   assert.equal(chatActions.searchCount("cat", -1, 0), "No matches");
-  assert.equal(chatActions.searchCount("cat", 0, 1), "1 of 1 match");
-  assert.equal(chatActions.searchCount("cat", 1, 4), "2 of 4 matches");
+  assert.equal(chatActions.searchCount("cat", 0, 1), "Match 1 of 1");
+  assert.equal(chatActions.searchCount("cat", 1, 4), "Match 2 of 4");
 });
 
 test("a new chat greets by name and its starters fill the message box", () => {
