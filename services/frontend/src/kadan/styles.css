@@ -411,7 +411,7 @@ svg {
   min-height: 36px;
 }
 .sidebar-search {
-  flex: 1;
+  flex: none;
   min-width: 0;
   flex-direction: row;
   align-items: center;
@@ -448,16 +448,6 @@ svg {
 }
 .sidebar-search input::-webkit-search-cancel-button {
   filter: grayscale(1) opacity(0.6);
-}
-.sidebar-head-btn {
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
-  color: var(--muted);
-}
-.sidebar-head-btn.selected {
-  background: var(--raised);
-  color: var(--text);
 }
 .brand {
   display: flex;
@@ -3560,7 +3550,7 @@ dialog.persona-modal {
   letter-spacing: 0.02em;
 }
 .work-row-project {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3573,7 +3563,6 @@ dialog.persona-modal {
   font-variant-numeric: tabular-nums;
 }
 .work-row-title {
-  margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3616,32 +3605,40 @@ dialog.persona-modal {
   background: currentColor;
   box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 20%, transparent);
 }
-.work-row-provider {
-  margin-left: auto;
-  opacity: 0.85;
+.work-row-sep {
+  flex-shrink: 0;
 }
-.work-thread-row .work-row-action {
+.work-thread-row.has-menu .work-row-title {
+  padding-right: 24px;
+}
+.work-row-menu {
   position: absolute;
-  top: 5px;
+  top: 6px;
   right: 6px;
+}
+.work-row-more {
   width: 24px;
   height: 24px;
-  min-height: 24px;
+  min-height: 24px !important;
   padding: 0;
   border-radius: 6px;
   color: var(--muted);
   opacity: 0;
 }
-.work-row-action:hover:not(:disabled) {
+.work-row-more:hover:not(:disabled) {
   background: var(--line-strong);
   color: var(--text);
 }
-.work-thread-row:hover .work-row-action,
-.work-row-action:focus-visible {
+.work-thread-row:hover .work-row-more,
+.work-thread-row.selected .work-row-more,
+.work-row-more[aria-expanded="true"],
+.work-row-more:focus-visible {
   opacity: 1;
 }
-.work-thread-row:hover .work-row-time {
-  visibility: hidden;
+@media (hover: none) {
+  .work-row-more {
+    opacity: 1;
+  }
 }
 .work-shelves {
   display: flex;
@@ -5953,13 +5950,26 @@ dialog.persona-modal {
 
 /* Routines & Heartbeat: sidebar toggle, buckets, creator, detail and audit views */
 .sidebar-mode-bar {
-  padding: 6px 10px 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px 0;
   border-top: 1px solid var(--line);
 }
 .sidebar-mode-choice {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+}
+.sidebar-new-btn {
+  flex-shrink: 0;
+  gap: 5px;
+  white-space: nowrap;
+}
+.sidebar-new-btn.selected {
+  background: var(--raised);
+  color: var(--text);
 }
 .sidebar-mode-choice button {
   justify-content: center;
@@ -6039,7 +6049,7 @@ dialog.persona-modal {
   font-weight: 600;
 }
 
-/* New creation toggle (Work thread / Routine) */
+/* New-task toggle (Do it now / Schedule it) */
 .new-mode-choice {
   margin-bottom: 18px;
 }

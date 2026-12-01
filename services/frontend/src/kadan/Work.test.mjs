@@ -233,7 +233,8 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
   const nodes = elements(tree);
   const fullText = textOf(tree);
 
-  assert.ok(fullText.includes("What should we build in Aidoru?"));
+  assert.ok(fullText.includes("What would you like done?"));
+  assert.ok(fullText.includes("In Aidoru"));
   assert.ok(!fullText.includes("Task title"));
   const projectPicker = nodes.find(n => typeof n.type === "function" && n.type.name === "ProjectPicker");
   assert.equal(projectPicker.props.value, "proj-1");
