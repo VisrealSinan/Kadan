@@ -847,6 +847,7 @@ export default function App() {
             blocked={loading}
             refreshStatus={refreshStatus}
             onOpenSettings={() => show({ name: "settings" })}
+            onOpenSpace={() => show({ name: "space" })}
           />
         ) : (
           <Loading fill>Loading messages…</Loading>

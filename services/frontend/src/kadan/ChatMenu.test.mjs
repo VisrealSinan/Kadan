@@ -1,35 +1,37 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { afterEach, beforeEach, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as chatActions from "./chatActions.ts";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
 import * as problem from "./problem.ts";
 
+const componentSource = ts.transpileModule(readFileSync(new URL("./ChatMenu.tsx", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+const { conversationMarkdown, chatFileName } = await import("./chatExport.ts");
 const state = [];
-const reactUrl = `data:text/javascript,${encodeURIComponent("export const state = []; export const useState = value => [value, next => state.push(next)];")}`;
-const componentUrl = new URL("./ChatExport.tsx", import.meta.url).href;
-const loader = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (context.parentURL === componentUrl) {
-      if (specifier === "react") return { url: reactUrl, shortCircuit: true };
-      if (specifier === "./chatExport") return { url: new URL("./chatExport.ts", import.meta.url).href, shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url !== componentUrl) return nextLoad(url, context);
-    const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
-      compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
-    });
-    return { format: "module", source: outputText, shortCircuit: true };
-  },
-});
-const { state: updates } = await import(reactUrl);
-const { default: ChatExport } = await import(componentUrl);
-loader.deregister();
+const updates = [];
+function loadMenu() {
+  const exports = {};
+  const jsx = (type, props) => ({ type, props });
+  runInNewContext(componentSource, {
+    exports, Blob, URL, setTimeout: (...args) => globalThis.setTimeout(...args),
+    window: globalThis.window, document: globalThis.document,
+    require: name => ({
+      react: { useState: value => [value, next => updates.push(next)] },
+      "react/jsx-runtime": { jsx, jsxs: jsx },
+      "./ActionMenu": { default: "ActionMenu" },
+      "./ProblemMessage": { default: "ProblemMessage" },
+      "./chatActions": chatActions,
+      "./chatExport": { conversationMarkdown, chatFileName },
+      "./problem": problem,
+    })[name],
+  });
+  return exports.default;
+}
 
 const originals = new Map(["window", "document", "setTimeout"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 const createUrl = URL.createObjectURL;
@@ -61,26 +63,43 @@ const chain = messages => ({
   updated_at: "2026-10-23T12:00:00Z", messages,
 });
 const saved = { role: "user", content: "Confirmed saved note", created_at: "2026-10-23T12:00:00Z", attachment_ids: [], resource_ids: [], sources: [] };
-const button = messages => ChatExport({ chain: chain(messages), agentName: "Haru" }).props.children[0];
+function render(messages, extra = {}) {
+  const tree = loadMenu()({ chain: chain(messages), agentName: "Haru", onSearch() {}, searchDisabled: false, ...extra });
+  const menu = tree.props.children[0];
+  return { tree, menu, item: label => menu.props.items.find(item => item.label === label) };
+}
 
-test("download control names its format and disables empty or hidden-only history", () => {
+test("one labelled chat menu offers Search this chat and Download chat", () => {
+  let searched = 0;
+  const view = render([saved], { onSearch: () => searched++ });
+  assert.equal(view.menu.type, "ActionMenu");
+  assert.equal(view.menu.props.label, "Chat options");
+  assert.equal(view.menu.props.showLabel, true);
+  assert.deepEqual(Array.from(view.menu.props.items, item => item.label), ["Search this chat", "Download chat"]);
+  view.item("Search this chat").onSelect();
+  assert.equal(searched, 1);
+  assert.equal(render([saved], { searchDisabled: true }).item("Search this chat").disabled, true);
+});
+
+test("download is disabled for empty or hidden-only history", () => {
   for (const messages of [[], [{ ...saved, role: "tool" }]]) {
-    const control = button(messages);
-    assert.equal(control.props["aria-label"], "Download saved chat as Markdown");
-    assert.equal(control.props.disabled, true);
-    control.props.onClick();
+    const download = render(messages).item("Download chat");
+    assert.equal(download.disabled, true);
+    assert.equal(download.title, "No messages yet");
+    download.onSelect();
     assert.deepEqual(state, []);
     assert.deepEqual(updates, []);
   }
 });
 
-test("download handler saves the confirmed snapshot with a stable safe filename and releases the URL", async () => {
-  const control = button([saved]);
-  assert.equal(control.props.disabled, false);
-  control.props.onClick();
+test("download saves the confirmed snapshot named after the agent and today's date, then releases the URL", async () => {
+  const download = render([saved]).item("Download chat");
+  assert.equal(download.disabled, false);
+  download.onSelect();
   assert.equal(blob.type, "text/markdown;charset=utf-8");
   assert.ok((await blob.text()).includes(saved.content));
-  assert.equal(link.download, "kadan-haru-saved-conversation.md");
+  assert.equal(link.download, chatFileName("Haru", new Date()));
+  assert.match(link.download, /^Haru chat \d{4}-\d{2}-\d{2}\.md$/);
   assert.equal(link.href, "blob:snapshot");
   assert.deepEqual(state, ["append", "click", "remove"]);
   assert.deepEqual(updates, [""]);
@@ -88,17 +107,18 @@ test("download handler saves the confirmed snapshot with a stable safe filename 
   assert.equal(state.at(-1), "revoke:blob:snapshot");
 });
 
-test("failed download starts report an error and clean up for retry", () => {
-  const control = button([saved]);
+test("a failed download shows a plain problem with Try again and cleans up", () => {
+  const download = render([saved]).item("Download chat");
   link.click = () => { throw new Error("Download failed"); };
-  control.props.onClick();
-  assert.deepEqual(updates, ["", "Could not start chat download. Try again."]);
+  download.onSelect();
+  const shown = updates.at(-1);
+  assert.ok(problem.isRetryable(shown));
+  assert.equal(problem.describeProblem(shown.cause).message, "Can't download this chat.");
   assert.deepEqual(state, ["append", "remove"]);
   release();
   assert.equal(state.at(-1), "revoke:blob:snapshot");
   link.click = () => state.push("click");
-  control.props.onClick();
-  assert.equal(updates.at(-1), "");
+  shown.retry();
   assert.ok(state.includes("click"));
 });
 
@@ -127,7 +147,7 @@ test("Chat passes saved history to export while its draft and optimistic outgoin
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": problem,
     "./SaveChatResult": {},
-    "./AgentCard": {}, "./ChatExport.tsx": { default: "ChatExport" },
+    "./AgentCard": {}, "./ChatMenu": { default: "ChatMenu" }, "./ChatWelcome": { default: "ChatWelcome" }, "./chatActions": chatActions,
     "./presence": {}, "./PetContext": { useAgentPet: () => null },
     "./api": {}, "./uuid": {},
     "./agentRuns": agentRuns,
@@ -149,7 +169,7 @@ test("Chat passes saved history to export while its draft and optimistic outgoin
   const nodes = elements(tree);
   assert.ok(nodes.some(node => node.type === "article" && node.props.className.includes("sending")));
   assert.equal(nodes.find(node => node.type === "Composer").props.value, "Unsent draft");
-  const download = nodes.find(node => node.type === "ChatExport");
+  const download = nodes.find(node => node.type === "ChatMenu");
   assert.equal(download.props.chain, snapshot);
   assert.deepEqual(download.props.chain.messages, [saved]);
 });

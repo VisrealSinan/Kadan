@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as chatActions from "./chatActions.ts";
 
 function transpile(file) {
   return ts.transpileModule(
@@ -65,7 +66,7 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./AgentCard": { default: "AgentCard" },
     "./api": { api: async () => ({}) },
-    "./ChatExport.tsx": { default: "ChatExport" },
+    "./ChatMenu": { default: "ChatMenu" }, "./ChatWelcome": { default: "ChatWelcome" }, "./chatActions": chatActions,
     "./Composer": { readiness: (s) => ({ storage: s?.tsuchi?.state === "ready", chat: s?.tsuchi?.state === "ready" && s?.hikari?.state === "ready" }) },
     "./groupChat": helpers,
     "./Markdown": { default: ({ children }) => ({ type: "Markdown", props: { children } }) },
@@ -102,7 +103,7 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
   });
 }
 
-test("empty DirectChat renders Kadan's home stage with grounded Pet, Edit pet, and Message Dot composer", () => {
+test("empty DirectChat greets with Say hello, the privacy line and starters, and leaves Edit pet to the agent card", () => {
   const now = new Date().toISOString();
   const snapshot = {
     room: { id: "dm", title: "Dot", kind: "direct", direct_participant_id: "p-dot", consecutive_agent_turns: 0, max_consecutive_agent_turns: 6, version: 1, created_at: now, updated_at: now },
@@ -127,8 +128,11 @@ test("empty DirectChat renders Kadan's home stage with grounded Pet, Edit pet, a
   assert.equal(tree.props["aria-label"], "Chat with Dot");
   assert.ok(all.some((node) => node.props?.className === "home-stage"));
   assert.ok(all.some((node) => node.type === "Pet" && node.props?.size === 192 && node.props?.grounded === true));
-  assert.ok(text.includes("Only you and Dot can see this chat."));
-  assert.ok(all.some((node) => node.type === "button" && textOf(node) === "Edit pet"));
+  const welcome = all.find((node) => node.type === "ChatWelcome");
+  assert.equal(welcome.props.name, "Dot");
+  assert.equal(welcome.props.hint, "Only you and Dot can see this chat.");
+  assert.equal(typeof welcome.props.onPick, "function");
+  assert.equal(all.some((node) => node.type === "button" && textOf(node) === "Edit pet"), false);
   assert.equal(all.some((node) => node.props?.className === "gc-tag-bar"), false);
   assert.equal(text.includes("Participants & Connections"), false);
   assert.equal(all.find((node) => node.type === "ChatComposer").props.placeholder, "Message Dot");

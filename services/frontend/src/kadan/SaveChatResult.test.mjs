@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as chatActions from "./chatActions.ts";
 import * as problem from "./problem.ts";
 
 const source = ts.transpileModule(readFileSync(new URL("./SaveChatResult.tsx", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-function editor(disabled = false) {
-  const slots = [], calls = [];
-  let cursor = 0, tree, resolve, reject;
+function reply({ disabled = false, onOpenSpace = () => {} } = {}) {
+  const slots = [], calls = [], pending = [];
+  let cursor = 0, tree;
   const jsx = (type, props) => ({ type, props });
   const exports = {};
   const modules = {
@@ -24,102 +25,138 @@ function editor(disabled = false) {
       useRef(value) { const index = cursor++; return slots[index] ??= { current: value }; },
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
+    "./ActionMenu": { default: "ActionMenu" },
     "./ProblemMessage": { default: "ProblemMessage" },
-    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
+    "./chatActions": chatActions,
     "./problem": problem,
     "./api": {
       agentPath: key => `/agents/${key}`,
-      api(path, body) {
-        calls.push({ path, body });
-        return new Promise((yes, no) => { resolve = yes; reject = no; });
+      api(path, body, method = "POST") {
+        calls.push({ path, body, method });
+        return new Promise((resolve, reject) => pending.push({ resolve, reject }));
       },
     },
   };
-  runInNewContext(source, { exports, require: name => modules[name] });
+  runInNewContext(source, { exports, require: name => modules[name], Date });
   function render() {
     cursor = 0;
-    tree = exports.default({ agentKey: "guide", conversationId: "chat", disabled,
+    tree = exports.default({ agentKey: "guide", conversationId: "chat", disabled, onOpenSpace,
       message: { id: "reply", role: "assistant", content: "# Useful result\nDetails" },
     });
     return tree;
   }
-  function find(node, predicate) {
-    if (!node || typeof node !== "object") return null;
-    if (predicate(node)) return node;
-    for (const child of [node.props?.children].flat(Infinity)) {
-      const found = find(child, predicate);
-      if (found) return found;
-    }
-    return null;
-  }
-  render();
-  find(tree, node => node.type === "button").props.onClick();
+  const all = (node = tree) => !node || typeof node !== "object" ? []
+    : [node, ...[node.props?.children, node.props?.actions].flat(Infinity).flatMap(child => all(child ?? null))];
   render();
   return {
     calls, render,
-    find: predicate => find(tree, predicate),
-    submit: () => find(tree, node => node.type === "form").props.onSubmit({ preventDefault() {} }),
-    resolve: value => resolve(value), reject: error => reject(error),
-    setDisabled(value) { disabled = value; render(); },
+    all: () => all(),
+    menu: () => all().find(node => node.type === "ActionMenu"),
+    button: label => all().find(node => node.type === "button" && [node.props.children].flat().includes(label)),
+    status: () => all().find(node => node.props?.role === "status"),
+    problem: () => all().find(node => node.type === "ProblemMessage").props.error,
+    save() { return this.menu().props.items.find(item => item.label === "Save to Space").onSelect(); },
+    settle: async (value, fail) => {
+      const next = pending.shift();
+      if (fail) next.reject(value); else next.resolve(value);
+      await new Promise(resolve => setImmediate(resolve));
+      render();
+    },
   };
 }
 
-const text = node => JSON.stringify(node);
+const now = () => new Date().toISOString();
 
-test("save uses persisted reply identity and confirms only after storage acknowledgement", async () => {
-  const view = editor();
-  assert.equal(view.find(node => node.type === "input").props.value, "Useful result");
-  const pending = view.submit();
+test("replies get a labelled menu whose Save to Space works in one click with an automatic title", async () => {
+  const view = reply();
+  assert.equal(view.menu().props.label, "More options for this reply");
+  assert.deepEqual(Array.from(view.menu().props.items, item => item.label), ["Save to Space"]);
+  view.save();
   view.render();
-  assert.equal(view.find(node => node.type === "button" && node.props.type === "submit").props.disabled, true);
-  assert.equal(view.find(node => node.props?.role === "status"), null);
+  assert.equal(view.status().props.children, "Saving…");
   assert.equal(view.calls[0].path, "/agents/guide/conversations/chat/messages/reply/document");
   assert.equal(view.calls[0].body.title, "Useful result");
-  view.resolve({ id: "document", title: "Stored title" });
-  await pending;
-  assert.match(text(view.render()), /Saved to Space as a page/);
-  assert.match(text(view.render()), /Stored title/);
-  assert.equal(view.find(node => node.type === "form"), null);
+  await view.settle({ id: "page", title: "Useful result", created_at: now() });
+  assert.equal(view.status().props.children[0], "Saved to Space");
+  assert.ok(view.button("Open"));
+  assert.ok(view.button("Undo"));
+  assert.equal(view.menu(), undefined);
 });
 
-test("rapid submits cannot create concurrent requests", async () => {
-  const view = editor();
-  const pending = view.submit();
-  await view.submit();
+test("Open goes to Space", async () => {
+  let opened = 0;
+  const view = reply({ onOpenSpace: () => opened++ });
+  view.save();
+  await view.settle({ id: "page", created_at: now() });
+  view.button("Open").props.onClick();
+  assert.equal(opened, 1);
+});
+
+test("Undo moves the new page to Trash, and saving again restores it", async () => {
+  const view = reply();
+  view.save();
+  await view.settle({ id: "page", created_at: now() });
+  view.button("Undo").props.onClick();
+  assert.deepEqual(view.calls[1], { path: "/agents/guide/space/items/page", body: undefined, method: "DELETE" });
+  await view.settle(undefined);
+  assert.ok(view.menu());
+  view.save();
+  assert.equal(view.calls[2].path, "/agents/guide/space/items/page/restore");
+  assert.equal(view.calls[2].method, "POST");
+  await view.settle({ id: "page" });
+  assert.equal(view.calls[3].path, "/agents/guide/conversations/chat/messages/reply/document");
+  await view.settle({ id: "page", created_at: "2020-01-01T00:00:00Z" });
+  assert.equal(view.status().props.children[0], "Saved to Space");
+  assert.ok(view.button("Undo"));
+});
+
+test("a reply saved earlier says Already in Space and offers no Undo", async () => {
+  const view = reply();
+  view.save();
+  await view.settle({ id: "page", created_at: "2020-01-01T00:00:00Z" });
+  assert.equal(view.status().props.children[0], "Already in Space");
+  assert.ok(view.button("Open"));
+  assert.equal(view.button("Undo"), undefined);
+});
+
+test("rapid clicks cannot start two saves", async () => {
+  const view = reply();
+  view.save();
+  view.save();
   assert.equal(view.calls.length, 1);
-  view.resolve({ id: "document", title: "Title" });
-  await pending;
+  await view.settle({ id: "page", created_at: now() });
 });
 
-test("uncertain save preserves the title and retry uses the same source identity", async () => {
-  const view = editor();
-  view.find(node => node.type === "input").props.onChange({ target: { value: "My result" } });
-  view.render();
-  const pending = view.submit();
-  view.reject(new Error("Storage unavailable"));
-  await pending;
-  view.render();
-  const shown = view.find(node => node.type === "ProblemMessage").props.error;
-  assert.equal(shown.message, "Can't confirm that this page was saved.");
-  assert.equal(shown.detail, "Storage unavailable");
-  assert.equal(view.find(node => node.type === "button" && node.props.type === "submit").props.children, "Try again");
-  assert.equal(view.find(node => node.type === "input").props.value, "My result");
-  const retry = view.submit();
-  assert.equal(view.calls[0].path, view.calls[1].path);
-  assert.equal(view.calls[1].body.title, "My result");
-  view.resolve({ id: "same-document", title: "Original saved title" });
-  await retry;
-  assert.match(text(view.render()), /Original saved title/);
+test("a failed save shows a plain problem whose Try again repeats the same save", async () => {
+  const view = reply();
+  view.save();
+  await view.settle(Object.assign(new Error("Storage unavailable"), { status: 503 }), true);
+  const shown = view.problem();
+  assert.ok(problem.isRetryable(shown));
+  assert.equal(problem.describeProblem(shown).message, "Can't save this reply to Space.");
+  shown.retry();
+  assert.equal(view.calls[1].path, view.calls[0].path);
+  await view.settle({ id: "page", created_at: now() });
+  assert.equal(view.status().props.children[0], "Saved to Space");
 });
 
-test("storage unavailability and a blank title do not submit", async () => {
-  const view = editor(true);
-  await view.submit();
+test("a reply whose page is in Trash says so and points to Space", async () => {
+  const view = reply();
+  view.save();
+  await view.settle(Object.assign(new Error("This result is in trash."), { status: 409 }), true);
+  assert.equal(problem.describeProblem(view.problem()).message, "This reply is in Space's Trash.");
+  assert.ok(view.button("Open Space"));
+});
+
+test("nothing is saved while chat storage is unavailable", () => {
+  const view = reply({ disabled: true });
+  assert.equal(view.menu().props.items[0].disabled, true);
+  view.save();
   assert.equal(view.calls.length, 0);
-  view.setDisabled(false);
-  view.find(node => node.type === "input").props.onChange({ target: { value: "  " } });
-  view.render();
-  await view.submit();
-  assert.equal(view.calls.length, 0);
+});
+
+test("automatic titles come from the reply's first line", () => {
+  assert.equal(chatActions.replyTitle("## Plan for Monday\nMore"), "Plan for Monday");
+  assert.equal(chatActions.replyTitle("   \n"), "Saved reply");
+  assert.equal(chatActions.replyTitle("x".repeat(300)).length, 100);
 });

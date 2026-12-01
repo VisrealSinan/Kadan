@@ -1,10 +1,11 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, ArrowDown, ArrowUpRight, Search, X } from "lucide-react";
+import { ArrowUp, ArrowDown, ArrowUpRight } from "lucide-react";
 import Markdown from "./Markdown";
 import Composer, { readiness } from "./Composer";
 import Pet, { useMood } from "./Pet.tsx";
 import AgentCard from "./AgentCard";
-import ChatExport from "./ChatExport.tsx";
+import ChatMenu from "./ChatMenu";
+import ChatWelcome from "./ChatWelcome";
 import { activeLabel } from "./presence";
 import { useAgentPet } from "./PetContext";
 import { agentPath, api } from "./api";
@@ -21,6 +22,7 @@ import SaveChatResult from "./SaveChatResult";
 import ProblemMessage from "./ProblemMessage";
 import { StatusPill } from "./ui";
 import { useUndoDiscard, type UnsentMessage } from "./ChatComposer";
+import { CLOSE_SEARCH, JUMP_TO_LATEST, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
 
 interface Props {
   agentKey: string;
@@ -42,6 +44,8 @@ interface Props {
   refreshStatus: () => Promise<void>;
   /** Opens Settings, where chat gets set up. */
   onOpenSettings?: () => void;
+  /** Opens Space, where saved replies live. */
+  onOpenSpace?: () => void;
 }
 /** Messages further apart than 30 minutes get a full-width timestamp divider bar. */
 const BREAK_MS = 30 * 60 * 1000;
@@ -50,7 +54,7 @@ const PAGE = 200;
 const NEAR_LATEST = 80;
 const ACTIVE_POLL_MS = 350;
 const IDLE_POLL_MS = 2000;
-const ROLE = { user: "You", assistant: "Assistant", system: "System", tool: "Tool" } as const;
+const ROLE = { user: "You", system: "Kadan", tool: "Tool" } as const;
 
 function breakLabel(value: string) {
   const date = new Date(value);
@@ -87,8 +91,9 @@ function Attachment({ agentKey, id }: { agentKey: string; id: string }) {
     }).catch(() => { if (!closed) setFailed(true); });
     return () => { closed = true; };
   }, [path, attempt]);
-  if (failed) return <button className="attachment-link" onClick={() => setAttempt(attempt + 1)}>Reload attachment</button>;
-  if (!asset) return <span className="attachment-link">Loading attachment…</span>;
+  if (failed) return <span className="attachment-link">Can't load this file.
+    <button type="button" className="text-link" onClick={() => setAttempt(attempt + 1)}>Try again</button></span>;
+  if (!asset) return <span className="attachment-link">Loading file…</span>;
   const content = `/kadan/api${path}/content`;
   return isImageAsset(asset) ? (
     <a className="message-image" href={content} target="_blank" rel="noreferrer">
@@ -116,6 +121,7 @@ export default function Chat({
   blocked,
   refreshStatus,
   onOpenSettings,
+  onOpenSpace,
 }: Props) {
   const petSheet = useAgentPet(agentKey);
   const { draft: draftKey, pending: pendingKey } = chatStorageKeys(agentKey, chain.id);
@@ -538,6 +544,11 @@ export default function Chat({
   const outcome = !sending && currentResponseOutcome(chain, conversationRuns);
   const imageJob = visibleImageJobs(chain, images).at(-1);
   const pictureStatus = imageJob && imageStatus(imageJob);
+  const composerField = useRef<HTMLTextAreaElement>(null);
+  function pickStarter(text: string) {
+    setDraft(text);
+    composerField.current?.focus();
+  }
   const statusLine = readinessStatus(agentName, status) ?? progress ?? pictureStatus ?? (outcome ? REPLY_STOPPED : null);
   const empty = items.length === 0 && !streamingDraft;
   const working = modelLoading || typing || generating || imagePending;
@@ -613,38 +624,34 @@ export default function Chat({
           {agentCard}
         </div>
       )}
-      <ChatExport chain={chain} agentName={agentName} />
-      <div className={`conversation-find ${find.open ? "is-open" : ""}`} onKeyDown={(event) => {
-        if (find.open && event.key === "Escape") { event.preventDefault(); closeFind(); }
-      }}>
-        <button ref={findButton} type="button" disabled={!saved.length && !find.open} aria-expanded={find.open}
-          aria-label={find.open ? "Close find" : "Find in conversation"} title={find.open ? "Close find" : "Find in conversation"}
-          onClick={() => find.open ? closeFind() : setFind({ ...closedFind, open: true })}>
-          {find.open ? <X size={16} /> : <Search size={16} />}
-        </button>
-        {find.open && (
-          <form role="search" aria-label="Find in conversation" onSubmit={(event) => {
+      <ChatMenu chain={chain} agentName={agentName} buttonRef={findButton}
+        searchDisabled={!saved.length && !find.open} onSearch={() => setFind(find.open ? find : { ...closedFind, open: true })} />
+      {find.open && (
+        <div className="conversation-find" onKeyDown={(event) => {
+          if (event.key === "Escape") { event.preventDefault(); closeFind(); }
+        }}>
+          <form role="search" aria-label={SEARCH_LABEL} onSubmit={(event) => {
             event.preventDefault();
             moveMatch(1);
           }}>
             <label className="search-field">
-              <span className="sr-only">Find in saved text</span>
-              <input type="search" autoFocus placeholder="Find in saved text" value={find.query}
+              <span className="sr-only">{SEARCH_LABEL}</span>
+              <input type="search" autoFocus placeholder={SEARCH_LABEL} value={find.query}
                 onChange={(event) => setFind({ ...find, query: event.target.value, messageId: "" })}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && event.shiftKey) { event.preventDefault(); moveMatch(-1); }
                 }} />
             </label>
-            <span className="find-count" role="status" aria-live="polite">
-              {query ? matches.length ? `${matchIndex + 1} of ${matches.length} messages` : "No matching messages" : "Saved text only"}
-            </span>
-            <button type="button" disabled={!matches.length} aria-label="Previous matching message" title="Previous (Shift+Enter)"
-              onClick={() => moveMatch(-1)}><ArrowUp size={16} /></button>
-            <button type="submit" disabled={!matches.length} aria-label="Next matching message" title="Next (Enter)"><ArrowDown size={16} /></button>
+            <span className="find-count" role="status" aria-live="polite">{searchCount(query, matchIndex, matches.length)}</span>
+            <button type="button" className="icon" disabled={!matches.length} aria-label={PREVIOUS_MATCH} title={PREVIOUS_MATCH}
+              onClick={() => moveMatch(-1)}><ArrowUp size={16} aria-hidden="true" /></button>
+            <button type="submit" className="icon" disabled={!matches.length} aria-label={NEXT_MATCH} title={NEXT_MATCH}>
+              <ArrowDown size={16} aria-hidden="true" /></button>
+            <button type="button" aria-label={CLOSE_SEARCH} onClick={closeFind}>Close</button>
           </form>
-        )}
-      </div>
-      <div className="messages" ref={messages} role="region" aria-label="Conversation messages" tabIndex={-1}
+        </div>
+      )}
+      <div className="messages" ref={messages} role="region" aria-label="Chat messages" tabIndex={-1}
         onScroll={(event) => {
           const element = event.currentTarget;
           const near = element.scrollHeight - element.clientHeight - element.scrollTop <= NEAR_LATEST;
@@ -661,8 +668,7 @@ export default function Chat({
                 </button>
                 {agentCard}
               </div>
-              <h2>{agentName}</h2>
-              <button className="pet-edit-link" onClick={onEditPet}>Edit pet</button>
+              <ChatWelcome name={agentName} onPick={ready.chat && !blocked ? pickStarter : undefined} />
             </div>
           ) : (
             hidden > 0 && (
@@ -679,7 +685,6 @@ export default function Chat({
             const split = gap(previous, message);
             const first = split || previous?.role !== message.role;
             const last = gap(message, next) || next?.role !== message.role;
-            const tags = message.resource_ids?.length > 0;
             const sources = message.sources?.length > 0;
             return (
               <Fragment key={message.id}>
@@ -698,26 +703,18 @@ export default function Chat({
                   title={stamp(message.created_at)}
                 >
                   <h3 className={message.role === "user" || message.role === "assistant" ? "sr-only" : "role"}>
-                    {ROLE[message.role]}
+                    {message.role === "assistant" ? agentName : ROLE[message.role]}
                   </h3>
                   {message.content && <div className="body">
                     <Markdown>{message.content}</Markdown>
                   </div>}
                   {message.role === "assistant" && message.content.trim() &&
                     <SaveChatResult key={`${agentKey}:${chain.id}:${message.id}`} agentKey={agentKey} conversationId={chain.id}
-                      message={message} disabled={blocked || !ready.storage} />}
+                      message={message} disabled={blocked || !ready.storage} onOpenSpace={onOpenSpace} />}
                   {message.attachment_ids?.map((id) => <Attachment key={id} agentKey={agentKey} id={id} />)}
-                  {(tags || sources) && (
+                  {sources && (
                     <footer>
-                      {message.resource_ids.map((id) => (
-                        <StatusPill key={id}>
-                          {`Resource ${id.slice(0, 8)}`}
-                        </StatusPill>
-                      ))}
-                      {message.sources?.length > 0 &&
-                        <StatusPill>
-                          Attachments saved
-                        </StatusPill>}
+                      <StatusPill>Attachments saved</StatusPill>
                     </footer>
                   )}
                 </article>
@@ -731,7 +728,7 @@ export default function Chat({
           })}
           {streamingDraft ? (
             <article className="message assistant first last streaming" aria-live="polite">
-              <h3 className="sr-only">{ROLE.assistant}</h3>
+              <h3 className="sr-only">{agentName}</h3>
               <div className="body">
                 <Markdown>{streamingDraft}</Markdown>
               </div>
@@ -746,7 +743,7 @@ export default function Chat({
         </div>
       </div>
       {(away || query) && <button type="button" className="jump-latest" onClick={jumpToLatest}>
-        <ArrowDown size={14} />{find.open ? "Close find and jump to latest" : "Jump to latest"}
+        <ArrowDown size={14} aria-hidden="true" />{JUMP_TO_LATEST}
       </button>}
       <Composer
         agentName={agentName}
@@ -764,6 +761,7 @@ export default function Chat({
             <button type="button" disabled={stopping} onClick={() => void cancelImage(imageJob)}>Stop picture</button>} />}
         pet={null}
         autoFocus
+        inputRef={composerField}
         onDictating={setDictating}
         problem={<ProblemMessage error={error || pollError} about={{ item: "chat" }}
           onRetry={isRetryable(error) ? undefined : reload} retrying={sending || blocked} />}

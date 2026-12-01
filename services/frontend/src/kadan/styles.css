@@ -992,6 +992,39 @@ main:focus {
   letter-spacing: -0.02em;
   animation: rise 480ms var(--out) 80ms backwards;
 }
+/* A new chat's greeting and starter ideas. */
+.chat-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+.chat-welcome-hint {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.chat-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 520px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  animation: rise 480ms var(--out) 160ms backwards;
+}
+.chat-starters button {
+  min-height: 36px;
+  padding: 6px 14px;
+  border-color: var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
 
 /* Chat */
 .chat {
@@ -1064,7 +1097,8 @@ main:focus {
   background: var(--accent);
   animation: blink 0.9s ease-in-out infinite alternate;
 }
-.chat-export {
+/* The chat's one menu (search, download) in the top-right corner. */
+.chat-menu {
   position: absolute;
   top: 12px;
   right: 12px;
@@ -1072,21 +1106,31 @@ main:focus {
   display: flex;
   align-items: flex-end;
   flex-direction: column;
-  max-width: min(260px, 70%);
+  gap: 8px;
+  max-width: min(320px, 70%);
 }
-.chat-export .icon {
-  width: 44px;
-  height: 44px;
+.chat-menu .action-menu-trigger {
+  min-height: 40px;
+  padding: 0 12px;
+  gap: 6px;
   background: var(--surface);
   border-color: var(--line-strong);
+  color: var(--muted);
+  font-size: 13px;
 }
-.chat-export p {
-  margin: 8px 0 0;
-  padding: 8px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
+.chat-menu .action-menu-trigger:hover,
+.chat-menu .action-menu-trigger[aria-expanded="true"] {
+  color: var(--text);
+}
+.chat-menu .problem {
   background: var(--surface);
-  color: var(--error);
+}
+.action-menu {
+  position: relative;
+}
+.action-menu-list.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 .messages {
   position: relative;
@@ -2837,10 +2881,7 @@ main > .notice {
     border-color: var(--line-strong);
     backdrop-filter: blur(8px);
   }
-  .conversation-find:not(.is-open) {
-    left: 60px;
-  }
-  .conversation-find.is-open {
+  .conversation-find {
     margin-left: 60px;
   }
   .page-inner {
@@ -3096,7 +3137,6 @@ main > .notice {
   background: var(--surface);
   border: 1px solid var(--line);
 }
-.pet-edit-link { margin-top: 8px; color: var(--muted); font-size: 12px; }
 @media (max-width: 760px) {
   .pet-editor-head { padding: 12px 12px 12px 16px; }
   .pet-editor-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -3110,7 +3150,7 @@ main > .notice {
   .pet-card { width: auto; flex: none; max-width: 200px; }
   .pet-main { padding: 16px; }
   .pet-repair-body { grid-template-columns: minmax(0, 1fr); justify-items: center; }
-  .pet-editor button:not(.pet-look-ring button), .pet-editor select, .pet-edit-link { min-height: 44px; }
+  .pet-editor button:not(.pet-look-ring button), .pet-editor select { min-height: 44px; }
 }
 
 /* Agent card: opened from the pet, like a contact card. */
@@ -3231,27 +3271,19 @@ main > .notice {
   visibility: visible;
   transform: translateX(-50%) translateY(0);
 }
-/* Find opens in the pet's space so results stay readable in a narrow chat pane. */
+/* Search opens in the pet's space so results stay readable in a narrow chat pane. */
 .conversation-find {
-  position: absolute;
-  top: 8px;
-  left: 16px;
-  z-index: 3;
-}
-.conversation-find button {
-  flex: 0 0 44px;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 10px;
-}
-.conversation-find.is-open {
   position: relative;
-  top: auto;
-  left: auto;
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin: 8px 68px 8px 16px;
+  margin: 8px 156px 8px 16px;
+}
+.conversation-find button {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 10px;
 }
 .conversation-find form {
   flex: 1;
@@ -3297,10 +3329,14 @@ main > .notice {
 .attachment-draft-detail span { font-size: 12px; color: var(--muted); }
 .attachment-reselect { display: grid; gap: 4px; font-size: 12px; max-width: 100%; }
 .attachment-reselect input { max-width: 200px; font-size: 12px; }
-.save-chat-result { margin-block: 8px; }
-.save-chat-result form { max-width: 520px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); }
-.save-chat-result label { display: grid; gap: 6px; }
-.save-chat-result input { width: 100%; }
+/* A reply's "…" menu and its Saved to Space line. Visible without hovering, quieter until used. */
+.reply-actions { display: grid; justify-items: start; gap: 6px; margin-top: 4px; }
+.reply-menu .action-menu-trigger { width: 28px; height: 28px; min-height: 28px; padding: 0; color: var(--muted); opacity: 0.6; }
+.message:hover .reply-menu .action-menu-trigger,
+.reply-menu .action-menu-trigger:focus-visible,
+.reply-menu .action-menu-trigger[aria-expanded="true"] { opacity: 1; }
+.reply-menu .menu { right: auto; left: 0; }
+.reply-saved { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: var(--muted); font-size: 13px; }
 
 /* Kadan Desktop server connection settings */
 .server-settings-trigger {
@@ -5038,16 +5074,18 @@ dialog.persona-modal {
   position: absolute;
   top: -12px;
   right: 20px;
-  display: none;
+  display: flex;
   padding: 2px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-sm);
-  background: var(--raised);
-  box-shadow: 0 4px 14px #00000055;
+  opacity: 0.55;
 }
 .gc-message:hover .gc-actions,
 .gc-message:focus-within .gc-actions {
-  display: flex;
+  border-color: var(--line-strong);
+  background: var(--raised);
+  box-shadow: 0 4px 14px #00000055;
+  opacity: 1;
 }
 .gc-actions .icon {
   width: 28px;
@@ -5542,12 +5580,6 @@ dialog.persona-modal {
 }
 
 /* Direct 1-on-1 external agent chat additions on top of .chat */
-.direct-home-hint {
-  margin: 4px 0 6px;
-  color: var(--muted);
-  font-size: 13px;
-  text-align: center;
-}
 .message-bubble-row {
   display: flex;
   align-items: center;
@@ -5565,7 +5597,7 @@ dialog.persona-modal {
   min-height: 28px;
   padding: 0;
   border-radius: 999px;
-  opacity: 0;
+  opacity: 0.55;
   color: var(--muted);
   transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
 }
