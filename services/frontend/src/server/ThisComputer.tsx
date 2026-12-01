@@ -13,6 +13,7 @@ import {
   type HostSettings,
   type HostStatus,
 } from "../kadan/desktop";
+import { folderBasename } from "../kadan/computers";
 import ConfirmDialog from "../kadan/ConfirmDialog";
 import { retryable } from "../kadan/problem";
 import ProblemMessage, { ProblemDetails } from "../kadan/ProblemMessage";
@@ -39,13 +40,6 @@ export function hostSummary(status: HostStatus["status"]): { tone: StatusTone; l
   if (!status.running) return { tone: "muted", label: "Kadan is stopped" };
   if (phases.every((phase) => phase === "running")) return { tone: "ok", label: "Kadan is running on this computer" };
   return { tone: "busy", label: "Kadan is starting…" };
-}
-
-/** The last part of a folder path, for showing a folder by name. */
-export function folderName(path: string): string {
-  const trimmed = path.trim().replace(/[\\/]+$/, "");
-  const name = trimmed.split(/[\\/]/).pop() ?? "";
-  return name || path.trim();
 }
 
 /**
@@ -186,10 +180,11 @@ function MoreOptions({ settings, running, onSaved }: { settings: HostSettings; r
       <div className="settings-row advanced-option">
         <div className="settings-setting-text">
           <strong>Where Kadan keeps its data and AI models</strong>
-          <span className="field-hint advanced-folder" title={draft.data_dir}>
+          <span className="field-hint advanced-folder">
             <FolderOpen size={14} aria-hidden="true" />
-            {folderName(draft.data_dir)}
+            {folderBasename(draft.data_dir)}
           </span>
+          <ProblemDetails detail={draft.data_dir} />
         </div>
         <button type="button" className="button" disabled={saving} onClick={() => void choose()}>Choose folder</button>
       </div>

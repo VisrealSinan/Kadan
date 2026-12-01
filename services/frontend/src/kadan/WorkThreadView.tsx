@@ -22,6 +22,7 @@ import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
 import { Button, Loading, Notice, StatusPill } from "./ui";
 import ChatComposer, { useUndoDiscard } from "./ChatComposer";
+import type { SettingsSectionId } from "./settings/sections";
 import { usePopover } from "./popover";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
@@ -90,7 +91,8 @@ interface Props {
   agentName?: string;
   participantNames?: Record<string, string>;
   onThreadCreated?: (threadId: string) => void;
-  onOpenSettings?: () => void;
+  /** Opens one Settings section: Coding tools for tool problems, Computers & folders for folders. */
+  onOpenSettings?: (section: SettingsSectionId) => void;
   /** Opens the new-task screen. */
   onStartNew?: () => void;
   onChanged: () => void;
@@ -552,6 +554,7 @@ export default function WorkThreadView({
     ? (selectedNewProject?.machine_id ?? null)
     : (detail?.thread.machine_id ?? detail?.project?.machine_id ?? null);
 
+  const hasDetail = Boolean(detail);
   useEffect(() => {
     if (isNew && loading) return;
     if (!isNew && !detail) return;
@@ -575,7 +578,7 @@ export default function WorkThreadView({
     return () => {
       cancelled = true;
     };
-  }, [activeMachineId, isNew, loading, Boolean(detail)]);
+  }, [activeMachineId, isNew, loading, hasDetail]);
 
   const active = detail ? isThreadActive(detail.thread.run_status) : false;
 
@@ -1064,7 +1067,7 @@ export default function WorkThreadView({
           open={modelPickerOpen}
           onOpenChange={setModelPickerOpen}
           onChange={(h, m, o) => void handleHarnessOrModelChange(h, m, o)}
-          onOpenSettings={onOpenSettings}
+          onOpenSettings={onOpenSettings && (() => onOpenSettings("coding-tools"))}
         />
       }
       problem={<ProblemMessage className="work-problem" error={error} about={{ item: "task" }} retrying={busy}
@@ -1133,8 +1136,8 @@ export default function WorkThreadView({
           <Notice
             tone="warning"
             actions={onOpenSettings && (
-              <button type="button" onClick={onOpenSettings}>
-                Open settings
+              <button type="button" onClick={() => onOpenSettings("coding-tools")}>
+                Open Coding tools
               </button>
             )}
           >
@@ -1152,7 +1155,7 @@ export default function WorkThreadView({
               <button
                 type="button"
                 className="icon"
-                aria-label={`Remove ${img.name}`}
+                aria-label={`Remove ${img.name}`} title={`Remove ${img.name}`}
                 onClick={() => setAttachedImages((prev) => prev.filter((_, i) => i !== idx))}
               >
                 <X size={12} />
@@ -1174,7 +1177,7 @@ export default function WorkThreadView({
                 writeStorage(LAST_PROJECT_KEY, id);
               }}
               onAddFolder={(machineId) => void handleChooseFolder(machineId)}
-              onManage={onOpenSettings}
+              onManage={onOpenSettings && (() => onOpenSettings("computers"))}
             />
           ) : (
             project && (

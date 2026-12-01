@@ -22,7 +22,7 @@ import Sidebar, { type Page, type SidebarMode } from "./Sidebar";
 import SpaceLibrary from "./SpaceLibrary";
 import ServerSettings, { runLocationLabel } from "./ServerSettings";
 import SettingsPage from "./SettingsPage";
-import { parseSettingsHash } from "./settings/sections";
+import { parseSettingsHash, type SettingsSectionId } from "./settings/sections";
 import WorkThreadView from "./WorkThreadView";
 import NewRoutineView from "./NewRoutineView";
 import RoutineDetailView from "./RoutineDetailView";
@@ -515,9 +515,9 @@ export default function App() {
     setMenu(false);
     transition(() => setPage(next));
   }
-  function openAgentSettings(view?: AgentSettingsView) {
+  function openSettings(section: SettingsSectionId, view?: AgentSettingsView) {
     setAgentSettingsView(view ?? null);
-    show({ name: "settings", section: "your-agent", linked: true });
+    show({ name: "settings", section, linked: true });
   }
   function agentDeleted() {
     setAgent(null);
@@ -725,7 +725,7 @@ export default function App() {
       <main id="main" tabIndex={-1} inert={mobile && menu}>
         <button
           className="icon mobile-only mobile-menu"
-          aria-label="Open navigation"
+          aria-label="Open navigation" title="Open navigation"
           ref={openNavigation}
           aria-expanded={menu}
           aria-controls="navigation"
@@ -770,7 +770,7 @@ export default function App() {
             heartbeat={heartbeat?.agent_key === key ? heartbeat : null}
             onReply={() => requestHeartbeat.current()}
             onSnapshot={directChats.onSnapshot}
-            onOpenSettings={() => show({ name: "settings" })}
+            onOpenSettings={(section) => openSettings(section)}
           />
         ) : page.name === "group-chat" ? (
           <GroupChat agentKey={key} agentName={agent?.name || key} status={status} profile={profile}
@@ -806,6 +806,10 @@ export default function App() {
               show({ name: "routine", routineId });
             }}
             onOpenChat={() => show({ name: "chat" })}
+            onBackToRoutines={() => {
+              setSidebarMode("routines");
+              show({ name: "work-new", mode: "routine" });
+            }}
             onChanged={() => void refreshRoutines(key)}
             onAcknowledged={(updatedRun, unreadCount) => {
               setUnreadFailedRoutineRuns(unreadCount);
@@ -845,11 +849,11 @@ export default function App() {
               window.history.replaceState(null, "", `#work/${threadId}`);
               show({ name: "work-thread", threadId });
             }}
-            onOpenSettings={() => {
+            onOpenSettings={(section) => {
               if (window.location.hash.startsWith("#work/")) {
                 window.history.replaceState(null, "", window.location.pathname + window.location.search);
               }
-              show({ name: "settings" });
+              openSettings(section);
             }}
             onStartNew={() => {
               if (window.location.hash.startsWith("#work/")) {
@@ -881,7 +885,7 @@ export default function App() {
         ) : page.name === "plugins" ? (
           <Plugins agentName={agent?.name || key} />
         ) : page.name === "space" ? (
-          <SpaceLibrary key={key} agentKey={key} />
+          <SpaceLibrary key={`${key}:${page.itemId ?? ""}`} agentKey={key} openId={page.itemId} />
         ) : chain && resourceOwner === key && chain.id === selectedId ? (
           <Chat
             key={`${key}:${chain.id}`}
@@ -893,15 +897,14 @@ export default function App() {
             onChange={updateChain}
             onBusy={(value) => { if (agentKey.current === key) setBusy(value); }}
             onEditPet={() => setEditingPet(true)}
-            onOpenAgentSettings={openAgentSettings}
+            onOpenSettings={openSettings}
             onAgentName={(name) => setAgent((current) => current?.key === key && current.name !== name ? { ...current, name } : current)}
             heartbeatPulsing={heartbeatPulsing}
             onHeartbeatPulsing={setHeartbeatPulsing}
             onUnreadFailedRoutineRuns={setUnreadFailedRoutineRuns}
             blocked={loading}
             refreshStatus={refreshStatus}
-            onOpenSettings={() => show({ name: "settings" })}
-            onOpenSpace={() => show({ name: "space" })}
+            onOpenSpace={(itemId) => show({ name: "space", itemId })}
           />
         ) : (
           <Loading fill>Loading messages…</Loading>

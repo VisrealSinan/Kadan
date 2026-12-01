@@ -40,6 +40,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 async function chat(initialRuns, initialConversation = chain, storedPending = null, callOptions = {}) {
   const slots = [], effects = [], timers = [], requests = [], agentNames = [], reactions = [];
   const settingsOpened = [];
+  const petEdits = [];
   const storage = callOptions.storage ?? new Map();
   if (storedPending) storage.set(outbox.chatStorageKeys("guide", initialConversation.id).pending, JSON.stringify(storedPending));
   const attachments = { ready: true, entries: [], start() {}, stop() {},
@@ -148,9 +149,10 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     cursor = 0;
     tree = exports.default({
       agentKey: "guide", agentName: "Guide", chain: selectedChain, status: currentStatus,
-      entrance: "idle", onChange(value) { selectedChain = value; }, onBusy() {}, onEditPet() {},
-      onOpenAgentSettings(view) { settingsOpened.push(view ?? null); }, onAgentName(name) { agentNames.push(name); },
-      blocked: false, refreshStatus: async () => {}, onOpenSettings: callOptions.onOpenSettings, onOpenSpace: callOptions.onOpenSpace,
+      entrance: "idle", onChange(value) { selectedChain = value; }, onBusy() {}, onEditPet() { petEdits.push(true); },
+      onAgentName(name) { agentNames.push(name); },
+      onOpenSettings(section, view) { settingsOpened.push(view ?? null); callOptions.onOpenSettings?.(section); },
+      blocked: false, refreshStatus: async () => {}, onOpenSpace: callOptions.onOpenSpace,
     });
     effects.splice(0).forEach(effect => effect());
   }
@@ -164,6 +166,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
   return {
     render, requests, storage, attachments, timerDelays, agentNames,
     settingsOpened,
+    petEdits,
     streamingMessages: () => elements()
       .filter(node => node.type === "article" && typeof node.props?.className === "string" && node.props.className.includes("streaming"))
       .map(node => elements(node).find(child => child.type === "Markdown")?.props?.children ?? ""),
@@ -524,6 +527,14 @@ test("agent card links to Settings and to memories, with no Activity panel or ot
   card.onOpenSettings();
   card.onSeeMemories();
   assert.deepEqual(view.settingsOpened, [null, "memories"]);
+});
+
+test("agent card always offers Change pet, wired to the pet editor", async () => {
+  const view = await chat([], chain, null, { ready: { storage: true, chat: false } });
+  const card = view.card();
+  assert.equal(typeof card.onEditPet, "function");
+  card.onEditPet();
+  assert.equal(view.petEdits.length, 1);
 });
 
 test("live streaming drafts render before completion and clear once the final reply is saved", async () => {

@@ -1,6 +1,6 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
-import { Cpu, ExternalLink, Home, SlidersHorizontal } from "lucide-react";
+import { Cpu, ExternalLink, SlidersHorizontal } from "lucide-react";
 import PetAvatar from "../kadan/PetAvatar";
 import { PetContext, useAgentPet } from "../kadan/PetContext";
 import { agentHue } from "../kadan/pet";
@@ -9,22 +9,10 @@ import { Loading } from "../kadan/ui";
 import type { PetJob } from "../kadan/types";
 import { getJson, kadanPath, type Agent } from "./api";
 import AgentPage from "./AgentPage";
-import HomePage from "./HomePage";
 import { movedSection, settingsAddress } from "./movedToSettings";
 
 /** When this page is embedded in the app there is nowhere to go back to, so links to the app are hidden. */
 const embedded = typeof window !== "undefined" && window.self !== window.top;
-
-function NavItem({ to, current, icon, children }: { to: string; current: boolean; icon: ReactNode; children: ReactNode }) {
-  const navigate = useNavigate();
-  return (
-    <button className={`srv-nav-link ${current ? "selected" : ""}`} aria-current={current ? "page" : undefined}
-      onClick={() => navigate(to)}>
-      {icon}
-      <span>{children}</span>
-    </button>
-  );
-}
 
 function AgentNavItem({ agent, current }: { agent: Agent; current: boolean }) {
   const navigate = useNavigate();
@@ -75,7 +63,6 @@ export default function ServerApp() {
             </span>
           </div>
           <nav className="srv-nav" aria-label="Sections">
-            <NavItem to="/server" current={section === ""} icon={<Home size={16} />}>Home</NavItem>
             <a className="srv-nav-link" href={settingsAddress("ai-models")}>
               <Cpu size={16} />
               <span>AI models</span>
@@ -98,9 +85,8 @@ export default function ServerApp() {
             <ProblemMessage error={agentError} about={{ item: "agent" }} onRetry={() => setRefresh((value) => value + 1)} />
           )}
           <Routes>
-            <Route index element={<HomePage agent={agent} />} />
             <Route path="agent/*" element={agent ? <AgentPage agent={agent} /> : <Loading>Loading your agent…</Loading>} />
-            <Route path="*" element={<HomePage agent={agent} />} />
+            <Route path="*" element={<Navigate to={settingsAddress("your-agent")} replace />} />
           </Routes>
         </main>
       </div>

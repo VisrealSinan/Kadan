@@ -108,46 +108,12 @@
   font-size: 13.5px;
   line-height: 1.5;
 }
-:root .srv-app .srv-two {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 18px;
-}
-
 :root .srv-app .srv-link-button {
   display: inline-flex;
   align-items: center;
   align-self: flex-start;
   gap: 8px;
   text-decoration: none;
-}
-
-/* Agent card on Home */
-:root .srv-app .srv-agent-card {
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 16px;
-  text-align: left;
-  color: var(--text);
-}
-:root .srv-app .srv-agent-card:hover:not(:disabled) {
-  background: var(--raised);
-}
-:root .srv-app .srv-agent-card-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-:root .srv-app .srv-agent-card-text strong {
-  font-size: 17px;
-}
-:root .srv-app .srv-agent-card-text span {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 400;
 }
 
 :root .srv-app .srv-editor label {

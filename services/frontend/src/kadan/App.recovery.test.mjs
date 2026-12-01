@@ -183,14 +183,14 @@ test("Space opens the library for the current agent and returning keeps the chat
 
 test("the chat agent card opens Settings at Your agent, or straight at its memories", () => {
   state[LOADING] = false;
-  chat().props.onOpenAgentSettings();
+  chat().props.onOpenSettings("your-agent");
   render();
   assert.deepEqual(state[PAGE], { name: "settings", section: "your-agent", linked: true });
   assert.equal(find("SettingsPage").props.section, "your-agent");
   assert.equal(find("AgentSettingsProvider").props.value.view, null);
   find("Sidebar").props.onPage("chat");
   render();
-  chat().props.onOpenAgentSettings("memories");
+  chat().props.onOpenSettings("your-agent", "memories");
   render();
   const settings = () => find("AgentSettingsProvider").props.value;
   assert.equal(settings().view, "memories");

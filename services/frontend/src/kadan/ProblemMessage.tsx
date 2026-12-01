@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
-import { describeProblem, hasProblem, isRetryable, type ProblemAbout } from "./problem";
+import { describeProblem, hasProblem, isRetryable, plainServiceText, type ProblemAbout } from "./problem";
 
 interface Props {
   /**
@@ -54,7 +54,7 @@ export function ProblemDetails({ detail }: { detail?: string | null }) {
   return (
     <details className="problem-details">
       <summary>Details</summary>
-      <p>{detail}</p>
+      <p>{plainServiceText(detail)}</p>
     </details>
   );
 }

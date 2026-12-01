@@ -167,7 +167,7 @@ export async function testDesktopServerConnection(
     const body = await response.json().catch(() => null);
     return {
       ok: false,
-      message: body?.detail || "Could not reach that Kadan Server.",
+      message: body?.detail || "Can't connect to that computer.",
     };
   }
   return (await response.json()) as ServerTestResult;

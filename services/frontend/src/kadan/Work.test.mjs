@@ -722,7 +722,7 @@ test("ModelPicker explains unavailable assistants and blocks choosing their mode
     onOpenSettings() {},
   });
   const nodes = elements(tree);
-  assert.ok(textOf(tree).includes("Grok isn't ready yet."));
+  assert.ok(textOf(tree).includes("Grok: Sign in needed."));
   assert.ok(!textOf(tree).includes("Paste your xAI access key."));
   assert.equal(nodes.find(n => n.type === "ProblemDetails").props.detail, "Paste your xAI access key.");
   const item = nodes.find(n => n.props?.role === "option");
@@ -772,7 +772,7 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
     onChange() {},
     onOpenSettings() {},
   });
-  assert.ok(textOf(unreadyTree).includes("Antigravity isn't ready yet."));
+  assert.ok(textOf(unreadyTree).includes("Antigravity: Sign in needed."));
   assert.equal(elements(unreadyTree).filter(n => n.props?.role === "option").length, 0);
   assert.ok(!textOf(unreadyTree).includes("No models found"));
 
@@ -1374,13 +1374,14 @@ test("multi-computer Work helpers format statuses, unavailable notices, and comp
   assert.equal(work.harnessMachineStatus(ready).label, "Ready");
   assert.equal(
     work.describeHarnessUnavailableOnMachine(notInstalled, "Work Laptop"),
-    "Codex is not installed on Work Laptop.",
+    "Codex on Work Laptop: Not installed.",
   );
   assert.equal(
     work.describeHarnessUnavailableOnMachine(notSignedIn, "Work Laptop"),
-    "Claude Code is not signed in on Work Laptop.",
+    "Claude Code on Work Laptop: Sign in needed.",
   );
   assert.equal(work.describeHarnessUnavailableOnMachine(ready, "Work Laptop"), null);
+  assert.equal(work.describeHarnessUnavailableOnMachine(notSignedIn), "Claude Code: Sign in needed.");
   assert.equal(
     work.matchesThreadQuery(
       { id: "t1", title: "Refactor router", harness: "codex", machine_name: "Omarchy Desktop" },
@@ -1563,10 +1564,12 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./work": work,
   }).default;
 
-  const newTree = WorkThreadViewNew({ threadId: null, onOpenSettings() {}, onChanged() {}, onDeleted() {} });
+  const opened = [];
+  const newTree = WorkThreadViewNew({ threadId: null, onOpenSettings(section) { opened.push(section); }, onChanged() {}, onDeleted() {} });
   const newText = textOf(newTree);
-  assert.ok(newText.includes("Codex is not installed on Work Laptop."));
-  assert.ok(newText.includes("Open settings"));
+  assert.ok(newText.includes("Codex on Work Laptop: Not installed."));
+  elements(newTree).find(n => n.type === "button" && n.props.children === "Open Coding tools").props.onClick();
+  assert.deepEqual(opened, ["coding-tools"]);
   assert.equal(elements(newTree).find(n => n.type === "ChatComposer").props.canSend, false);
 });
 

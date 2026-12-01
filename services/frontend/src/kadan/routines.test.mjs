@@ -1117,6 +1117,60 @@ test("RoutineRunView keeps live polling with retry on transient errors while a r
   assert.equal(timers.length, 0);
 });
 
+test("RoutineRunView that can't be opened offers Try again and Back to routines", async () => {
+  const jsx = (type, props) => ({ type, props });
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  let back = 0;
+  const source = ts.transpileModule(readFileSync(new URL("./RoutineRunView.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const modExports = {};
+  const modules = {
+    react: {
+      useEffect: (fn, deps) => {
+        const i = cursor++;
+        const prev = slots[i];
+        if (!prev || deps.some((v, idx) => v !== prev[idx])) { slots[i] = deps; effects.push(fn); }
+      },
+      useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial }; },
+      useState: initial => {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+        return [slots[i], val => { slots[i] = typeof val === "function" ? val(slots[i]) : val; }];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./Markdown": { default: "Markdown" },
+    ...problemMocks,
+    "./routines": { ...routines, getRoutineRun: async () => { throw Object.assign(new Error("Not found"), { status: 404 }); } },
+  };
+  runInNewContext(source, {
+    exports: modExports,
+    require: name => { assert.ok(name in modules, name); return modules[name]; },
+    URLSearchParams, setTimeout: () => 0, clearTimeout() {},
+  });
+  const render = () => {
+    cursor = 0;
+    const tree = modExports.default({
+      agentKey: "mi", runId: "gone", onOpenRoutine() {}, onOpenChat() {}, onChanged() {},
+      onBackToRoutines: () => { back++; },
+    });
+    effects.splice(0).forEach(fn => fn());
+    return tree;
+  };
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  const tree = render();
+  assert.ok(textOf(tree).includes("Can't open this run"));
+  assert.ok(elements(tree).some(n => n.type === "button" && textOf(n) === "Try again"));
+  const button = elements(tree).find(n => n.type === "button" && textOf(n) === "Back to routines");
+  button.props.onClick();
+  assert.equal(back, 1);
+});
+
 test("RoutineDetailView surfaces inline reload error and offers Back to routines on 404 after 409 conflict", async () => {
   const jsx = (type, props) => ({ type, props });
   const slots = [];

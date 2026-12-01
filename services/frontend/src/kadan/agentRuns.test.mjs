@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, readinessStatus, replyStatus, CHAT_FIX_LABEL, visibleImageJobs } from "./agentRuns.ts";
+import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, readinessStatus, replyStatus, CHAT_FIX_LABEL, CHAT_FIX_SECTION, visibleImageJobs } from "./agentRuns.ts";
 
 test("failed responses are never shown as chat outcomes; stopped responses remain historical after newer work", () => {
   const conversation = { id: "chat", messages: [] };
@@ -63,7 +63,7 @@ test("readiness asks for help with a way forward, or says the agent is getting r
 
   const storage = readinessStatus("Dot", { ...ready, tsuchi: { state: "unavailable", message: "database locked" } });
   assert.equal(storage.text, "Dot needs your help to reply.");
-  assert.equal(storage.fix, "settings");
+  assert.equal(storage.fix, "advanced");
   assert.equal(storage.detail, "database locked");
 
   const model = (download_state) => readinessStatus("Dot", { ...ready, hikari: { state: "model_required", message: "No model", download_state } });
@@ -77,10 +77,11 @@ test("readiness asks for help with a way forward, or says the agent is getting r
 
   const offline = readinessStatus("Dot", { ...ready, hikari: { state: "unavailable", message: "worker crashed" } });
   assert.equal(offline.text, "Dot needs your help to reply.");
-  assert.equal(offline.fix, "settings");
+  assert.equal(offline.fix, "ai-models");
   assert.equal(offline.detail, "worker crashed");
   for (const status of [storage, model(undefined), offline]) assert.equal(CHAT_FIX_LABEL[status.fix].length > 0, true);
-  assert.deepEqual(CHAT_FIX_LABEL, { "set-up": "Set up chat", "finish-setup": "Finish setup", settings: "Open Settings" });
+  assert.deepEqual(CHAT_FIX_LABEL, { "set-up": "Set up chat", "finish-setup": "Finish setup", "ai-models": "Open AI models", advanced: "Open Advanced" });
+  assert.deepEqual(CHAT_FIX_SECTION, { "set-up": "ai-models", "finish-setup": "ai-models", "ai-models": "ai-models", advanced: "advanced" });
 });
 
 test("message receipt transitions cleanly without cold-start flicker, offline false reads, or failed-run false reads", () => {

@@ -322,7 +322,7 @@ test("GroupChat renders messages, turn-cap notice, the People & agents drawer wi
   const fullText = textOf(tree);
 
   // Turn-cap notice is displayed clearly.
-  assert.ok(fullText.includes("The agents paused so you can catch up. Send a message to continue."));
+  assert.ok(fullText.includes("Reply paused so you can catch up. Send a message to continue."));
 
   // Messages, sender badges, and handoff/suppressed indicators render.
   const articles = all.filter(node => node.type === "article");

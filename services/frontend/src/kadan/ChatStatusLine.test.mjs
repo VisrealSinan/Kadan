@@ -12,7 +12,10 @@ function line(props) {
   const jsx = (type, props) => ({ type, props });
   const modules = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
-    "./agentRuns": { CHAT_FIX_LABEL: { "set-up": "Set up chat", "finish-setup": "Finish setup", settings: "Open Settings" } },
+    "./agentRuns": {
+      CHAT_FIX_LABEL: { "set-up": "Set up chat", "finish-setup": "Finish setup", "ai-models": "Open AI models", advanced: "Open Advanced" },
+      CHAT_FIX_SECTION: { "set-up": "ai-models", "finish-setup": "ai-models", "ai-models": "ai-models", advanced: "advanced" },
+    },
     "./ProblemMessage": { ProblemDetails: "ProblemDetails" },
   };
   const exports = {};
@@ -27,10 +30,10 @@ test("no status renders nothing", () => {
 });
 
 test("a status shows its words, a fix button that opens Settings, and service text under Details", () => {
-  let opened = 0;
+  const opened = [];
   const tree = line({
     status: { text: "Dot needs your help to reply.", tone: "warn", detail: "worker crashed", fix: "set-up" },
-    onFix: () => opened++,
+    onFix: (section) => opened.push(section),
   });
   assert.equal(tree.props.role, "status");
   assert.match(tree.props.className, /composer-status chat-status warn/);
@@ -39,12 +42,12 @@ test("a status shows its words, a fix button that opens Settings, and service te
   const button = parts.find(node => node.type === "button");
   assert.equal(button.props.children, "Set up chat");
   button.props.onClick();
-  assert.equal(opened, 1);
+  assert.deepEqual(opened, ["ai-models"]);
   assert.equal(parts.find(node => node.type === "ProblemDetails").props.detail, "worker crashed");
 });
 
 test("a fix without a way to open it shows no button, and extra actions follow the words", () => {
-  const tree = line({ status: { text: "Making your picture…", tone: "busy", fix: "settings" }, action: "stop" });
+  const tree = line({ status: { text: "Making your picture…", tone: "busy", fix: "advanced" }, action: "stop" });
   const parts = children(tree);
   assert.equal(parts.some(node => node.type === "button"), false);
   assert.ok(parts.includes("stop"));

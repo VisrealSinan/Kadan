@@ -48,6 +48,8 @@ import type { SpaceItem } from "./types";
 
 interface Props {
   agentKey: string;
+  /** A saved item to open as soon as Space has loaded, such as a reply just saved from chat. */
+  openId?: string;
 }
 
 type Layout = "list" | "grid";
@@ -197,7 +199,7 @@ function ItemMenu({ agentKey, item, items, onOpen, onRename, onPin, onMove, onTr
   );
 }
 
-export default function SpaceLibrary({ agentKey }: Props) {
+export default function SpaceLibrary({ agentKey, openId }: Props) {
   const base = `${agentPath(agentKey)}/space`;
   const [items, setItems] = useState<SpaceItem[]>([]);
   const [trashed, setTrashed] = useState<SpaceItem[]>([]);
@@ -220,6 +222,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
   const [undoing, setUndoing] = useState(false);
   const newBox = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const pendingOpen = useRef(openId);
   useDismiss(newOpen, newBox, () => setNewOpen(false));
 
   useEffect(() => {
@@ -231,6 +234,12 @@ export default function SpaceLibrary({ agentKey }: Props) {
         setItems(active);
         setTrashed(trash);
         setError("");
+        const wanted = pendingOpen.current && active.find((item) => item.id === pendingOpen.current);
+        pendingOpen.current = undefined;
+        if (wanted) {
+          setEditOnOpen(false);
+          setOpenItem(wanted);
+        }
       })
       .catch((e) => { if (current) setError(e); })
       .finally(() => { if (current) setLoading(false); });

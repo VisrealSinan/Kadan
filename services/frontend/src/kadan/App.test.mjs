@@ -217,10 +217,24 @@ test("chat hands the agent and the way to Settings › Your agent without listin
   assert.equal(chat.props.agentKey, agent.key);
   assert.equal(chat.props.chain, chain);
   assert.equal(view.findAll(node => node.type === "AgentSettingsProvider")[0].props.value.agent.key, agent.key);
-  chat.props.onOpenAgentSettings();
+  chat.props.onOpenSettings("your-agent");
   view.render();
   const settings = view.findAll(node => node.type === "SettingsPage")[0];
   assert.equal(settings.props.section, "your-agent");
+});
+
+test("chat's fix buttons open the exact Settings section, and Open after saving opens that page in Space", async () => {
+  const view = await app();
+  view.findAll(node => node.type === "Chat")[0].props.onOpenSettings("ai-models");
+  view.render();
+  const settings = view.findAll(node => node.type === "SettingsPage")[0];
+  assert.equal(settings.props.section, "ai-models");
+  assert.equal(settings.props.linked, true);
+  view.findAll(node => node.type === "Sidebar")[0].props.onPage("chat");
+  view.render();
+  view.findAll(node => node.type === "Chat")[0].props.onOpenSpace("page-1");
+  view.render();
+  assert.equal(view.findAll(node => node.type === "SpaceLibrary")[0].props.openId, "page-1");
 });
 
 test("retry reloads the selected pet after a failed effect and clears its error on success", async () => {

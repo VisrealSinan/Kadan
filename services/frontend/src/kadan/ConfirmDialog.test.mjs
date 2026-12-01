@@ -162,4 +162,11 @@ test("busy labels follow the action verb and never fall back to Working…", () 
   assert.equal(labels.busyLabel("Connect"), "Connecting…");
   assert.equal(labels.busyLabel("Run Kadan here"), "Running Kadan here…");
   assert.equal(labels.busyLabel("Turn on"), "Turning on…");
+  assert.equal(labels.busyLabel("Draw pet"), "Drawing pet…");
+  assert.equal(labels.busyLabel("Try again"), "Trying again…");
+});
+
+test("a verb missing from the busy-label map keeps its own words", () => {
+  assert.equal(labels.busyLabel("Approve"), "Approve…");
+  assert.equal(labels.busyLabel("  Open Tailscale  "), "Open Tailscale…");
 });

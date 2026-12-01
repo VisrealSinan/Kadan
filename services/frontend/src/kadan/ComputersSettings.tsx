@@ -117,7 +117,7 @@ export function ComputerMenu({ machine, busy, onRename, onDisconnect, onRemove }
       <button
         type="button"
         className="icon"
-        aria-label={`More options for ${machine.display_name}`}
+        aria-label={`More options for ${machine.display_name}`} title={`More options for ${machine.display_name}`}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={busy}
@@ -219,7 +219,7 @@ export function ComputerCard({
               <button
                 type="submit"
                 className="icon"
-                aria-label="Save name"
+                aria-label="Save name" title="Save name"
                 disabled={busy || !renameDraft.trim()}
               >
                 <Check size={14} />
@@ -227,7 +227,7 @@ export function ComputerCard({
               <button
                 type="button"
                 className="icon"
-                aria-label="Cancel"
+                aria-label="Cancel" title="Cancel"
                 disabled={busy}
                 onClick={() => setRenaming(false)}
               >

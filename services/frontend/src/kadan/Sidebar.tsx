@@ -61,7 +61,7 @@ export type Page =
   | { name: "chat" }
   | { name: "group-chat"; openDrawer?: boolean }
   | { name: "direct"; participantId: string }
-  | { name: "space" }
+  | { name: "space"; itemId?: string }
   | { name: "plugins" }
   | { name: "settings"; section?: SettingsSectionId; linked?: boolean; returnToGroupChat?: boolean }
   | { name: "work-new"; mode?: "work" | "routine" }
@@ -159,7 +159,7 @@ function TaskRowMenu({ title, label, icon, onSelect }: {
       <button
         type="button"
         className="icon work-row-more"
-        aria-label={`Options for ${title}`}
+        aria-label={`Options for ${title}`} title={`Options for ${title}`}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={(event) => {
@@ -633,7 +633,7 @@ export default function Sidebar(props: Props) {
           <span className="logo" aria-hidden="true"><i /><i /><i /><i /></span>
           Kadan
         </span>
-        <button className="icon mobile-only" aria-label="Close navigation" ref={props.closeRef} onClick={props.onClose}>
+        <button className="icon mobile-only" aria-label="Close navigation" title="Close navigation" ref={props.closeRef} onClick={props.onClose}>
           <X size={18} />
         </button>
       </div>

@@ -356,7 +356,7 @@ export default function RoutineForm({
             Cancel
           </Button>
         )}
-        <Button variant="primary" type="submit" busy={busy} busyLabel="Saving…" disabled={!instructions.trim()}>
+        <Button variant="primary" type="submit" busy={busy} disabled={!instructions.trim()}>
           {submitLabel}
         </Button>
       </div>

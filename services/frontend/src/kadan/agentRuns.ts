@@ -1,4 +1,5 @@
 import type { AgentRun, Asset, ImageJob, Message, Resource, Status } from "./types.ts";
+import type { SettingsSectionId } from "./settings/sections.ts";
 
 export type MessageReceipt = "Sending…" | "Delivered" | "Read";
 
@@ -53,11 +54,19 @@ export interface ChatStatus {
   /** The way forward, opened in Settings. */
   fix?: ChatFix;
 }
-export type ChatFix = "set-up" | "finish-setup" | "settings";
+export type ChatFix = "set-up" | "finish-setup" | "ai-models" | "advanced";
 export const CHAT_FIX_LABEL: Record<ChatFix, string> = {
   "set-up": "Set up chat",
   "finish-setup": "Finish setup",
-  settings: "Open Settings",
+  "ai-models": "Open AI models",
+  advanced: "Open Advanced",
+};
+/** The Settings section each fix opens. */
+export const CHAT_FIX_SECTION: Record<ChatFix, SettingsSectionId> = {
+  "set-up": "ai-models",
+  "finish-setup": "ai-models",
+  "ai-models": "ai-models",
+  advanced: "advanced",
 };
 
 export const gettingReady = (name: string) => `${name} is getting ready…`;
@@ -68,7 +77,7 @@ export const replying = (name: string) => `${name} is replying…`;
 export function readinessStatus(name: string, status: Status | null): ChatStatus | null {
   if (!status) return null;
   if (status.tsuchi.state !== "ready")
-    return { text: needsHelp(name), tone: "warn", detail: status.tsuchi.message, fix: "settings" };
+    return { text: needsHelp(name), tone: "warn", detail: status.tsuchi.message, fix: "advanced" };
   const hikari = status.hikari;
   if (hikari.state === "ready") return null;
   if (hikari.state === "model_required") {
@@ -77,7 +86,7 @@ export function readinessStatus(name: string, status: Status | null): ChatStatus
       || hikari.download_state === "cancelling";
     return { text: needsHelp(name), tone: "warn", detail: hikari.message, fix: underway ? "finish-setup" : "set-up" };
   }
-  return { text: needsHelp(name), tone: "warn", detail: hikari.message, fix: "settings" };
+  return { text: needsHelp(name), tone: "warn", detail: hikari.message, fix: "ai-models" };
 }
 
 /** Progress of the agent's reply, once per chat; null when nothing is on its way. */

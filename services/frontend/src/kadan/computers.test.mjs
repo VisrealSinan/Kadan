@@ -27,6 +27,8 @@ test("folderBasename returns the last folder name on Linux and Windows", () => {
   assert.equal(folderBasename("/home/ai/Kadan/"), "Kadan");
   assert.equal(folderBasename("C:\\Code\\Kadan"), "Kadan");
   assert.equal(folderBasename("C:\\"), "C:");
+  assert.equal(folderBasename(" /home/me/Kadan Data/ "), "Kadan Data");
+  assert.equal(folderBasename("/"), "/");
 });
 
 test("folderCrumbs splits Linux, Windows, and network locations into openable folders", () => {
