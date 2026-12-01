@@ -802,6 +802,12 @@ export default function App() {
               }
               show({ name: "settings" });
             }}
+            onStartNew={() => {
+              if (window.location.hash.startsWith("#work/")) {
+                window.history.replaceState(null, "", window.location.pathname + window.location.search);
+              }
+              show({ name: "work-new" });
+            }}
             onChanged={() => void refreshWorkThreads()}
             onDeleted={() => {
               void refreshWorkThreads();

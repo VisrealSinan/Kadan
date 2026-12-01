@@ -4234,8 +4234,7 @@ dialog.persona-modal {
   color: var(--muted);
   font-size: 13px;
 }
-.work-item-step > summary,
-.work-item-file {
+.work-item-step > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4251,9 +4250,6 @@ dialog.persona-modal {
 .work-item-step > summary:hover {
   background: var(--hover);
   color: var(--text);
-}
-.work-item-file {
-  cursor: default;
 }
 .work-step-label {
   min-width: 0;
@@ -4311,20 +4307,83 @@ dialog.persona-modal {
   color: var(--text);
   font: 12.5px var(--mono);
 }
-.work-item-status {
-  align-self: center;
-  color: var(--faint);
+.work-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.work-progress {
+  color: var(--muted);
+  font-size: 13px;
+}
+.work-progress > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  list-style: none;
+}
+.work-progress > summary::-webkit-details-marker {
+  display: none;
+}
+.work-progress > summary:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.work-progress[open] > summary .work-step-chevron {
+  transform: rotate(90deg);
+}
+.work-progress-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0 12px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+.work-step-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0 8px 31px;
+}
+.work-step-record {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.work-step-tool {
+  color: var(--text);
   font-size: 12px;
 }
-.work-item-error {
+.work-step-file {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--error) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--error) 25%, transparent);
-  color: var(--error);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.work-step-change {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.work-step-details .work-code-block {
+  margin: 0;
+}
+.work-step-message {
+  padding: 4px 10px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.work-step-note {
+  padding: 4px 10px;
+  color: var(--faint);
+  font-size: 12px;
 }
 .work-working-row {
   display: flex;
@@ -4462,26 +4521,6 @@ dialog.persona-modal {
 }
 .work-meta-item.is-danger {
   color: var(--danger);
-}
-.work-context-meter {
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  gap: 5px;
-}
-.work-context-ring {
-  flex-shrink: 0;
-}
-.work-context-ring-track,
-.work-context-ring-fill {
-  fill: none;
-  stroke-width: 2;
-}
-.work-context-ring-track {
-  stroke: var(--line-strong);
-}
-.work-context-ring-fill {
-  stroke: currentColor;
-  stroke-linecap: round;
 }
 .work-meta-btn {
   min-height: 30px;

@@ -29,6 +29,8 @@ function elements(node) {
   return [node, ...[node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
+const plain = value => JSON.parse(JSON.stringify(value));
+
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
@@ -145,17 +147,37 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
   assert.ok(fullText.includes("Steer"));
   assert.ok(fullText.includes("Queue"));
 
-  const activityRows = nodes.filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(activityRows.length, 3);
-  const fileRowTree = activityRows[2].type(activityRows[2].props);
-  assert.ok(textOf(fileRowTree).includes("services/api.py"));
+  const turns = nodes.filter(n => typeof n.type === "function" && n.type.name === "TurnView");
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].props.status, "waiting");
+  const turnTree = turns[0].type(turns[0].props);
+  const turnNodes = elements(turnTree);
+  const progress = turnNodes.find(n => n.type === "details" && n.props.className.includes("work-progress"));
+  assert.equal(progress.props.open, undefined);
+  assert.ok(textOf(progress).startsWith("Waiting for you · 1 step"));
+  const steps = turnNodes.filter(n => typeof n.type === "function" && n.type.name === "StepRow");
+  assert.deepEqual(plain(steps.map(n => n.props.step.kind)), ["message", "files"]);
+  const fileStep = elements(steps[1].type(steps[1].props));
+  assert.ok(textOf(fileStep.find(n => n.type === "summary")).includes("Edited api.py"));
+  assert.ok(!textOf(fileStep.find(n => n.type === "summary")).includes("services/"));
+  const fileDetails = fileStep.find(n => typeof n.type === "function" && n.type.name === "StepDetails");
+  assert.ok(textOf(fileDetails.type(fileDetails.props)).includes("services/api.py"));
+
+  const composer = nodes.find(n => n.type === "ChatComposer");
+  assert.equal(composer.props.status, null);
 
   const pendingSection = nodes.find(n => typeof n.type === "function" && n.type.name === "PendingCard");
   assert.ok(pendingSection);
   assert.equal(pendingSection.props.request.id, "req-1");
+  assert.equal(pendingSection.props.codingTool, "Codex");
   const pendingTree = pendingSection.type(pendingSection.props);
-  assert.ok(textOf(pendingTree).includes("Approve"));
-  assert.ok(textOf(pendingTree).includes("Decline"));
+  const pendingText = textOf(pendingTree);
+  assert.ok(pendingText.startsWith("Allow Codex to run a command?"));
+  const buttons = elements(pendingTree).filter(n => n.type === "Button").map(textOf);
+  assert.deepEqual(buttons, ["Allow once", "Allow for this task", "Don't allow"]);
+  assert.ok(!pendingText.includes("Approve"));
+  const pendingDetails = elements(pendingTree).find(n => n.type === "ProblemDetails");
+  assert.ok(pendingDetails.props.detail.includes("Tool: bash"));
 });
 
 test("WorkThreadView opens directly to chat with project and model pickers when threadId is null", async () => {
@@ -705,7 +727,7 @@ test("ModelPicker honors per-model default_options such as Inkling High default"
   assert.equal(levels[3].props["aria-pressed"], true);
 });
 
-test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView expands live thinking", () => {
+test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView keeps thinking collapsed", () => {
   const coalesced = work.coalesceWorkActivity([
     { id: "r1", run_id: "run-1", kind: "reasoning", text: "First thought. ", data: { streaming: true } },
     { id: "r2", run_id: "run-1", kind: "reasoning", text: "Second thought.", data: { streaming: true } },
@@ -778,32 +800,44 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView exp
     return WorkThreadView({ threadId: "thr-claude", onChanged() {}, onDeleted() {} });
   };
 
-  // While running, active reasoning renders expanded with "Thinking…".
+  const stepsOf = (tree) => {
+    const turn = elements(tree).find(n => typeof n.type === "function" && n.type.name === "TurnView");
+    const turnNodes = elements(turn.type(turn.props));
+    return { turnNodes, steps: turnNodes.filter(n => typeof n.type === "function" && n.type.name === "StepRow") };
+  };
+
+  // While running, live reasoning stays collapsed and the composer shows "Working…".
   const runningTree = makeView("running", [
+    { id: "u-live", run_id: "run-1", kind: "user_message", text: "Debug it", data: {} },
     { id: "r-live", run_id: "run-1", kind: "reasoning", text: "Checking adapter flags", data: { streaming: true } },
   ]);
-  const runningRow = elements(runningTree).find(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(runningRow.props.isLive, true);
-  const runningReasoning = runningRow.type(runningRow.props);
+  const composer = elements(runningTree).find(n => n.type === "ChatComposer");
+  assert.equal(textOf(composer.props.status), "Working…");
+  const running = stepsOf(runningTree);
+  assert.ok(textOf(running.turnNodes.find(n => n.type === "summary")).startsWith("Working…"));
+  assert.equal(running.steps[0].props.live, true);
+  const runningReasoning = running.steps[0].type(running.steps[0].props);
   const runningDetails = runningReasoning.type(runningReasoning.props);
-  assert.equal(runningDetails.props.open, true);
+  assert.equal(runningDetails.props.open, undefined);
   assert.ok(textOf(runningDetails).includes("Thinking…"));
   assert.ok(textOf(runningDetails).includes("Checking adapter flags"));
 
-  // Once completed, reasoning collapses and shows a one-line preview in the summary.
+  // Once completed, the reply shows below a collapsed "Done" line holding the thinking.
   const doneTree = makeView("completed", [
     { id: "r-done", run_id: "run-1", kind: "reasoning", text: "Checked adapter flags\nAll good", data: {} },
     { id: "a-done", run_id: "run-1", kind: "assistant_message", text: "Updated.", data: {} },
   ]);
-  const doneRows = elements(doneTree).filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(doneRows[0].props.isLive, false);
-  const doneReasoning = doneRows[0].type(doneRows[0].props);
+  assert.equal(elements(doneTree).find(n => n.type === "ChatComposer").props.status, null);
+  const done = stepsOf(doneTree);
+  assert.ok(textOf(done.turnNodes.find(n => n.type === "summary")).startsWith("Done"));
+  assert.ok(done.turnNodes.some(n => n.props?.children === "Updated."));
+  assert.equal(done.steps[0].props.live, false);
+  const doneReasoning = done.steps[0].type(done.steps[0].props);
   const doneDetails = doneReasoning.type(doneReasoning.props);
-  assert.equal(doneDetails.props.open, false);
   assert.ok(textOf(doneDetails).includes("Thinking — Checked adapter flags"));
 });
 
-test("telemetry status rows stay out of the message stream and render context usage in composer footer", () => {
+test("telemetry status rows stay out of the feed and a long task shows a plain notice instead of a token meter", () => {
   const rawActivity = [
     { id: "u1", run_id: "r1", kind: "user_message", text: "Build game", data: {} },
     {
@@ -814,13 +848,22 @@ test("telemetry status rows stay out of the message stream and render context us
       data: { telemetry: { prompt_tokens: 2348, stored_tokens: 2884, context_limit: 65536 } },
     },
     { id: "s2", run_id: "r1", kind: "status", text: "", data: { compaction: { tier: "prune" } } },
+    {
+      id: "s3",
+      run_id: "r1",
+      kind: "status",
+      text: "Step 2 (base weights, background) · ctx 60000/65536",
+      data: { telemetry: { prompt_tokens: 60000, stored_tokens: 60000, context_limit: 65536 } },
+    },
     { id: "a1", run_id: "r1", kind: "assistant_message", text: "Done.", data: {} },
   ];
 
+  assert.deepEqual({ ...work.extractContextUsage(rawActivity.slice(0, 2)) }, { used: 2884, limit: 65536, percent: 4 });
+  assert.equal(work.isContextNearlyFull(work.extractContextUsage(rawActivity.slice(0, 2))), false);
   const usage = work.extractContextUsage(rawActivity);
-  assert.deepEqual({ ...usage }, { used: 2884, limit: 65536, percent: 4 });
-  assert.equal(work.formatCompactTokens(2884), "2.9k");
-  assert.equal(work.formatCompactTokens(65536), "66k");
+  assert.deepEqual({ ...usage }, { used: 60000, limit: 65536, percent: 92 });
+  assert.equal(work.isContextNearlyFull(usage), true);
+  assert.equal(work.isContextNearlyFull(null), false);
 
   const visible = work.coalesceWorkActivity(rawActivity);
   assert.deepEqual(Array.from(visible, i => i.id), ["u1", "a1"]);
@@ -884,21 +927,104 @@ test("telemetry status rows stay out of the message stream and render context us
     "./work": work,
   }).default;
 
-  const tree = WorkThreadView({ threadId: "thr-ctx", onChanged() {}, onDeleted() {} });
+  let startedNew = 0;
+  const tree = WorkThreadView({ threadId: "thr-ctx", onStartNew() { startedNew++; }, onChanged() {}, onDeleted() {} });
   const nodes = elements(tree);
   const fullText = textOf(tree);
 
-  // Step telemetry text never renders in the conversation feed.
+  // Step telemetry text never renders in the feed, and no token counts show.
   assert.ok(!fullText.includes("Step 1"));
   assert.ok(!fullText.includes("base weights"));
-  const activityRows = nodes.filter(n => typeof n.type === "function" && n.type.name === "ActivityRow");
-  assert.equal(activityRows.length, 2);
+  assert.ok(!fullText.includes("66k"));
+  const turns = nodes.filter(n => typeof n.type === "function" && n.type.name === "TurnView");
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].props.turn.steps.length, 0);
+  assert.equal(turns[0].props.turn.replies.length, 1);
 
-  // Context indicator renders outside the feed in the composer footer.
-  const meter = nodes.find(n => typeof n.props?.className === "string" && n.props.className.includes("work-context-meter"));
-  assert.ok(meter);
-  assert.equal(textOf(meter), "2.9k / 66k");
-  assert.equal(meter.props["aria-label"], "Context used: 4%");
+  const notice = nodes.find(n => n.type === "Notice" && textOf(n).includes("getting long"));
+  assert.ok(notice);
+  assert.equal(textOf(notice), "This task is getting long. A new task may work better.New task");
+  notice.props.actions.props.onClick();
+  assert.equal(startedNew, 1);
+});
+
+test("groupWorkTurns collapses each turn into plain steps and keeps every detail", () => {
+  const items = work.coalesceWorkActivity([
+    { id: "u1", run_id: "run-1", kind: "user_message", text: "Fix the build", data: { mode: "send" } },
+    { id: "r1", run_id: "run-1", kind: "reasoning", text: "Look at config", data: {} },
+    { id: "t1", run_id: "run-1", kind: "tool_call", text: "", data: { call_id: "c1", tool_name: "Bash", arguments: { command: "npm test" } } },
+    { id: "t1r", run_id: "run-1", kind: "tool_result", text: "1 failing", data: { call_id: "c1", tool_name: "Bash", is_error: true } },
+    { id: "a1", run_id: "run-1", kind: "assistant_message", text: "Fixing the config.", data: {} },
+    { id: "u2", run_id: "run-2", kind: "user_message", text: "Also lint", data: { mode: "steer" } },
+    { id: "t2", run_id: "run-1", kind: "tool_call", text: "", data: { call_id: "c2", tool_name: "Edit", arguments: { file_path: "/repo/src/vite.config.ts" } } },
+    { id: "f2", run_id: "run-1", kind: "file_change", text: "", data: { file_path: "/repo/src/vite.config.ts", change_type: "edit" } },
+    { id: "t2r", run_id: "run-1", kind: "tool_result", text: "ok", data: { call_id: "c2", tool_name: "Edit" } },
+    { id: "f3", run_id: "run-1", kind: "file_change", text: "+a", data: { file_path: "C:\\repo\\a.ts", change_type: "add" } },
+    { id: "f4", run_id: "run-1", kind: "file_change", text: "+b", data: { file_path: "/repo/b.ts", change_type: "added" } },
+    { id: "p1", run_id: "run-1", kind: "pending_request", text: "Run tests?", data: {} },
+    { id: "a2", run_id: "run-1", kind: "assistant_message", text: "Fixed.", data: {} },
+    { id: "e1", run_id: "run-1", kind: "error", text: "trace", data: {} },
+    { id: "u3", run_id: "run-3", kind: "user_message", text: "Thanks", data: { mode: "queue" } },
+  ]);
+  const turns = work.groupWorkTurns(items);
+  assert.equal(turns.length, 2);
+  const [first, second] = turns;
+  assert.equal(first.prompt.id, "u1");
+  assert.deepEqual(plain(first.updates.map(i => i.id)), ["u2"]);
+  assert.deepEqual(plain(first.steps.map(s => [s.kind, s.summary])), [
+    ["thinking", ""],
+    ["action", "Ran a command"],
+    ["message", ""],
+    ["action", "Edited vite.config.ts"],
+    ["files", "Created 2 files"],
+    ["note", ""],
+  ]);
+  assert.equal(first.stepCount, 3);
+  assert.equal(first.steps[1].failed, true);
+  assert.deepEqual(plain(first.steps[1].items.map(i => i.id)), ["t1", "t1r"]);
+  assert.deepEqual(plain(first.steps[3].items.map(i => i.id)), ["t2", "f2", "t2r"]);
+  assert.deepEqual(plain(first.steps[4].items.map(i => i.id)), ["f3", "f4"]);
+  assert.deepEqual(plain(first.replies.map(i => i.id)), ["a2"]);
+  assert.deepEqual(plain(first.problems.map(i => i.id)), ["e1"]);
+  assert.equal(second.prompt.id, "u3");
+  assert.equal(second.steps.length, 0);
+
+  // Every original row lands in exactly one place.
+  const placed = turns.flatMap(t => [t.prompt, ...t.updates, ...t.steps.flatMap(s => s.items), ...t.replies, ...t.problems].filter(Boolean).map(i => i.id));
+  assert.deepEqual(plain(placed.sort()), plain(items.map(i => i.id).sort()));
+});
+
+test("Work progress, step and approval wording stays plain", () => {
+  assert.equal(work.progressLabel("running", 0), "Working…");
+  assert.equal(work.progressLabel("running", 2), "Working… · 2 steps");
+  assert.equal(work.progressLabel("waiting", 1), "Waiting for you · 1 step");
+  assert.equal(work.progressLabel("completed", 1), "Done · 1 step");
+  assert.equal(work.progressLabel("completed", 3), "Done · 3 steps");
+  assert.equal(work.progressLabel("completed", 0), "Done");
+  assert.equal(work.progressLabel("failed", 2), "Failed · 2 steps");
+  assert.equal(work.progressLabel("cancelled", 2), "Stopped · 2 steps");
+  assert.equal(work.progressLabel("interrupted", 2), "Stopped · 2 steps");
+  assert.equal(work.workProgressStatus("running"), "Working…");
+  assert.equal(work.workProgressStatus("queued"), "Waiting to start…");
+  assert.equal(work.workProgressStatus("waiting"), null);
+  assert.equal(work.workStatusLabel("queued"), "Waiting to start");
+  assert.equal(work.workStatusLabel("cancelled"), "Stopped");
+
+  assert.equal(work.describeToolStep("npm run build", { command: "npm run build" }), "Ran a command");
+  assert.equal(work.describeToolStep("run_command", {}), "Ran a command");
+  assert.equal(work.describeToolStep("Read", { file_path: "/a/b/app.ts" }), "Read app.ts");
+  assert.equal(work.describeToolStep("read_file", {}), "Read a file");
+  assert.equal(work.describeToolStep("write_file", { path: "src\\main.rs" }), "Edited main.rs");
+  assert.equal(work.describeToolStep("Grep", {}), "Searched files");
+  assert.equal(work.describeToolStep("WebSearch", {}), "Looked online");
+  assert.equal(work.describeToolStep("TodoWrite", {}), "Updated the plan");
+  assert.equal(work.describeToolStep("mcp__thing", {}), "Used a tool");
+  assert.equal(work.describeFileChanges([{ data: { file_path: "/x/gone.ts", change_type: "delete" } }]), "Deleted gone.ts");
+  assert.equal(work.describeFileChanges([{ data: { file_path: "/x/a.ts", change_type: "add" } }, { data: { file_path: "/x/b.ts", change_type: "modified" } }]), "Changed 2 files");
+
+  assert.equal(work.approvalQuestion({ tool_name: "bash", arguments: { command: "rm" } }, "Codex"), "Allow Codex to run a command?");
+  assert.equal(work.approvalQuestion({ tool_name: "Edit", arguments: { file_path: "/r/app.ts" } }, "Claude Code"), "Allow Claude Code to edit app.ts?");
+  assert.equal(work.approvalQuestion({ tool_name: null, arguments: null }, null), "Allow the coding tool to continue?");
 });
 
 test("WorkThreadView defaults to Full access, toggles Supervised mode, and preserves permission_mode across model switches", async () => {
