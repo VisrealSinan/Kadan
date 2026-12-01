@@ -11,10 +11,10 @@ export function describePasswordProblem(error: unknown): unknown {
   const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
   const detail = typeof error === "object" && error !== null ? String((error as { message?: unknown }).message ?? "") : "";
   const plain = (message: string) => (detail ? { message, detail } : { message });
-  if (code === "invalid_credentials") return plain("Wrong password. Try again.");
-  if (code === "rate_limited") return plain("Too many tries. Wait a few minutes, then try again.");
-  if (code === "auth_not_configured") return plain("Set up a Kadan password on the computer running Kadan first.");
-  if (code === "local_only") return plain("You can only set up a Kadan password on the computer running Kadan.");
+  if (code === "invalid_credentials") return plain("Wrong Kadan password.");
+  if (code === "rate_limited") return plain("Too many sign-in attempts. Wait a few minutes, then try again.");
+  if (code === "auth_not_configured") return plain("Set up a Kadan password on the computer you want to connect to.");
+  if (code === "local_only") return plain("Set up a Kadan password on the computer you want to connect to.");
   return error;
 }
 

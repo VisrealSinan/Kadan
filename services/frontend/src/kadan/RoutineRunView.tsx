@@ -11,7 +11,7 @@ import {
   Wrench,
 } from "lucide-react";
 import Markdown from "./Markdown";
-import { describeProblem, isRetryable, retryable } from "./problem";
+import { cantFind, describeProblem, isRetryable, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
 import {
   acknowledgeRoutineRun,
@@ -216,7 +216,7 @@ export default function RoutineRunView({
       } catch (err) {
         if (!cancelled) {
           const problem = describeProblem(err, { item: "run" });
-          setError(wasActive ? { message: `${problem.message} Trying again…`, detail: problem.detail } : err);
+          setError(wasActive ? { message: "Live updates paused. Trying again…", detail: problem.detail ?? problem.message } : err);
           setLoading(false);
           if (wasActive) {
             consecutiveErrors += 1;
@@ -276,8 +276,8 @@ export default function RoutineRunView({
   if (!detail) {
     return (
       <div className="center-empty">
-        <h2>Could not open this run</h2>
-        <ProblemMessage error={error || "This run record could not be found."} about={{ item: "run" }}
+        <h2>Can't open this run</h2>
+        <ProblemMessage error={error || cantFind("run")} about={{ item: "run" }}
           onRetry={() => {
             setLoading(true);
             setReloadCount((n) => n + 1);

@@ -76,7 +76,7 @@ export class VoiceInput {
     } catch (error) {
       this.done((error as Error)?.name === "PlainError"
         ? error
-        : { message: "Could not start the microphone.", detail: error instanceof Error ? error.message : undefined });
+        : { message: "Can't start the microphone.", detail: error instanceof Error ? error.message : undefined });
     }
   }
 
@@ -118,7 +118,7 @@ export class VoiceInput {
       const result = await response.json();
       if (this.closed) return;
       if (!response.ok) throw new ApiError(typeof result.detail === "string" ? result.detail : "Transcription failed", response.status);
-      if (typeof result.text !== "string" || !result.text.trim()) throw new PlainError("No speech was recognized. Try again.");
+      if (typeof result.text !== "string" || !result.text.trim()) throw new PlainError("Kadan didn't hear anything. Try again.");
       this.onText(result.text.trim());
       this.done();
     } catch (error) {

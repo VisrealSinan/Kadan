@@ -8,7 +8,7 @@ export interface Problem {
 export interface ProblemAbout {
   /** Where the request went. Defaults to "Kadan". */
   destination?: string;
-  /** What was being looked up, for example "chat", "task" or "routine". Defaults to "item". */
+  /** The item involved, for example "chat", "task" or "routine". Defaults to "item". */
   item?: string;
 }
 
@@ -38,7 +38,7 @@ export function isRetryable(value: unknown): value is Retryable {
 export const SOMETHING_WENT_WRONG = "Something went wrong.";
 export const SIGN_IN_AGAIN = "Sign in again.";
 export const KADAN_BUSY = "Kadan is busy. Try again in a moment.";
-export const CHANGED_ELSEWHERE = "This was changed somewhere else. Reload it, then try again.";
+export const changedElsewhere = (item = "item") => `This ${item} changed somewhere else. Reload it, then try again.`;
 export const cantConnect = (destination = "Kadan") => `Can't connect to ${destination}.`;
 export const cantFind = (item = "item") => `Can't find this ${item}.`;
 
@@ -60,7 +60,7 @@ function sentenceFor(status: number, about: ProblemAbout): string {
   if (status === 0 || status === 502 || status === 504) return cantConnect(about.destination);
   if (status === 401) return SIGN_IN_AGAIN;
   if (status === 404) return cantFind(about.item);
-  if (status === 409) return CHANGED_ELSEWHERE;
+  if (status === 409) return changedElsewhere(about.item);
   if (status === 423 || status === 429 || status === 503) return KADAN_BUSY;
   return SOMETHING_WENT_WRONG;
 }

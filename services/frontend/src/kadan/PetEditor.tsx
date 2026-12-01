@@ -319,7 +319,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
     } catch (e) {
       if (!current()) return;
       releaseImportSelection();
-      setImportPackage({ kind: "error", message: "Those files could not be read.", detail: (e as Error).message || undefined });
+      setImportPackage({ kind: "error", message: "Can't read these files.", detail: (e as Error).message || undefined });
     }
   }
 
@@ -562,7 +562,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
           </div>
           <p className="field-hint">Creation continues when you close this window. Your current pet stays in use.</p>
         </div>}
-        {candidate.error && <ProblemMessage error={{ message: "Something went wrong.", detail: candidate.error }} />}
+        {candidate.error && <ProblemMessage error={{ message: "This option couldn't be created.", detail: candidate.error }} />}
         {candidate.status === "interrupted" && <p className="field-hint">Resume to continue from the saved artwork.</p>}
         {!active(candidate) && candidate.status !== "ready" && hasActive && <p className="field-hint">
           Another pet is being created. Resume this one after it finishes.

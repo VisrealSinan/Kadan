@@ -25,7 +25,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import FolderPickerDialog from "./FolderPickerDialog";
 import Markdown from "./Markdown";
 import ModelPicker from "./ModelPicker";
-import { retryable } from "./problem";
+import { cantFind, retryable } from "./problem";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
@@ -518,7 +518,7 @@ export default function WorkThreadView({
       (f) => f.type === "image/png" || f.type === "image/jpeg",
     );
     if (allowed.length < files.length) {
-      setError("Only PNG and JPEG screenshots can be attached.");
+      setError("Attach a PNG or JPEG screenshot.");
     }
     for (const file of allowed.slice(0, Math.max(0, 8 - attachedImages.length))) {
       const reader = new FileReader();
@@ -781,8 +781,8 @@ export default function WorkThreadView({
   if (!isNew && !detail) {
     return (
       <div className="center-empty">
-        <h2>Could not open this task</h2>
-        <ProblemMessage error={error || "It may have been deleted."} about={{ item: "task" }} />
+        <h2>Can't open this task</h2>
+        <ProblemMessage error={error || cantFind("task")} about={{ item: "task" }} />
       </div>
     );
   }

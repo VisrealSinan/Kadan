@@ -178,7 +178,7 @@ export default function TailscaleSetupSection({
         if (activeRef.current) setCopied(false);
       }, 2000);
     } catch {
-      setError("Could not copy to clipboard. Select and copy the address manually.");
+      setError("Can't copy. Select the address and copy it yourself.");
     }
   }
 
@@ -229,9 +229,7 @@ export default function TailscaleSetupSection({
             <strong>One-time step in Tailscale</strong>
           </div>
           <p className="field-hint">
-            {activation.retryMode
-              ? "Finish this step in your Tailscale account, then try again."
-              : "Finish this step in your Tailscale account, then check again."}
+            Finish this step in your Tailscale account.
           </p>
           <ProblemDetails detail={activation.message} />
           <div className="remote-access-actions">

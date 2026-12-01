@@ -109,7 +109,7 @@ test("permission failures and empty recognition leave text unchanged and report 
   const denied = new VoiceInput(() => assert.fail("Permission denied"), () => {}, error => errors.push(error));
   navigator.mediaDevices.getUserMedia = async () => { throw new Error("Permission denied"); };
   await denied.start();
-  assert.deepEqual(errors, [{ message: "Could not start the microphone.", detail: "Permission denied" }]);
+  assert.deepEqual(errors, [{ message: "Can't start the microphone.", detail: "Permission denied" }]);
   assert.deepEqual(fetches, []);
   window.isSecureContext = false;
   assert.match(microphoneUnavailable(), /HTTPS or localhost/);
@@ -122,6 +122,6 @@ test("empty transcription is reported without adding draft text", async () => {
   await session.start(); session.finish(); await flush();
   assert.equal(errors.length, 1);
   assert.equal(errors[0].name, "PlainError");
-  assert.equal(errors[0].message, "No speech was recognized. Try again.");
+  assert.equal(errors[0].message, "Kadan didn't hear anything. Try again.");
   assert.equal(closedContexts, 1);
 });

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as problem from "./problem.ts";
 
 const source = ts.transpileModule(readFileSync(new URL("./SaveChatResult.tsx", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -24,6 +25,7 @@ function editor(disabled = false) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./problem": problem,
     "./api": {
       agentPath: key => `/agents/${key}`,
       api(path, body) {
@@ -96,7 +98,9 @@ test("uncertain save preserves the title and retry uses the same source identity
   view.reject(new Error("Storage unavailable"));
   await pending;
   view.render();
-  assert.equal(view.find(node => node.type === "ProblemMessage").props.error.message, "Storage unavailable");
+  const shown = view.find(node => node.type === "ProblemMessage").props.error;
+  assert.equal(shown.message, "Can't confirm that this page was saved.");
+  assert.equal(shown.detail, "Storage unavailable");
   assert.equal(view.find(node => node.type === "button" && node.props.type === "submit").props.children, "Retry save");
   assert.equal(view.find(node => node.type === "input").props.value, "My result");
   const retry = view.submit();

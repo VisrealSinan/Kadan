@@ -39,7 +39,7 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
       </label>
       <p className="field-hint">Changes take effect on {agent.name}’s next reply. Last saved {formatWhen(base.updated_at)}.</p>
       <ProblemMessage error={action.error} about={{ item: "memory" }} />
-      {Boolean(action.error) && stale && <p className="field-hint">Your text is kept here.</p>}
+      {Boolean(action.error) && stale && <p className="field-hint">Your changes are still here.</p>}
       {stale && <button disabled={action.busy} onClick={() => void reload()}>Load the saved version</button>}
       <div className="form-actions srv-editor-actions">
         <button className="danger-button" disabled={action.busy} onClick={() => setConfirmForget(true)}>Forget…</button>

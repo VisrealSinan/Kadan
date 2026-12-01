@@ -90,7 +90,7 @@ export default function Composer({
       (text) => {
         const current = draft.current;
         const next = current.value ? `${current.value}\n${text}` : text;
-        if (next.length > 16000) throw new PlainError("The transcript would exceed the message limit. Shorten the draft and try again.");
+        if (next.length > 16000) throw new PlainError("Shorten your draft to make room for what you said.");
         current.onChange(next);
       },
       setVoice,

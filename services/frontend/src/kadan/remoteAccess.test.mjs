@@ -219,6 +219,6 @@ test("a Tailscale error shows a plain sentence and keeps its own text for Detail
     tailscale: { installed: true, state: "error", message: "tailscaled: backend error 0x2" },
   });
   const signin = plain(mod.deriveTailscaleSetupSteps(failing))[2];
-  assert.equal(signin.detail, "Something went wrong with Tailscale. Click Check again.");
+  assert.equal(signin.detail, "Can't check the Tailscale connection.");
   assert.equal(signin.problemDetail, "tailscaled: backend error 0x2");
 });

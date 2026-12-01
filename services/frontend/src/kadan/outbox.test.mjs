@@ -10,7 +10,7 @@ test("copying an unassigned submission preserves newer draft text and the pendin
   assert.equal(copyPendingToDraft("Newer draft", pending), "Newer draft\nFirst");
   assert.equal(copyPendingToDraft("", pending), "First");
   assert.deepEqual(pending, first);
-  assert.throws(() => copyPendingToDraft("x".repeat(16000), pending), /Shorten the draft/);
+  assert.throws(() => copyPendingToDraft("x".repeat(16000), pending), /Shorten your draft/);
 });
 
 test("discarding an unassigned submission leaves scoped pending messages and drafts intact", () => {
@@ -51,7 +51,7 @@ test("changing the active conversation preserves each conversation's unconfirmed
 
 test("a failed send cannot be overwritten by the next draft", () => {
   const pending = queueSend(null, first);
-  assert.throws(() => queueSend(pending, next), /Retry or discard/);
+  assert.throws(() => queueSend(pending, next), /Send or discard/);
   assert.deepEqual(pending, first);
   assert.deepEqual(queueSend(pending, first), first);
 });

@@ -61,13 +61,13 @@ export class ChatAttachments {
   stop() { this.active = false; this.generation++; }
   get ready() { return this.entries.every(item => item.status === "ready"); }
   ids() {
-    if (!this.ready) throw new PlainError("Finish uploading or remove the unresolved attachments before sending.");
+    if (!this.ready) throw new PlainError("Wait for your files to upload or remove them before sending.");
     return this.entries.map(item => item.id);
   }
   add(files: File[]) {
     if (this.entries.length + files.length > MAX_ATTACHMENTS) throw new PlainError("Attach up to 10 files per message.");
     if (this.entries.reduce((total, item) => total + item.size, 0) + files.reduce((total, file) => total + file.size, 0) > MAX_ATTACHMENT_BYTES) {
-      throw new PlainError("Attachments must total 100 MiB or less.");
+      throw new PlainError("Attach up to 100 MB per message.");
     }
     const added = files.map(file => {
       const item: DraftAttachment = { id: this.createId(), name: file.name, size: file.size, status: "queued" };
@@ -89,7 +89,7 @@ export class ChatAttachments {
   reselect(id: string, file: File) {
     const item = this.entries.find(item => item.id === id);
     if (!item) return;
-    if (file.name !== item.name || file.size !== item.size) throw new PlainError(`Reselect the original ${item.name} (${item.size} bytes).`);
+    if (file.name !== item.name || file.size !== item.size) throw new PlainError(`Choose the original file, ${item.name}.`);
     this.files.set(id, file);
     this.enqueue(id, true);
   }
@@ -116,7 +116,7 @@ export class ChatAttachments {
   private confirm(item: DraftAttachment, value: UploadedAsset) {
     if (value.id !== item.id || value.agent_key !== this.agentKey || value.size_bytes !== item.size
       || typeof value.filename !== "string" || !value.filename || value.deleted_at !== null) {
-      throw new PlainError("The stored file did not match this upload. Check Workspace before trying again.");
+      throw new PlainError("The saved file doesn't match this upload.");
     }
     this.files.delete(item.id);
     this.patch(item.id, { name: value.filename, status: "ready", error: undefined, detail: undefined });
@@ -145,7 +145,7 @@ export class ChatAttachments {
       if (!this.current(item.id, generation)) return;
       const file = this.files.get(item.id);
       if (!file) {
-        this.patch(item.id, { status: "reselect", error: "Upload not found. Reselect the original file or remove this attachment." });
+        this.patch(item.id, { status: "reselect", error: "Can't find this upload. Choose the original file again or remove it." });
         return;
       }
       this.patch(item.id, { status: "uploading", error: undefined, detail: undefined });
@@ -157,7 +157,7 @@ export class ChatAttachments {
     } catch (error) {
       const problem = describeProblem(error);
       if (this.current(item.id, generation)) this.patch(item.id, {
-        status: "error", error: `${problem.message} Retry checks the saved file first.`, detail: problem.detail,
+        status: "error", error: "Can't confirm this upload.", detail: problem.detail ?? problem.message,
       });
     } finally {
       this.running = null;

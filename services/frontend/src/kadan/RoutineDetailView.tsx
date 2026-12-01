@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { ApiError } from "./api";
-import { retryable } from "./problem";
+import { cantFind, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
 import ConfirmDialog from "./ConfirmDialog";
 import RoutineForm, { type RoutineFormSubmitPayload } from "./RoutineForm";
@@ -115,7 +115,7 @@ export default function RoutineDetailView({
       } else if (err instanceof ApiError && err.status === 409) {
         setConflict(true);
         setSaveError(
-          "This routine was updated somewhere else. Reload it to see the latest version before saving.",
+          "This routine changed somewhere else.",
         );
       } else {
         setSaveError(retryable(err, () => void handleSave(payload)));
@@ -148,8 +148,8 @@ export default function RoutineDetailView({
   if (!detail) {
     return (
       <div className="center-empty">
-        <h2>Could not open this routine</h2>
-        <ProblemMessage error={error || "It may have already been cancelled."} about={{ item: "routine" }}
+        <h2>Can't open this routine</h2>
+        <ProblemMessage error={error || cantFind("routine")} about={{ item: "routine" }}
           onRetry={triggerReload} />
       </div>
     );
@@ -208,8 +208,7 @@ export default function RoutineDetailView({
           {conflict && (
             <div className="banner inline" role="alert">
               <span>
-                This routine was updated somewhere else. Reload it to see the latest version before
-                saving your changes.
+                This routine changed somewhere else.
               </span>
               <button
                 type="button"
@@ -302,7 +301,7 @@ export default function RoutineDetailView({
                             )}
                           </div>
                           {run.status === "failed" && run.error && (
-                            <p className="routine-history-error">Something went wrong.</p>
+                            <p className="routine-history-error">This run didn't finish.</p>
                           )}
                           <ChevronRight
                             size={15}

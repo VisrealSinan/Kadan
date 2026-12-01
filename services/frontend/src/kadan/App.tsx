@@ -691,7 +691,7 @@ export default function App() {
         )}
         {key && (
           <ProblemMessage error={error} onRetry={() => void refreshAgent()} retrying={disabled}
-            actions={desktopMode && <button type="button" onClick={() => setServerSettingsOpen(true)}>Server settings</button>} />
+            actions={desktopMode && <button type="button" onClick={() => setServerSettingsOpen(true)}>Connection settings</button>} />
         )}
         {petError?.key === key && (
           <ProblemMessage error={petError.error} about={{ item: "pet" }}
@@ -716,7 +716,7 @@ export default function App() {
             </button>
             {hasProblem(error) && desktopMode && (
               <button className="text-link" onClick={() => setServerSettingsOpen(true)}>
-                Server settings
+                Connection settings
               </button>
             )}
             {hasProblem(error) && <ProblemDetails detail={describeProblem(error).detail} />}

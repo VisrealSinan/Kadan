@@ -170,7 +170,7 @@ export function deriveTailscaleSetupSteps(
     } else if (status.tailscale.state === "starting") {
       signinDetail = "Tailscale is connecting…";
     } else if (status.tailscale.state === "error") {
-      signinDetail = "Something went wrong with Tailscale. Click Check again.";
+      signinDetail = "Can't check the Tailscale connection.";
       signinProblem = status.tailscale.message || undefined;
     }
   }

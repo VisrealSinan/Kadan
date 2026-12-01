@@ -847,7 +847,7 @@ test("RoutineDetailView shows a plain-language reload prompt on 409 version conf
   tree = render();
 
   const text = textOf(tree);
-  assert.ok(text.includes("updated somewhere else"));
+  assert.ok(text.includes("This routine changed somewhere else."));
   const reloadBtn = elements(tree).find(n => n.type === "button" && textOf(n).includes("Reload routine"));
   assert.ok(reloadBtn);
   reloadBtn.props.onClick();
@@ -1043,7 +1043,7 @@ test("RoutineRunView keeps live polling with retry on transient errors while a r
   await timers.shift().cb();
   await new Promise(resolve => setImmediate(resolve));
   const errorTree = render();
-  assert.ok(textOf(errorTree).includes("Something went wrong. Trying again…"));
+  assert.ok(textOf(errorTree).includes("Live updates paused. Trying again…"));
   assert.ok(textOf(errorTree).includes("Temporary network hiccup"), "the original text stays under Details");
   assert.ok(elements(errorTree).some(n => n.type === "button" && textOf(n) === "Try again"));
   assert.equal(timers.length, 1, "transient error during active run must still schedule automatic retry poll");
@@ -1167,7 +1167,7 @@ test("RoutineDetailView surfaces inline reload error and clears detail on 404 af
   render();
   await new Promise(resolve => setImmediate(resolve));
   tree = render();
-  assert.ok(textOf(tree).includes("Could not open this routine"));
+  assert.ok(textOf(tree).includes("Can't open this routine"));
   assert.ok(textOf(tree).includes("Can't find this routine."));
   assert.ok(textOf(tree).includes("That routine could not be found."), "the original text stays under Details");
 });

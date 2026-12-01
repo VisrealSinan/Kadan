@@ -18,7 +18,7 @@ test("service failures become the shared plain sentences with the original text 
   assert.equal(describeProblem(new ApiError("Routine not found", 404), { item: "routine" }).message, "Can't find this routine.");
   assert.equal(describeProblem(new ApiError("missing", 404)).message, "Can't find this item.");
   assert.equal(describeProblem(new ApiError("Agent assignment changed", 409)).message,
-    "This was changed somewhere else. Reload it, then try again.");
+    "This item changed somewhere else. Reload it, then try again.");
   for (const status of [423, 429, 503]) {
     assert.equal(describeProblem(new ApiError("queue full", status)).message, "Kadan is busy. Try again in a moment.");
   }

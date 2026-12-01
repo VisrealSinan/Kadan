@@ -441,7 +441,7 @@ test("new sends with unresolved attachments cannot submit", async () => {
   view.composer().onSend(false);
   view.render();
   assert.equal(view.requests.filter(request => request.body).length, 0);
-  assert.ok(view.problems().some(({ message }) => /Finish uploading/.test(message)));
+  assert.ok(view.problems().some(({ message }) => /Wait for your files to upload/.test(message)));
 });
 
 test("reloaded retry preserves attachments independently of the draft", async () => {

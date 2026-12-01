@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { agentPath, api } from "./api";
 import ProblemMessage from "./ProblemMessage";
+import { describeProblem } from "./problem";
 import type { Message, Resource } from "./types";
 
 export default function SaveChatResult({ agentKey, conversationId, message, disabled }: {
@@ -31,7 +32,8 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
       );
       setSaved(document);
     } catch (e) {
-      setError(e);
+      const problem = describeProblem(e);
+      setError({ message: "Can't confirm that this page was saved.", detail: problem.detail ?? problem.message });
     } finally {
       locked.current = false;
       setSaving(false);

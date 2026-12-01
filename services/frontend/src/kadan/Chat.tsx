@@ -359,12 +359,12 @@ export default function Chat({
     const text = retry?.content ?? draft;
     if (!text.trim() || sendLock.current || sending || blocked) return;
     if (!retry && !attachments.ready) {
-      setError("Finish uploading or remove the unresolved attachments before sending.");
+      setError("Wait for your files to upload or remove them before sending.");
       return;
     }
     syncPending(currentChain.current.messages);
     if (pending.current && (!retry || retry.id !== pending.current.id)) {
-      setError("Retry or discard the unsent message before sending another.");
+      setError("Send or discard your unsent message before writing another.");
       return;
     }
     const message = queueSend(pending.current, retry ?? {

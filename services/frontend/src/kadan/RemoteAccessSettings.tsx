@@ -90,11 +90,11 @@ export default function RemoteAccessSettings({
   async function handleSetup(event: React.FormEvent) {
     event.preventDefault();
     if (newPassword.length < 8) {
-      setError("Use a password that is at least 8 characters long.");
+      setError("Use at least 8 characters.");
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError("Passwords do not match.");
+      setError("Passwords don't match.");
       return;
     }
     setBusy(true);
@@ -117,15 +117,15 @@ export default function RemoteAccessSettings({
     event.preventDefault();
     if (!status) return;
     if (newPassword.length < 8) {
-      setError("Use a password that is at least 8 characters long.");
+      setError("Use at least 8 characters.");
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError("Passwords do not match.");
+      setError("Passwords don't match.");
       return;
     }
     if (!status.is_local && !currentPassword) {
-      setError("Enter your current password to change it from a remote device.");
+      setError("Enter your current Kadan password to change it from another computer.");
       return;
     }
     setBusy(true);

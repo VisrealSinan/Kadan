@@ -506,7 +506,7 @@ export default function DirectChat({
         const next = draftRef.current ? `${draftRef.current}\n${text}` : text;
         if (next.length > 16000) {
           throw new PlainError(
-            "The transcript would exceed the message limit. Shorten the draft and try again.",
+            "Shorten your draft to make room for what you said.",
           );
         }
         setDraft(next);

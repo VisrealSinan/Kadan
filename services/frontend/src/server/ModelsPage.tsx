@@ -94,7 +94,7 @@ export default function ModelsPage() {
     <>
       <ProblemMessage className="srv-banner" error={failure} onRetry={models.reload} retrying={models.submitting} />
       {Boolean(failure) && models.needsRefresh && (
-        <p className="field-hint">Some downloads may have started anyway. Try again to check.</p>
+        <p className="field-hint">Some downloads may have started.</p>
       )}
     </>
   );

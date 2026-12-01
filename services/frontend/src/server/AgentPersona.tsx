@@ -55,7 +55,7 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
         </label>
         {persona && <p className="field-hint">Last saved {formatWhen(persona.updated_at)}. Changes apply to {agent.name}’s next reply.</p>}
         <ProblemMessage error={action.error} />
-        {Boolean(action.error) && <p className="field-hint">Your text is kept here. Reload to see the saved persona.</p>}
+        {Boolean(action.error) && <p className="field-hint">Your changes are still here.</p>}
         <div className="form-actions srv-editor-actions">
           {Boolean(action.error) && <button disabled={action.busy} onClick={() => { action.setError(""); setRefresh((value) => value + 1); }}>Reload</button>}
           <span className="srv-spacer" />
