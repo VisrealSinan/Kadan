@@ -2280,6 +2280,8 @@ class WebSearchService:
             private_context_hint=private_context_hint,
             sanitize_on_block=sanitize_on_block,
             catalog=catalog,
+            weight_variant=WEB_WEIGHT_VARIANT,
+            task_class=WEB_TASK_CLASS,
         )
         return {
             "query": output.query,
@@ -2303,6 +2305,8 @@ class WebSearchService:
             private_terms=private_terms,
             private_context_hint=private_context_hint,
             catalog=catalog,
+            weight_variant=WEB_WEIGHT_VARIANT,
+            task_class=WEB_TASK_CLASS,
         )
         return {
             "url": output.url,
@@ -2493,6 +2497,112 @@ def _build_web_fetch_tool() -> StructuredTool:
         args_schema=WebFetchArguments,
         metadata={"read_only": True, "requires_base_weights": True},
     )
+
+
+WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
+
+
+def transcript_has_web_content(transcript: Sequence[Any]) -> bool:
+    """Return True when a run transcript contains fetched web search or page results.
+
+    Once untrusted web content has entered the current run's transcript, subsequent
+    inference steps in that run stay on standard (`base` / `task_class="harness"`)
+    weights so `abliterated` weights never read or act on internet content.
+    """
+    web_call_ids: set[str] = set()
+    for entry in transcript:
+        role = getattr(entry, "role", None)
+        if role == "call":
+            command = getattr(entry, "command", None)
+            tool_name = getattr(command, "tool", None)
+            call_id = getattr(entry, "call_id", None)
+            if tool_name in WEB_TOOL_NAMES and isinstance(call_id, str):
+                web_call_ids.add(call_id)
+            continue
+        if role != "result":
+            continue
+        data = getattr(entry, "data", None)
+        if not isinstance(data, dict):
+            continue
+        call_id = getattr(entry, "call_id", None)
+        is_web_result = data.get("tool") in WEB_TOOL_NAMES or (
+            isinstance(call_id, str) and call_id in web_call_ids
+        )
+        if not is_web_result:
+            continue
+        if data.get("blocked") or data.get("available") is False or "error" in data:
+            continue
+        if data.get("weight_variant") == WEB_WEIGHT_VARIANT:
+            return True
+    return False
+
+
+async def execute_daytime_web_search(
+    service: WebSearchService,
+    args: WebSearchArguments,
+    *,
+    private_terms: Sequence[str] = (),
+    private_context_hint: str | None = None,
+) -> dict[str, Any]:
+    """Execute base-only, privacy-gated web_search and return a plain-language tool dict."""
+    try:
+        result = await service.search_as_tool_result(
+            args,
+            private_terms=private_terms,
+            private_context_hint=private_context_hint,
+        )
+    except WebAccessBlockedError as error:
+        payload: dict[str, Any] = {
+            "tool": "web_search",
+            "blocked": True,
+            "code": error.code,
+            "category": error.category,
+            "error": str(error),
+        }
+        if error.code in {"base_weights_unavailable", "base_weights_required"}:
+            payload["available"] = False
+        return payload
+    except ServiceError as error:
+        return {
+            "tool": "web_search",
+            "error": str(error),
+            "code": error.code,
+        }
+    return {"tool": "web_search", **result}
+
+
+async def execute_daytime_web_fetch(
+    service: WebSearchService,
+    args: WebFetchArguments,
+    *,
+    private_terms: Sequence[str] = (),
+    private_context_hint: str | None = None,
+) -> dict[str, Any]:
+    """Execute base-only, privacy-gated web_fetch and return a plain-language tool dict."""
+    try:
+        result = await service.fetch_as_tool_result(
+            args,
+            private_terms=private_terms,
+            private_context_hint=private_context_hint,
+        )
+    except WebAccessBlockedError as error:
+        payload: dict[str, Any] = {
+            "tool": "web_fetch",
+            "blocked": True,
+            "code": error.code,
+            "category": error.category,
+            "error": str(error),
+        }
+        if error.code in {"base_weights_unavailable", "base_weights_required"}:
+            payload["available"] = False
+        return payload
+    except ServiceError as error:
+        return {
+            "tool": "web_fetch",
+            "error": str(error),
+            "code": error.code,
+        }
+    return {"tool": "web_fetch", **result}
 
 
 web_search_tool: StructuredTool = _build_web_search_tool()
