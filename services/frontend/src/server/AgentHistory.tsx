@@ -117,7 +117,7 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
       {confirmingId && (
         <ConfirmDialog
           title="Delete this message?"
-          message={`It's removed from your chat with ${agent.name}. This can't be undone.`}
+          message={`It's deleted from your chat with ${agent.name}. This can't be undone.`}
           confirm="Delete"
           onConfirm={() => deleteMessage(confirmingId)}
           onClose={() => setConfirmingId(null)}

@@ -90,7 +90,7 @@ function PageView({ agentKey, item, items, startEditing, onOpen, onSaved }: Omit
         {confirmDiscard && (
           <ConfirmDialog
             title={`Discard changes to "${page.title}"?`}
-            message="Your edits to this page won't be saved."
+            message="Your changes won't be saved."
             confirm="Discard"
             onConfirm={stopEditing}
             onClose={() => setConfirmDiscard(false)}

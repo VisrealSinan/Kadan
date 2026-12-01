@@ -1189,7 +1189,7 @@ export default function GroupChat({
                             </button>
                             <button type="button" disabled={managing} onClick={() => setConfirmNewCode(participant)}>
                               <KeyRound size={13} />
-                              New connection code
+                              Replace connection code
                             </button>
                             <button
                               type="button"
@@ -1446,14 +1446,14 @@ export default function GroupChat({
       {confirmNewCode && (
         <ConfirmDialog
           title={`Replace the connection code for "${confirmNewCode.display_name}"?`}
-          message={`The current code stops working right away. You'll need to paste the new one into ${confirmNewCode.display_name}.`}
+          message={`The current code stops working right away, so paste the new one into ${confirmNewCode.display_name}.`}
           confirm="Replace"
           tone="primary"
           onConfirm={() =>
             handleUpdateParticipant(
               confirmNewCode,
               { rotate_token: true },
-              `Made a new connection code for ${confirmNewCode.display_name}. Copy it now.`,
+              `Copy the new connection code for ${confirmNewCode.display_name} now.`,
             )
           }
           onClose={() => setConfirmNewCode(null)}
@@ -1462,7 +1462,7 @@ export default function GroupChat({
       {confirmDisconnect && (
         <ConfirmDialog
           title={`Disconnect "${confirmDisconnect.display_name}"?`}
-          message="It can no longer read or post in Group Chat. This can't be undone."
+          message={`${confirmDisconnect.display_name} can no longer read or post in Group Chat. This can't be undone.`}
           confirm="Disconnect"
           onConfirm={() =>
             handleUpdateParticipant(

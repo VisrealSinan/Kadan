@@ -505,7 +505,7 @@ export default function RemoteAccessSettings({
               {confirmRemove && (
                 <ConfirmDialog
                   title="Remove your Kadan password?"
-                  message="Every other device is signed out and can't sign in until you set a new password."
+                  message="Every other device is signed out until you set a new Kadan password."
                   confirm="Remove"
                   onConfirm={handleRemovePassword}
                   onClose={() => setConfirmRemove(false)}

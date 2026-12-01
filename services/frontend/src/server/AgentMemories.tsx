@@ -66,7 +66,7 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
       {confirmForget && (
         <ConfirmDialog
           title={`Move "${base.title}" to Trash?`}
-          message={`${agent.name} forgets it. You can restore it from Trash.`}
+          message={`${agent.name} forgets it until you restore it from Trash.`}
           confirm="Move to Trash"
           onConfirm={() => action.run(async () => {
             await sendJson(`${storagePath(agent.key)}/resources/${memory.id}?expected_version=${base.version}`, "DELETE");

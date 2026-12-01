@@ -168,7 +168,7 @@ test("AgentHistory asks with the confirmation dialog before deleting and updates
   tree = render();
   const dialog = dialogOf(tree);
   assert.equal(dialog.props.title, "Delete this message?");
-  assert.equal(dialog.props.message, "It's removed from your chat with Mi. This can't be undone.");
+  assert.equal(dialog.props.message, "It's deleted from your chat with Mi. This can't be undone.");
   assert.equal(dialog.props.confirm, "Delete");
   dialog.props.onClose();
   tree = render();

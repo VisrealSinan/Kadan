@@ -328,7 +328,7 @@ export default function ComputersSettings({
       {confirmRevoke && (
         <ConfirmDialog
           title={`Disconnect "${confirmRevoke.display_name}"?`}
-          message="It goes offline right away. Sign in on it again to use it. Its tasks stay saved."
+          message="It stays offline until you sign in on it again. Its tasks stay saved."
           confirm="Disconnect"
           onConfirm={() => onRevokeMachine(confirmRevoke)}
           onClose={() => setConfirmRevoke(null)}
@@ -338,7 +338,7 @@ export default function ComputersSettings({
       {confirmRemove && (
         <ConfirmDialog
           title={`Remove "${confirmRemove.display_name}"?`}
-          message="Its folders and tasks are deleted from Kadan. Files on that computer stay. This can't be undone."
+          message="Its saved folders and tasks are deleted from Kadan. Files on that computer stay. This can't be undone."
           confirm="Remove"
           onConfirm={() => onDeleteMachine(confirmRemove)}
           onClose={() => setConfirmRemove(null)}

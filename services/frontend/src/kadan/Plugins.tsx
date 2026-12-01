@@ -424,7 +424,7 @@ export default function Plugins({ agentName }: Props) {
           {confirmRemove && (
             <ConfirmDialog
               title={`Remove "${confirmRemove.name}"?`}
-              message="It's removed from Kadan and signed out. You can add it again later."
+              message="You'll be signed out of it, and you can add it again later."
               confirm="Remove"
               onConfirm={() => run(async () => {
                 await api<void>(`/mcp/servers/${confirmRemove.id}`, undefined, "DELETE");

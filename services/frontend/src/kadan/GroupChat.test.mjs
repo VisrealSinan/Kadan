@@ -364,7 +364,7 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   assert.ok(drawerText.includes("will not be shown again"));
   assert.ok(drawerText.includes("Replies when tagged"));
   assert.ok(drawerText.includes("Create connection key"));
-  assert.ok(drawerText.includes("New connection code"));
+  assert.ok(drawerText.includes("Replace connection code"));
   assert.ok(drawerText.includes("Disconnect"));
 
   // Every participant who can still change has an Edit pet button, Kadan's agent included.

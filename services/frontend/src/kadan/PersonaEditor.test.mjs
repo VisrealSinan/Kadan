@@ -135,8 +135,8 @@ test("closing with unsaved edits asks with the confirmation dialog before discar
   closeButton().props.onClick();
   view.render();
   assert.equal(view.closed(), 0);
-  assert.equal(dialog().props.title, "Discard your changes?");
-  assert.equal(dialog().props.message, "Your edits to how Mi acts and talks won't be saved.");
+  assert.equal(dialog().props.title, "Discard changes to Mi's personality?");
+  assert.equal(dialog().props.message, "Your changes won't be saved.");
   assert.equal(dialog().props.confirm, "Discard");
 
   dialog().props.onClose();

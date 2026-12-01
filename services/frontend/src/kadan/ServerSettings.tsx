@@ -279,7 +279,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
       {confirmRemove && (
         <ConfirmDialog
           title={`Remove "${confirmRemove.label}"?`}
-          message="It's taken off your saved list. Kadan on that computer isn't changed."
+          message="This only takes it off your saved list."
           confirm="Remove"
           onConfirm={() => removeSaved(confirmRemove.id)}
           onClose={() => setConfirmRemove(null)}

@@ -241,8 +241,8 @@ export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
       </form>
       {confirmDiscard && (
         <ConfirmDialog
-          title="Discard your changes?"
-          message={`Your edits to how ${agentName} acts and talks won't be saved.`}
+          title={`Discard changes to ${agentName}'s personality?`}
+          message="Your changes won't be saved."
           confirm="Discard"
           onConfirm={closeNow}
           onClose={() => setConfirmDiscard(false)}
