@@ -41,6 +41,7 @@ import {
 import { aroundLabel, backInLabel, failedRunsLabel } from "./sidebarLabels";
 import type { Agent, Status } from "./types";
 import { Button } from "./ui";
+import ProblemMessage from "./ProblemMessage";
 import {
   groupThreadsByBucket,
   isThreadActive,
@@ -211,6 +212,9 @@ interface Props {
   desktopHost?: string;
   onServerSettings?: () => void;
   workThreads?: WorkThread[];
+  /** False until the task list has loaded once; the list then shows only `tasksProblem`, never "No tasks yet". */
+  tasksLoaded?: boolean;
+  tasksProblem?: unknown;
   workMachinesCount?: number;
   onOpenWorkThread?: (threadId: string) => void;
   onNewWorkThread?: (initialMode?: "work" | "routine") => void;
@@ -220,6 +224,9 @@ interface Props {
   sidebarMode?: SidebarMode;
   onSidebarModeChange?: (mode: SidebarMode) => void;
   routines?: RoutineView[];
+  /** False until routines have loaded once; the list then shows only `routinesProblem`, never "No routines yet". */
+  routinesLoaded?: boolean;
+  routinesProblem?: unknown;
   routineHostTimezone?: string | null;
   runningRoutineRuns?: RoutineRunSummary[];
   settledRoutineRuns?: RoutineRunSummary[];
@@ -756,51 +763,63 @@ export default function Sidebar(props: Props) {
 
       {activeMode === "threads" ? (
         <section className="panel-scroll work-sidebar" aria-label="Tasks">
-          <div className="work-active" data-bucket="default">
-            {buckets.default.length === 0 ? (
-              <p className="panel-hint work-empty-hint">
-                {searching ? "No tasks found" : "No tasks yet"}
-              </p>
-            ) : (
-              buckets.default.map((thread) => renderThreadRow(thread))
-            )}
-          </div>
-          <div className="work-shelves">
-            {buckets.working.length > 0 && renderShelf("working", "In progress", buckets.working)}
-            {buckets.snoozed.length > 0 && renderShelf("snoozed", "Later", buckets.snoozed)}
-            {renderShelf("settled", "Done", buckets.settled)}
-          </div>
+          {props.tasksLoaded === false ? (
+            <ProblemMessage error={props.tasksProblem} onRetry={props.onRetry} />
+          ) : (
+            <>
+              <div className="work-active" data-bucket="default">
+                {buckets.default.length === 0 ? (
+                  <p className="panel-hint work-empty-hint">
+                    {searching ? "No tasks found" : "No tasks yet"}
+                  </p>
+                ) : (
+                  buckets.default.map((thread) => renderThreadRow(thread))
+                )}
+              </div>
+              <div className="work-shelves">
+                {buckets.working.length > 0 && renderShelf("working", "In progress", buckets.working)}
+                {buckets.snoozed.length > 0 && renderShelf("snoozed", "Later", buckets.snoozed)}
+                {renderShelf("settled", "Done", buckets.settled)}
+              </div>
+            </>
+          )}
         </section>
       ) : (
         <section className="panel-scroll work-sidebar routine-sidebar" aria-label="Routines">
-          {visibleRunningRuns.length > 0 &&
-            renderRoutineShelf("running", "Running", visibleRunningRuns, visibleRunningRuns.length)}
+          {props.routinesLoaded === false ? (
+            <ProblemMessage error={props.routinesProblem} onRetry={props.onRetry} />
+          ) : (
+            <>
+              {visibleRunningRuns.length > 0 &&
+                renderRoutineShelf("running", "Running", visibleRunningRuns, visibleRunningRuns.length)}
 
-          <div className="routine-bucket-group" data-routine-bucket="upcoming">
-            {groupedRoutines.upcoming.length > 0 ? (
-              <>
-                <div className="routine-group-label">Today or tomorrow</div>
-                {groupedRoutines.upcoming.map((routine) => renderRoutineRow(routine))}
-              </>
-            ) : (
-              groupedRoutines.later.length === 0 && (
-                <p className="panel-hint work-empty-hint">
-                  {searching ? "No routines found" : "No routines yet"}
-                </p>
-              )
-            )}
-          </div>
+              <div className="routine-bucket-group" data-routine-bucket="upcoming">
+                {groupedRoutines.upcoming.length > 0 ? (
+                  <>
+                    <div className="routine-group-label">Today or tomorrow</div>
+                    {groupedRoutines.upcoming.map((routine) => renderRoutineRow(routine))}
+                  </>
+                ) : (
+                  groupedRoutines.later.length === 0 && (
+                    <p className="panel-hint work-empty-hint">
+                      {searching ? "No routines found" : "No routines yet"}
+                    </p>
+                  )
+                )}
+              </div>
 
-          {groupedRoutines.later.length > 0 && (
-            <div className="routine-bucket-group" data-routine-bucket="later">
-              <div className="routine-group-label">After tomorrow</div>
-              {groupedRoutines.later.map((routine) => renderRoutineRow(routine))}
-            </div>
+              {groupedRoutines.later.length > 0 && (
+                <div className="routine-bucket-group" data-routine-bucket="later">
+                  <div className="routine-group-label">After tomorrow</div>
+                  {groupedRoutines.later.map((routine) => renderRoutineRow(routine))}
+                </div>
+              )}
+
+              <div className="work-shelves">
+                {renderRoutineShelf("settled", "Past runs", visibleSettledRuns, settledRunsCount)}
+              </div>
+            </>
           )}
-
-          <div className="work-shelves">
-            {renderRoutineShelf("settled", "Past runs", visibleSettledRuns, settledRunsCount)}
-          </div>
         </section>
       )}
 
