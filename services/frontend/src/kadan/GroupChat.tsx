@@ -26,6 +26,8 @@ import { api } from "./api";
 import ConfirmDialog from "./ConfirmDialog";
 import {
   CHATGPT_DOT_WAKEUP_PROMPT,
+  CHATGPT_SETUP_STEPS,
+  CHATGPT_WAKEUP_MESSAGE,
   applyMention,
   filterMentionCandidates,
   findActiveMention,
@@ -216,6 +218,7 @@ export default function GroupChat({
   const [adding, setAdding] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const [confirmCloseCode, setConfirmCloseCode] = useState(false);
+  const [chatgptStep, setChatgptStep] = useState<number | null>(null);
 
   const activeRef = useRef(true);
   const storageReady = status?.tsuchi.state !== "unavailable";
@@ -1186,10 +1189,10 @@ export default function GroupChat({
             </div>
 
             {snapshot && (
-              <div className="gc-connection-box">
+              <section className="gc-connection-box" aria-labelledby="gc-chatgpt-title">
                 <div className="gc-connection-head">
                   <div className="gc-connection-title">
-                    <h3>Connect ChatGPT</h3>
+                    <h3 id="gc-chatgpt-title">Connect ChatGPT</h3>
                     <StatusPill tone={pluginReadiness.badgeTone}>
                       {pluginReadiness.badgeLabel}
                     </StatusPill>
@@ -1197,142 +1200,152 @@ export default function GroupChat({
                   <button
                     type="button"
                     className="icon"
-                    aria-label="Check ChatGPT plugin readiness"
-                    title="Check again"
+                    aria-label="Check ChatGPT setup again"
+                    title="Check ChatGPT setup again"
                     disabled={checkingReadiness}
                     onClick={() => void checkPluginReadiness()}
                   >
                     <RefreshCw size={14} className={checkingReadiness ? "spin" : ""} />
                   </button>
                 </div>
-
+                <p className="quiet gc-connection-line">{pluginReadiness.detail}</p>
                 {pluginReadiness.ready ? (
-                  <ol className="gc-plugin-steps">
-                    <li>
-                      In ChatGPT, open <strong>Plugins → + → Add custom MCP server</strong> and keep{" "}
-                      <strong>Server URL</strong> selected.
-                    </li>
-                    <li className="gc-step-with-block">
-                      <span>
-                        Paste this address, choose <strong>OAuth</strong>, and select{" "}
-                        <strong>Create as a plugin</strong>:
-                      </span>
-                      <div className="gc-copy-row">
-                        <code>{snapshot.plugin_readiness?.mcp_url || snapshot.mcp_url}</code>
-                        <button
-                          type="button"
-                          className="icon"
-                          aria-label="Copy ChatGPT server address"
-                          onClick={() =>
-                            void copyText(
-                              snapshot.plugin_readiness?.mcp_url || snapshot.mcp_url,
-                              "chatgptUrl",
-                            )
-                          }
-                        >
-                          {copiedField === "chatgptUrl" ? <Check size={14} /> : <Copy size={14} />}
-                        </button>
-                      </div>
-                    </li>
-                    <li>
-                      Sign in with your Kadan password, pick or create your agent, and turn the
-                      plugin on for your Dot.
-                    </li>
-                    <li className="gc-step-with-block">
-                      <span>Send this message to your Dot to turn on wake-ups:</span>
-                      <div className="gc-prompt-box">
-                        <p className="gc-prompt-text">{CHATGPT_DOT_WAKEUP_PROMPT}</p>
-                        <button
-                          type="button"
-                          className="primary gc-prompt-copy"
-                          onClick={() => void copyText(CHATGPT_DOT_WAKEUP_PROMPT, "wakeupPrompt")}
-                        >
-                          {copiedField === "wakeupPrompt" ? (
-                            <>
-                              <Check size={14} aria-hidden="true" />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy size={14} aria-hidden="true" />
-                              Copy message
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </li>
-                  </ol>
+                  <button
+                    type="button"
+                    className="primary gc-connection-action"
+                    onClick={() => setChatgptStep(0)}
+                  >
+                    Start setup
+                  </button>
                 ) : (
-                  <>
-                    <p className="quiet">{pluginReadiness.detail}</p>
-                    <ul className="gc-readiness-list" aria-label="ChatGPT plugin requirements">
-                      {pluginReadiness.checklist.map((item) => (
-                        <li
-                          key={item.id}
-                          className={`gc-readiness-item ${item.done ? "is-done" : "is-pending"}`}
+                  !pluginReadiness.checking && (
+                    <>
+                      {onOpenRemoteAccess && (
+                        <button
+                          type="button"
+                          className="primary gc-connection-action"
+                          onClick={onOpenRemoteAccess}
                         >
-                          {item.done ? (
-                            <CheckCircle2 size={14} aria-hidden="true" />
-                          ) : (
-                            <Circle size={14} aria-hidden="true" />
-                          )}
-                          <span>{item.label}</span>
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="gc-readiness-actions">
-                      {pluginReadiness.canManage ? (
-                        <>
-                          {onOpenRemoteAccess && (
-                            <button
-                              type="button"
-                              className="primary"
-                              onClick={onOpenRemoteAccess}
-                            >
-                              <Settings size={14} aria-hidden="true" />
-                              {pluginReadiness.actionLabel}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={checkingReadiness}
-                            onClick={() => void checkPluginReadiness()}
-                          >
-                            <RefreshCw size={14} className={checkingReadiness ? "spin" : ""} />
-                            Check again
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="primary"
-                            disabled={checkingReadiness}
-                            onClick={() => void checkPluginReadiness()}
-                          >
-                            <RefreshCw size={14} className={checkingReadiness ? "spin" : ""} />
-                            Check again
-                          </button>
-                          {onOpenRemoteAccess && (
-                            <button
-                              type="button"
-                              onClick={onOpenRemoteAccess}
-                            >
-                              <Settings size={14} aria-hidden="true" />
-                              {pluginReadiness.actionLabel}
-                            </button>
-                          )}
-                        </>
+                          <Settings size={14} aria-hidden="true" />
+                          {pluginReadiness.actionLabel}
+                        </button>
                       )}
-                    </div>
-                  </>
+                      <details className="problem-details gc-readiness-details">
+                        <summary>Details</summary>
+                        {pluginReadiness.serviceMessage && <p>{pluginReadiness.serviceMessage}</p>}
+                        <ul className="gc-readiness-list" aria-label="What ChatGPT needs">
+                          {pluginReadiness.checklist.map((item) => (
+                            <li
+                              key={item.id}
+                              className={`gc-readiness-item ${item.done ? "is-done" : "is-pending"}`}
+                            >
+                              {item.done ? (
+                                <CheckCircle2 size={14} aria-label="Done" />
+                              ) : (
+                                <Circle size={14} aria-label="Not yet" />
+                              )}
+                              <span>{item.label}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    </>
+                  )
                 )}
-              </div>
+              </section>
             )}
 
           </aside>
         )}
       </div>
+      {chatgptStep !== null && snapshot && (
+        <FormDialog
+          labelledBy="gc-chatgpt-setup-title"
+          className="gc-chatgpt-dialog"
+          onClose={() => setChatgptStep(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setChatgptStep(chatgptStep + 1 < CHATGPT_SETUP_STEPS ? chatgptStep + 1 : null);
+            }}
+          >
+            <p className="field-hint gc-step-count">
+              Step {chatgptStep + 1} of {CHATGPT_SETUP_STEPS}
+            </p>
+            {chatgptStep === 0 && (
+              <>
+                <h2 id="gc-chatgpt-setup-title">Open ChatGPT</h2>
+                <p>
+                  In ChatGPT, open <strong>Plugins</strong>, select <strong>+</strong>, then select{" "}
+                  <strong>Add custom MCP server</strong>.
+                </p>
+                <p className="field-hint">
+                  Keep <strong>Server URL</strong> selected.
+                </p>
+              </>
+            )}
+            {chatgptStep === 1 && (
+              <>
+                <h2 id="gc-chatgpt-setup-title">Paste Kadan's address</h2>
+                <span className="field-hint">Address to paste</span>
+                <div className="gc-copy-row">
+                  <code>{snapshot.plugin_readiness?.mcp_url || snapshot.mcp_url}</code>
+                  <button
+                    type="button"
+                    aria-label="Copy address"
+                    onClick={() =>
+                      void copyText(snapshot.plugin_readiness?.mcp_url || snapshot.mcp_url, "chatgptUrl")
+                    }
+                  >
+                    {copiedField === "chatgptUrl" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    {copiedField === "chatgptUrl" ? "Copied" : "Copy"}
+                  </button>
+                </div>
+                <p>
+                  Paste it in ChatGPT, choose <strong>OAuth</strong>, then select <strong>Create as a plugin</strong>.
+                </p>
+              </>
+            )}
+            {chatgptStep === 2 && (
+              <>
+                <h2 id="gc-chatgpt-setup-title">Sign in to Kadan</h2>
+                <p>When ChatGPT asks, sign in with your Kadan password.</p>
+                <p>Choose or create an AI agent in ChatGPT, then turn on the Kadan plugin for that agent.</p>
+              </>
+            )}
+            {chatgptStep === 3 && (
+              <>
+                <h2 id="gc-chatgpt-setup-title">Send the setup message</h2>
+                <p>Send this message to the agent you chose in ChatGPT.</p>
+                <div className="gc-prompt-box">
+                  <p className="gc-prompt-text">{CHATGPT_WAKEUP_MESSAGE}</p>
+                  <button
+                    type="button"
+                    className="gc-prompt-copy"
+                    onClick={() => void copyText(CHATGPT_DOT_WAKEUP_PROMPT, "wakeupPrompt")}
+                  >
+                    {copiedField === "wakeupPrompt" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    {copiedField === "wakeupPrompt" ? "Copied" : "Copy message"}
+                  </button>
+                </div>
+              </>
+            )}
+            <ProblemMessage error={error} onDismiss={() => setError("")} />
+            <div className="form-actions">
+              <button
+                type="button"
+                onClick={() => setChatgptStep(chatgptStep === 0 ? null : chatgptStep - 1)}
+              >
+                {chatgptStep === 0 ? "Cancel" : "Back"}
+              </button>
+              <button type="submit" className="primary">
+                {chatgptStep + 1 < CHATGPT_SETUP_STEPS ? "Next" : "Done"}
+              </button>
+            </div>
+          </form>
+        </FormDialog>
+      )}
       {adding && (
         <FormDialog labelledBy="gc-add-agent-title" onClose={closeAdding}>
           <form onSubmit={(e) => void handleAddExternalAgent(e)}>

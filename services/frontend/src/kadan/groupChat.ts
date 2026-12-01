@@ -364,8 +364,15 @@ export function messageSnippet(content: string, max = 90): string {
 
 export const CHATGPT_PLUGIN_DOWNLOAD_HREF = "/kadan/api/group-chat/chatgpt-plugin.zip";
 
-export const CHATGPT_DOT_WAKEUP_PROMPT =
-  "Please subscribe to Kadan Group Chat wake-ups (`group_chat.turn_requested`) using your Kadan Group Chat connection so you automatically wake up and reply whenever I message you in our private chat or tag you in Group Chat. Keep the subscription renewed automatically.";
+/** The wake-up message as people see it in the Connect ChatGPT steps. */
+export const CHATGPT_WAKEUP_MESSAGE =
+  "Please set up automatic replies in Kadan. Reply whenever I message you in our private chat or tag you in Group Chat. Keep automatic replies on.";
+
+/** What the Copy button puts on the clipboard: the visible message plus the event name ChatGPT subscribes to. */
+export const CHATGPT_DOT_WAKEUP_PROMPT = `${CHATGPT_WAKEUP_MESSAGE}\n\nUse your Kadan Group Chat connection to subscribe to \`group_chat.turn_requested\` and renew it automatically.`;
+
+/** Screens in the guided Connect ChatGPT dialog. */
+export const CHATGPT_SETUP_STEPS = 4;
 
 export interface PluginReadinessChecklistItem {
   id: "password" | "tailscale" | "funnel";
@@ -379,15 +386,30 @@ export interface PluginReadinessSummary {
   canManage: boolean;
   badgeLabel: string;
   badgeTone: "ok" | "warn" | "muted";
+  /** One plain line for the Connect ChatGPT block. */
   detail: string;
   actionLabel: string;
+  /** What each part of remote access reports, shown only under Details. */
   checklist: PluginReadinessChecklistItem[];
+  /** The service's own explanation, shown only under Details. */
+  serviceMessage: string;
 }
 
-/** Build plain-language readiness status, checklist, and guided action label for ChatGPT plugin setup. */
+const NOT_SET_UP = "Access from other devices isn't set up yet.";
+
+function readinessChecklist(readiness: ChatGptPluginReadiness | null | undefined): PluginReadinessChecklistItem[] {
+  return [
+    { id: "password", label: "Kadan password set", done: !!readiness?.owner_password_configured },
+    { id: "tailscale", label: "Tailscale connected", done: !!readiness?.tailscale_connected },
+    { id: "funnel", label: "My devices and apps I connect", done: !!readiness?.tailscale_funnel_enabled },
+  ];
+}
+
+/** Plain readiness for Connect ChatGPT: one line, one Set up button, and the details behind Details. */
 export function pluginReadinessSummary(
   readiness: ChatGptPluginReadiness | null | undefined,
 ): PluginReadinessSummary {
+  const checklist = readinessChecklist(readiness);
   if (!readiness) {
     return {
       ready: false,
@@ -395,33 +417,12 @@ export function pluginReadinessSummary(
       canManage: false,
       badgeLabel: "Checking…",
       badgeTone: "muted",
-      detail: "Checking remote access readiness before connecting ChatGPT…",
-      actionLabel: "Open Remote access settings",
-      checklist: [
-        { id: "password", label: "Owner password set", done: false },
-        { id: "tailscale", label: "Tailscale connected", done: false },
-        { id: "funnel", label: "Public link for external apps on", done: false },
-      ],
+      detail: "Checking access for ChatGPT…",
+      actionLabel: "Set up",
+      checklist,
+      serviceMessage: "",
     };
   }
-
-  const checklist: PluginReadinessChecklistItem[] = [
-    {
-      id: "password",
-      label: "Owner password set",
-      done: readiness.owner_password_configured,
-    },
-    {
-      id: "tailscale",
-      label: "Tailscale connected",
-      done: readiness.tailscale_connected,
-    },
-    {
-      id: "funnel",
-      label: "Public link for external apps on",
-      done: readiness.tailscale_funnel_enabled,
-    },
-  ];
 
   if (readiness.ready && readiness.public_url && readiness.mcp_url) {
     return {
@@ -430,50 +431,24 @@ export function pluginReadinessSummary(
       canManage: readiness.can_manage_remote_access,
       badgeLabel: "Ready",
       badgeTone: "ok",
-      detail:
-        readiness.message ||
-        "Your public Group Chat link is ready to connect in ChatGPT.",
-      actionLabel: "Open Remote access settings",
+      detail: "Add Kadan to ChatGPT in 4 steps.",
+      actionLabel: "Set up",
       checklist,
+      serviceMessage: readiness.message || "",
     };
   }
 
   const canManage = readiness.can_manage_remote_access;
-  let actionLabel = canManage ? "Open Remote access settings" : "View remote access status";
-  if (canManage) {
-    switch (readiness.blocking_reason) {
-      case "owner_password_required":
-        actionLabel = "Set up password & remote access";
-        break;
-      case "tailscale_not_installed":
-        actionLabel = "Install Tailscale in Settings";
-        break;
-      case "tailscale_needs_login":
-      case "tailscale_stopped":
-      case "tailscale_needs_approval":
-        actionLabel = "Connect Tailscale in Settings";
-        break;
-      case "tailscale_funnel_disabled":
-        actionLabel = "Turn on public link in Settings";
-        break;
-      default:
-        actionLabel = "Open Remote access settings";
-        break;
-    }
-  }
-
+  const started = readiness.owner_password_configured || readiness.tailscale_connected || readiness.tailscale_funnel_enabled;
   return {
     ready: false,
     checking: false,
     canManage,
     badgeLabel: "Setup needed",
     badgeTone: "warn",
-    detail:
-      readiness.message ||
-      (canManage
-        ? "Finish setting up Remote access in Settings before connecting ChatGPT."
-        : "Open Kadan on the computer hosting it and finish Remote access setup in Settings before connecting ChatGPT."),
-    actionLabel,
+    detail: canManage ? NOT_SET_UP : `${NOT_SET_UP} Set it up on the computer running Kadan.`,
+    actionLabel: started ? "Finish setup" : "Set up",
     checklist,
+    serviceMessage: readiness.message || "",
   };
 }

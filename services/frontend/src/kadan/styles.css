@@ -5404,6 +5404,20 @@ dialog.persona-modal {
 .gc-connection-title h3 {
   margin: 0;
 }
+.gc-connection-line {
+  margin: 0;
+  font-size: 12.5px;
+}
+.gc-connection-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  font-size: 12.5px;
+}
+.gc-readiness-details .gc-readiness-list {
+  margin-top: 6px;
+}
 .gc-readiness-list {
   list-style: none;
   margin: 0;
@@ -5433,34 +5447,11 @@ dialog.persona-modal {
   color: var(--muted);
   flex: 0 0 auto;
 }
-.gc-readiness-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.gc-step-count {
+  margin: 0;
 }
-.gc-readiness-actions button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 12.5px;
-}
-.gc-plugin-steps {
-  margin: 2px 0 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--muted);
-}
-.gc-plugin-steps strong {
-  color: var(--text);
-}
-.gc-step-with-block .gc-copy-row,
-.gc-step-with-block .gc-prompt-box {
-  margin-top: 6px;
+.gc-chatgpt-dialog p {
+  margin: 0;
 }
 .gc-prompt-box {
   display: flex;
@@ -5522,7 +5513,8 @@ dialog.persona-modal {
 .gc-add-agent {
   align-self: flex-start;
 }
-.gc-code-dialog .gc-copy-row button {
+.gc-code-dialog .gc-copy-row button,
+.gc-chatgpt-dialog .gc-copy-row button {
   flex-shrink: 0;
   min-height: 28px;
   padding: 3px 10px;

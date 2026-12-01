@@ -351,31 +351,23 @@ test("GroupChat renders messages, turn-cap notice, the People & agents drawer wi
   assert.ok(textOf(composer.props.hint).includes("Kadan will be asked to reply."));
   assert.deepEqual(plain(composer.props.more.map(item => item.label)), ["Don't ask anyone to reply"]);
 
-  // Participants & Connections drawer shows the 4-step ChatGPT connection instructions, URL copy under step 2, wake-up message under step 4, and no confusing .zip download.
+  // The drawer's Connect ChatGPT block is one line and one Start button; the steps live in their own dialog.
   const drawer = all.find(node => node.type === "aside" && node.props?.className === "group-chat-drawer");
   assert.ok(drawer);
   const drawerText = textOf(drawer);
   assert.ok(drawerText.includes("Connect ChatGPT"));
   assert.ok(drawerText.includes("Ready"));
-  assert.ok(drawerText.includes("Add custom MCP server"));
-  assert.ok(drawerText.includes("Copy message"));
-  assert.ok(drawerText.includes("group_chat.turn_requested"));
+  assert.ok(drawerText.includes("Add Kadan to ChatGPT in 4 steps."));
+  assert.equal(drawerText.includes("Add custom MCP server"), false);
+  assert.equal(drawerText.includes("group_chat.turn_requested"), false);
   assert.equal(drawerText.includes(".zip"), false);
-  // Single numbered list with 4 steps and no manual URL input box.
-  const stepLists = elements(drawer).filter(
-    node => node.type === "ol" && node.props?.className === "gc-plugin-steps",
-  );
-  assert.equal(stepLists.length, 1);
-  const stepItems = elements(stepLists[0]).filter(node => node.type === "li");
-  assert.equal(stepItems.length, 4);
-  assert.ok(textOf(stepItems[1]).includes("https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"));
-  assert.ok(textOf(stepItems[3]).includes("group_chat.turn_requested"));
+  assert.ok(elements(drawer).some(node => node.type === "button" && textOf(node) === "Start setup"));
+  assert.equal(all.some(node => node.props?.className === "gc-chatgpt-dialog"), false);
   assert.equal(elements(drawer).some(node => node.type === "input" && node.props?.type === "url"), false);
   assert.equal(
     all.some(node => node.type === "a" && node.props?.href === "/kadan/api/group-chat/chatgpt-plugin.zip"),
     false,
   );
-  assert.ok(drawerText.includes("https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"));
   assert.ok(drawerText.includes("People & agents"));
   assert.ok(drawerText.includes("Connect an AI agent"));
   assert.equal(drawerText.includes("Create connection key"), false);
@@ -574,7 +566,7 @@ test("a private chat shows only its agent, always asks it to reply, and hides ro
   assert.ok(all.some(node => node.type === "button" && textOf(node) === "Edit pet"));
 });
 
-test("pluginReadinessSummary reports clear plain-language states for every setup stage and remote mode", () => {
+test("pluginReadinessSummary gives one plain line and one Set up button, with the details kept for Details", () => {
   const { pluginReadinessSummary, CHATGPT_PLUGIN_DOWNLOAD_HREF } = loadHelpers();
   assert.equal(CHATGPT_PLUGIN_DOWNLOAD_HREF, "/kadan/api/group-chat/chatgpt-plugin.zip");
 
@@ -582,8 +574,9 @@ test("pluginReadinessSummary reports clear plain-language states for every setup
   assert.equal(checking.ready, false);
   assert.equal(checking.checking, true);
   assert.equal(checking.badgeLabel, "Checking…");
+  assert.equal(checking.detail, "Checking access for ChatGPT…");
 
-  const noPassword = pluginReadinessSummary({
+  const base = {
     ready: false,
     can_manage_remote_access: true,
     owner_password_configured: false,
@@ -595,165 +588,169 @@ test("pluginReadinessSummary reports clear plain-language states for every setup
     mcp_url: null,
     blocking_reason: "owner_password_required",
     message: "Create an owner password in Settings → Remote access before connecting ChatGPT.",
-  });
+  };
+  const noPassword = pluginReadinessSummary(base);
   assert.equal(noPassword.ready, false);
   assert.equal(noPassword.badgeLabel, "Setup needed");
-  assert.equal(noPassword.actionLabel, "Set up password & remote access");
+  assert.equal(noPassword.detail, "Access from other devices isn't set up yet.");
+  assert.equal(noPassword.actionLabel, "Set up");
+  assert.equal(noPassword.serviceMessage, base.message);
+  assert.deepEqual(plain(noPassword.checklist.map(i => i.label)), [
+    "Kadan password set",
+    "Tailscale connected",
+    "My devices and apps I connect",
+  ]);
   assert.deepEqual(plain(noPassword.checklist.map(i => i.done)), [false, false, false]);
 
-  const notInstalled = pluginReadinessSummary({
-    ready: false,
-    can_manage_remote_access: true,
-    owner_password_configured: true,
-    tailscale_installed: false,
-    tailscale_connected: false,
-    tailscale_state: "not_installed",
-    tailscale_funnel_enabled: false,
-    public_url: null,
-    mcp_url: null,
-    blocking_reason: "tailscale_not_installed",
-    message: "Install Tailscale in Settings → Remote access.",
-  });
-  assert.equal(notInstalled.actionLabel, "Install Tailscale in Settings");
-  assert.deepEqual(plain(notInstalled.checklist.map(i => i.done)), [true, false, false]);
+  // Every blocking reason leads to the same one button.
+  for (const blocking_reason of ["tailscale_not_installed", "tailscale_needs_login", "tailscale_funnel_disabled", "tailscale_error"]) {
+    const summary = pluginReadinessSummary({ ...base, owner_password_configured: true, blocking_reason });
+    assert.equal(summary.actionLabel, "Finish setup");
+    assert.equal(summary.detail, "Access from other devices isn't set up yet.");
+  }
 
   const funnelOff = pluginReadinessSummary({
-    ready: false,
-    can_manage_remote_access: true,
+    ...base,
     owner_password_configured: true,
     tailscale_installed: true,
     tailscale_connected: true,
     tailscale_state: "connected",
-    tailscale_funnel_enabled: false,
-    public_url: null,
-    mcp_url: null,
     blocking_reason: "tailscale_funnel_disabled",
-    message: "Turn on Public link for external apps in Settings → Remote access.",
   });
-  assert.equal(funnelOff.actionLabel, "Turn on public link in Settings");
   assert.deepEqual(plain(funnelOff.checklist.map(i => i.done)), [true, true, false]);
 
-  const remoteUnready = pluginReadinessSummary({
-    ...funnelOff,
-    ready: false,
-    can_manage_remote_access: false,
-    owner_password_configured: true,
-    tailscale_installed: true,
-    tailscale_connected: true,
-    tailscale_state: "connected",
-    tailscale_funnel_enabled: false,
-    public_url: null,
-    mcp_url: null,
-    blocking_reason: "tailscale_funnel_disabled",
-    message: "Open Kadan on the computer hosting it and turn on Public link for external apps.",
-  });
+  const remoteUnready = pluginReadinessSummary({ ...base, can_manage_remote_access: false });
   assert.equal(remoteUnready.canManage, false);
-  assert.equal(remoteUnready.actionLabel, "View remote access status");
+  assert.equal(remoteUnready.actionLabel, "Set up");
+  assert.equal(remoteUnready.detail, "Access from other devices isn't set up yet. Set it up on the computer running Kadan.");
 
   const ready = pluginReadinessSummary(READY_PLUGIN_READINESS);
   assert.equal(ready.ready, true);
   assert.equal(ready.badgeLabel, "Ready");
   assert.equal(ready.badgeTone, "ok");
+  assert.equal(ready.detail, "Add Kadan to ChatGPT in 4 steps.");
   assert.deepEqual(plain(ready.checklist.map(i => i.done)), [true, true, true]);
 });
 
-test("Connect ChatGPT drawer gates download behind Remote access setup in host and Connect/remote modes", () => {
-  const baseSnapshot = {
-    room: {
-      id: "room-1",
-      title: "Group Chat",
-      consecutive_agent_turns: 0,
-      max_consecutive_agent_turns: 6,
-      version: 1,
-      created_at: "2026-11-27T12:00:00Z",
-      updated_at: "2026-11-27T12:00:00Z",
-    },
-    participants: SAMPLE_PARTICIPANTS,
-    messages: [],
-    latest_seq: 0,
-    has_more: false,
-    turn_cap_reached: false,
-    mcp_url: "http://127.0.0.1:8000/kadan/mcp/group-chat",
-  };
+test("the wake-up message reads plainly and the copied text still names the wake-up event", () => {
+  const { CHATGPT_WAKEUP_MESSAGE, CHATGPT_DOT_WAKEUP_PROMPT, CHATGPT_SETUP_STEPS } = loadHelpers();
+  assert.equal(CHATGPT_SETUP_STEPS, 4);
+  assert.equal(CHATGPT_WAKEUP_MESSAGE.includes("group_chat.turn_requested"), false);
+  assert.equal(CHATGPT_WAKEUP_MESSAGE.includes("Dot"), false);
+  assert.ok(CHATGPT_DOT_WAKEUP_PROMPT.startsWith(CHATGPT_WAKEUP_MESSAGE));
+  assert.ok(CHATGPT_DOT_WAKEUP_PROMPT.includes("group_chat.turn_requested"));
+});
 
-  // Host mode, Funnel off -> blocks download, shows checklist + guided Settings CTA.
+const CONNECT_SNAPSHOT = {
+  room: {
+    id: "room-1",
+    title: "Group Chat",
+    consecutive_agent_turns: 0,
+    max_consecutive_agent_turns: 6,
+    version: 1,
+    created_at: "2026-11-27T12:00:00Z",
+    updated_at: "2026-11-27T12:00:00Z",
+  },
+  participants: SAMPLE_PARTICIPANTS,
+  messages: [],
+  latest_seq: 0,
+  has_more: false,
+  turn_cap_reached: false,
+  mcp_url: "http://127.0.0.1:8000/kadan/mcp/group-chat",
+};
+
+function connectState(plugin_readiness, chatgptStep = null) {
+  const state = [];
+  state[0] = { ...CONNECT_SNAPSHOT, plugin_readiness };
+  state[1] = [];
+  state[3] = false;
+  state[7] = true;
+  state[32] = chatgptStep;
+  return state;
+}
+
+test("Connect ChatGPT shows one line and one Set up button until access from other devices is ready", () => {
+  const unready = {
+    ready: false,
+    can_manage_remote_access: true,
+    owner_password_configured: true,
+    tailscale_installed: true,
+    tailscale_connected: true,
+    tailscale_state: "connected",
+    tailscale_funnel_enabled: false,
+    public_url: null,
+    mcp_url: null,
+    blocking_reason: "tailscale_funnel_disabled",
+    message: "Turn on Public link for external apps in Settings → Remote access so ChatGPT can reach Group Chat.",
+  };
   let openedSettings = 0;
-  const hostState = [];
-  hostState[0] = {
-    ...baseSnapshot,
-    plugin_readiness: {
-      ready: false,
-      can_manage_remote_access: true,
-      owner_password_configured: true,
-      tailscale_installed: true,
-      tailscale_connected: true,
-      tailscale_state: "connected",
-      tailscale_funnel_enabled: false,
-      public_url: null,
-      mcp_url: null,
-      blocking_reason: "tailscale_funnel_disabled",
-      message: "Turn on Public link for external apps in Settings → Remote access so ChatGPT can reach Group Chat.",
-    },
-  };
-  hostState[1] = [];
-  hostState[3] = false;
-  hostState[7] = true;
-
-  const hostTree = renderGroupChat({
-    stateValues: hostState,
+  const tree = renderGroupChat({
+    stateValues: connectState(unready),
     props: { onOpenRemoteAccess: () => { openedSettings += 1; } },
   });
-  const hostAll = elements(hostTree);
-  const hostText = textOf(hostTree);
-  assert.ok(hostText.includes("Setup needed"));
-  assert.ok(hostText.includes("Turn on Public link for external apps"));
-  assert.ok(hostText.includes("Owner password set"));
-  assert.ok(hostText.includes("Tailscale connected"));
-  assert.equal(
-    hostAll.some(node => node.type === "a" && node.props?.download === "kadan-group-chat-plugin.zip"),
-    false,
-  );
-  const setupButton = hostAll.find(
-    node => node.type === "button" && textOf(node).includes("Turn on public link in Settings"),
-  );
-  assert.ok(setupButton);
-  setupButton.props.onClick();
+  const all = elements(tree);
+  const box = all.find(node => node.props?.className === "gc-connection-box");
+  assert.ok(textOf(box).includes("Setup needed"));
+  assert.ok(textOf(box).includes("Access from other devices isn't set up yet."));
+
+  // One main button, opening Settings at Access from other devices.
+  const primary = elements(box).filter(node => node.type === "button" && node.props?.className?.includes("primary"));
+  assert.equal(primary.length, 1);
+  assert.equal(textOf(primary[0]), "Finish setup");
+  primary[0].props.onClick();
   assert.equal(openedSettings, 1);
+  assert.ok(elements(box).some(node => node.type === "button" && node.props?.["aria-label"] === "Check ChatGPT setup again"));
 
-  // Connect / remote mode, not ready -> no download, primary Check again + View remote access status.
-  const remoteState = [];
-  remoteState[0] = {
-    ...baseSnapshot,
-    plugin_readiness: {
-      ready: false,
-      can_manage_remote_access: false,
-      owner_password_configured: true,
-      tailscale_installed: true,
-      tailscale_connected: true,
-      tailscale_state: "connected",
-      tailscale_funnel_enabled: false,
-      public_url: null,
-      mcp_url: null,
-      blocking_reason: "tailscale_funnel_disabled",
-      message: "Open Kadan on the computer hosting it and turn on Public link for external apps in Settings → Remote access.",
-    },
-  };
-  remoteState[1] = [];
-  remoteState[3] = false;
-  remoteState[7] = true;
+  // The technical checklist and the service's own text sit under Details.
+  const details = elements(box).find(node => node.type === "details");
+  assert.equal(textOf(details.props.children[0]), "Details");
+  assert.ok(textOf(details).includes("Kadan password set"));
+  assert.ok(textOf(details).includes("Tailscale connected"));
+  assert.ok(textOf(details).includes("Turn on Public link for external apps"));
+  const outside = textOf(box).replace(textOf(details), "");
+  assert.equal(outside.includes("Tailscale"), false);
+  assert.equal(outside.includes("Owner password"), false);
+  assert.equal(all.some(node => node.type === "a" && node.props?.download === "kadan-group-chat-plugin.zip"), false);
 
-  const remoteTree = renderGroupChat({
-    stateValues: remoteState,
-    props: { onOpenRemoteAccess: () => { openedSettings += 1; } },
+  // While checking: the line only, no button and no Details.
+  const checkingAll = elements(renderGroupChat({ stateValues: connectState(null), props: { onOpenRemoteAccess() {} } }));
+  const checkingBox = checkingAll.find(node => node.props?.className === "gc-connection-box");
+  assert.ok(textOf(checkingBox).includes("Checking access for ChatGPT…"));
+  assert.equal(elements(checkingBox).some(node => node.type === "details"), false);
+  assert.equal(elements(checkingBox).filter(node => node.type === "button").length, 1);
+});
+
+test("the Connect ChatGPT dialog walks through one step per screen with copy buttons", () => {
+  const steps = [0, 1, 2, 3].map(step => {
+    const all = elements(renderGroupChat({ stateValues: connectState(READY_PLUGIN_READINESS, step) }));
+    const dialog = all.find(node => node.props?.className === "gc-chatgpt-dialog");
+    assert.ok(dialog, `step ${step} renders the dialog`);
+    return { dialog, text: textOf(dialog), buttons: elements(dialog).filter(node => node.type === "button") };
   });
-  const remoteAll = elements(remoteTree);
-  const remoteText = textOf(remoteTree);
-  assert.ok(remoteText.includes("computer hosting it"));
-  assert.equal(
-    remoteAll.some(node => node.type === "a" && node.props?.download === "kadan-group-chat-plugin.zip"),
-    false,
-  );
-  assert.ok(remoteAll.some(node => node.type === "button" && textOf(node).includes("View remote access status")));
+
+  assert.ok(steps[0].text.includes("Step 1 of 4"));
+  assert.ok(steps[0].text.includes("Add custom MCP server"));
+  assert.deepEqual(steps[0].buttons.map(textOf), ["Cancel", "Next"]);
+
+  assert.ok(steps[1].text.includes("Address to paste"));
+  assert.ok(steps[1].text.includes("https://home-pc.tail1234.ts.net/kadan/mcp/group-chat"));
+  assert.ok(steps[1].text.includes("OAuth"));
+  assert.ok(steps[1].buttons.some(node => node.props["aria-label"] === "Copy address"));
+  assert.deepEqual(steps[1].buttons.slice(-2).map(textOf), ["Back", "Next"]);
+
+  assert.ok(steps[2].text.includes("Kadan password"));
+  assert.ok(steps[2].text.includes("AI agent"));
+
+  assert.ok(steps[3].text.includes("Step 4 of 4"));
+  assert.ok(steps[3].text.includes("Please set up automatic replies in Kadan."));
+  assert.equal(steps[3].text.includes("group_chat.turn_requested"), false);
+  assert.ok(steps[3].buttons.some(node => textOf(node) === "Copy message"));
+  assert.deepEqual(steps[3].buttons.slice(-2).map(textOf), ["Back", "Done"]);
+
+  for (const { text } of steps) {
+    assert.equal(text.includes("Dot"), false);
+    assert.equal(text.includes("Tailscale"), false);
+  }
 });
 
 test("a Group Chat message that didn't send shows in the shared composer, with problems above it", () => {
