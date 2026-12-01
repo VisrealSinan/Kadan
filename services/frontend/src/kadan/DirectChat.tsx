@@ -885,7 +885,7 @@ export default function DirectChat({
       {pendingOutbox && !sending && (
         <Notice tone="warning" className="chat-inline-notice" actions={<>
           <button type="button" disabled={!storageReady} onClick={() => void submitMessage(pendingOutbox)}>
-            Retry
+            Try again
           </button>
           <button
             type="button"
@@ -904,10 +904,10 @@ export default function DirectChat({
               }
             }}
           >
-            Restore to draft
+            Edit
           </button>
         </>}>
-          <strong>Unsent message</strong>
+          <strong>This message didn't send.</strong>
           <p>{pendingOutbox.content}</p>
         </Notice>
       )}

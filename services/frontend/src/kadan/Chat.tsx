@@ -705,10 +705,10 @@ export default function Chat({
       {recovery && !sending && (
         <Notice tone="warning" className="chat-inline-notice" actions={<>
           <button disabled={blocked || !ready.storage || (recovery.generate && !ready.chat)}
-            onClick={() => void send(recovery.generate, recovery)}>Retry</button>
+            onClick={() => void send(recovery.generate, recovery)}>Try again</button>
           <button disabled={blocked} onClick={() => savePending(null)}>Discard</button>
         </>}>
-          <strong>Unsent message</strong>
+          <strong>This message didn't send.</strong>
           <p>{recovery.content}</p>
           {recovery.attachment_ids?.map(id => <Attachment key={id} agentKey={agentKey} id={id} />)}
         </Notice>
@@ -726,7 +726,7 @@ export default function Chat({
         </>}>
           <strong>Earlier unsent message</strong>
           <p>{unassigned.content}</p>
-          <p>Its original conversation wasn't saved. Check your history before copying it to the draft. It will send as a new message.</p>
+          <p>The chat for this message wasn't saved. It will send as a new message.</p>
         </Notice>
       )}
       <Composer

@@ -289,7 +289,7 @@ export default function Plugins({ agentName }: Props) {
           </p>
           <div className="form-actions">
             <button className="primary" disabled={busy || !callbackUrl.trim()}>
-              {busy ? busyLabel("Sign in") : "Finish sign-in"}
+              {busy ? busyLabel("Finish sign-in") : "Finish sign-in"}
             </button>
           </div>
         </form>

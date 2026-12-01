@@ -153,7 +153,7 @@ function SlidesView({ agentKey, item }: { agentKey: string; item: SpaceItem }) {
   }, [deck]);
   if (error) return <ProblemMessage error={error} about={{ item: "slide deck" }} onRetry={() => setAttempt((n) => n + 1)} />;
   if (!deck) return <Loading>Opening slides…</Loading>;
-  if (!deck.slides.length) return <EmptyState>This deck has no slides yet.</EmptyState>;
+  if (!deck.slides.length) return <EmptyState>No slides yet.</EmptyState>;
   const slide = deck.slides[Math.min(index, deck.slides.length - 1)];
   return (
     <div className="slides-view">

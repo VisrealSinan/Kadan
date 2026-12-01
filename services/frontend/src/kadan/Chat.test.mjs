@@ -172,7 +172,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     },
     attachmentIds: () => elements().filter(node => typeof node.type === "function" && node.type.name === "Attachment").map(node => node.props.id),
     savedResults: () => elements().filter(node => node.type === "SaveChatResult").map(node => node.props),
-    retry: () => elements().find(node => node.type === "button" && node.props.children === "Retry").props.onClick(),
+    retry: () => elements().find(node => node.type === "button" && node.props.children === "Try again").props.onClick(),
     notices: () => elements().filter(node => node.props?.className === "chat-status-line").map(node => node.props.children),
     alerts: () => elements().filter(node => node.props?.role === "alert").map(node => node.props.children[0]),
     problems: () => elements().filter(node => node.type === "ProblemMessage" && problem.hasProblem(node.props.error))

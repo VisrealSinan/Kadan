@@ -769,7 +769,7 @@ export default function WorkThreadView({
 
   if (!isNew && loading && !detail) {
     return (
-      <Loading fill>Loading work thread…</Loading>
+      <Loading fill>Loading task…</Loading>
     );
   }
 

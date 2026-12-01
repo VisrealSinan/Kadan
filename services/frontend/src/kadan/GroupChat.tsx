@@ -703,7 +703,7 @@ export default function GroupChat({
           actions={
             <>
               <button type="button" onClick={() => void submitMessage(pendingOutbox)}>
-                Retry sending
+                Try again
               </button>
               <button
                 type="button"
@@ -723,7 +723,7 @@ export default function GroupChat({
                   }
                 }}
               >
-                Restore to draft
+                Edit
               </button>
             </>
           }

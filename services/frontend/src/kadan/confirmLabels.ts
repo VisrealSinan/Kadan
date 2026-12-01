@@ -5,6 +5,7 @@ const PROGRESSIVE: Record<string, string> = {
   disconnect: "Disconnecting",
   discard: "Discarding",
   download: "Downloading",
+  finish: "Finishing",
   forget: "Forgetting",
   import: "Importing",
   move: "Moving",

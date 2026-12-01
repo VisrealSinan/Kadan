@@ -70,7 +70,7 @@ export default function ActivityPage() {
       </div>
       <ProblemMessage error={error} onRetry={reload} />
       {!data && !error && <Loading>Loading activity…</Loading>}
-      {data && data.requests.length === 0 && <EmptyState>Nothing yet. Activity shows up here as your agent works.</EmptyState>}
+      {data && data.requests.length === 0 && <EmptyState>Your agent’s activity will appear here.</EmptyState>}
       {data && data.requests.length > 0 && (
         <ul className="srv-activity">
           {data.requests.map((request) => {

@@ -666,8 +666,8 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
         <div className="pet-main">
           {!importErrorInline && <ProblemMessage error={error} retrying={busy} />}
           {revisionPending && <Notice tone="warning"
-            actions={<button disabled={busy} onClick={() => void submitRevision()}>Retry confirmation</button>}>
-            Checking whether the request was saved.
+            actions={<button disabled={busy} onClick={() => void submitRevision()}>Try again</button>}>
+            Checking whether your request was saved…
           </Notice>}
           <ProblemMessage error={selectionError} onRetry={() => void refreshSelection()} retrying={busy} />
           <ProblemMessage error={pollError} onRetry={() => void refresh()} />

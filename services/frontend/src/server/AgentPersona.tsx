@@ -39,7 +39,7 @@ export default function AgentPersona({ agent }: { agent: Agent }) {
 
   const changed = markdown !== (persona?.markdown ?? "");
 
-  if (persona === undefined && !loadError) return <Loading>Loading persona…</Loading>;
+  if (persona === undefined && !loadError) return <Loading>Loading personality…</Loading>;
 
   return (
     <div className="srv-stack">
