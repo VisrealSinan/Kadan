@@ -1237,10 +1237,6 @@ main:focus {
   font-size: 12px;
   text-align: center;
 }
-.chat-inline-notice {
-  width: min(760px, calc(100% - 32px));
-  margin: 0 auto 10px;
-}
 .message-image {
   display: block;
   max-width: min(82%, 600px);
@@ -1371,15 +1367,28 @@ main:focus {
   color: var(--muted);
 }
 
-/* Composer */
+/* Composer (ChatComposer.tsx): the one composer for every chat and Work */
 .composer-wrap {
   flex-shrink: 0;
   width: min(760px, calc(100% - 32px));
   margin: 0 auto 18px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 8px;
+}
+.composer-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.unsent-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .attention {
   display: inline-flex;
@@ -1477,14 +1486,30 @@ main:focus {
   justify-content: space-between;
   gap: 8px;
 }
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.composer-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
 .send-actions {
   display: flex;
   align-items: center;
   gap: 4px;
   margin-left: auto;
 }
-.icon.note {
-  border-radius: 999px;
+.composer-more {
+  position: relative;
+}
+.composer-menu.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 .send {
   width: 36px;
@@ -4456,75 +4481,6 @@ dialog.persona-modal {
 }
 
 /* Work: composer */
-.work-composer-dock {
-  flex-shrink: 0;
-  width: min(780px, calc(100% - 32px));
-  margin: 0 auto 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.work-composer {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 14px 10px 10px 16px;
-  border-radius: 22px;
-  border: 1px solid var(--line-strong);
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow:
-    inset 0 1px 0 #ffffff08,
-    0 24px 60px -28px #000;
-  transition: border-color 200ms;
-}
-.work-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--line-strong));
-}
-.work-composer textarea {
-  resize: none;
-  min-height: 0;
-  max-height: 260px;
-  padding: 2px 4px 6px 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  font-size: 15px;
-  line-height: 1.55;
-}
-.work-composer textarea:focus {
-  box-shadow: none;
-}
-.work-composer textarea::placeholder {
-  color: var(--faint);
-}
-.work-composer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.work-composer-left,
-.work-composer-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.work-icon-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background 140ms, color 140ms;
-}
-.work-icon-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
 .work-access-btn {
   display: inline-flex;
   align-items: center;
@@ -4562,29 +4518,6 @@ dialog.persona-modal {
   border: 1px solid var(--line-strong);
   color: var(--text);
   font-size: 13px;
-}
-.work-send {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  margin-left: 4px;
-  padding: 0;
-  border-radius: 999px;
-  background: var(--text);
-  color: var(--bg);
-}
-.work-send:hover:not(:disabled) {
-  background: #fff;
-}
-.work-send:disabled {
-  opacity: 1;
-  background: var(--raised);
-  color: var(--faint);
-}
-.work-send.is-stop {
-  background: var(--raised);
-  color: var(--text);
-  border-color: var(--line-strong);
 }
 .work-composer-meta {
   display: flex;
@@ -5558,7 +5491,7 @@ dialog.persona-modal {
 .gc-mention-menu button.active {
   background: var(--accent-soft);
 }
-.gc-composer {
+.gc-composer-wrap > .composer-wrap {
   max-width: 780px;
   width: 100%;
   margin: 0 auto;
@@ -6678,7 +6611,7 @@ dialog.persona-modal {
   color: var(--muted);
 }
 
-.work-composer.is-blocked textarea {
+.work-composer-dock.is-blocked textarea {
   opacity: 0.75;
 }
 .model-picker-trigger.is-unavailable {

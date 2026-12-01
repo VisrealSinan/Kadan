@@ -51,7 +51,7 @@ test("changing the active conversation preserves each conversation's unconfirmed
 
 test("a failed send cannot be overwritten by the next draft", () => {
   const pending = queueSend(null, first);
-  assert.throws(() => queueSend(pending, next), /Send or discard/);
+  assert.throws(() => queueSend(pending, next), /Try again, edit, or discard your unsent message first/);
   assert.deepEqual(pending, first);
   assert.deepEqual(queueSend(pending, first), first);
 });
@@ -89,4 +89,15 @@ test("legacy pending messages drop retired persona and reference fields while ke
   const legacy = { ...first, persona: "old-persona", references: [{ resource_id: "space", expected_version: 2, title: "Plan" }] };
   const restored = readPending(JSON.stringify(legacy));
   assert.deepEqual(restored, first);
+});
+
+test("pending messages keep attachment names only when they match the attached files", () => {
+  const attachments = [{ id: "a", name: "a.txt", size: 1 }, { id: "b", name: "b.png", size: 2 }];
+  const stored = { id: "m", content: "Look", generate: true, attachment_ids: ["a", "b"], attachments };
+  assert.deepEqual(readPending(JSON.stringify(stored)), stored);
+  const mismatched = readPending(JSON.stringify({ ...stored, attachments: [attachments[1], attachments[0]] }));
+  assert.equal("attachments" in mismatched, false);
+  assert.deepEqual(mismatched.attachment_ids, ["a", "b"]);
+  const malformed = readPending(JSON.stringify({ ...stored, attachments: [{ id: "a", name: 3, size: 1 }, attachments[1]] }));
+  assert.equal("attachments" in malformed, false);
 });
