@@ -1136,15 +1136,7 @@ export default function WorkThreadView({
           onDismiss={() => setError("")} />
         <div className="work-new-stage">
           {newThreadHeader}
-          <h1 className="work-new-title">
-            {project ? (
-              <>
-                What should we build in <span className="work-new-project">{project.title}</span>?
-              </>
-            ) : (
-              "What should we build?"
-            )}
-          </h1>
+          <h1 className="work-new-title">What would you like done?</h1>
           {!project && !loading ? (
             <button
               type="button"
@@ -1153,10 +1145,14 @@ export default function WorkThreadView({
               onClick={() => void handleChooseFolder()}
             >
               <FolderPlus size={15} />
-              Choose a project folder to get started
+              Choose a folder
             </button>
+          ) : project ? (
+            <p className="work-new-sub">
+              In <span className="work-new-project">{project.title}</span>
+            </p>
           ) : (
-            <p className="work-new-sub">Describe the task and Kadan will start a coding thread.</p>
+            <p className="work-new-sub" aria-hidden="true">&nbsp;</p>
           )}
           {composer}
         </div>

@@ -40,6 +40,13 @@ const sectionsSource = ts.transpileModule(
 const sectionsExports = {};
 runInNewContext(sectionsSource, { exports: sectionsExports });
 
+const labelsSource = ts.transpileModule(
+  readFileSync(new URL("./sidebarLabels.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText;
+const labelsExports = {};
+runInNewContext(labelsSource, { exports: labelsExports });
+
 const source = ts.transpileModule(
   readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
@@ -72,6 +79,8 @@ function renderSidebar(overrides = {}, stateOverrides = []) {
     "./routines": routinesExports,
     "./work": workExports,
     "./settings/sections": sectionsExports,
+    "./sidebarLabels": labelsExports,
+    "./ui": { Button: "Button" },
   };
   const exports = {};
   runInNewContext(source, {
@@ -262,7 +271,7 @@ const workProjects = [
   { id: "p2", title: "ghalrym/Docs", root_path: "/repo/docs" },
 ];
 
-test("sidebar Work list shows active threads with T3-style Working, Snoozed and Settled shelves", () => {
+test("sidebar task list shows active tasks with In progress, Later and Done sections", () => {
   const opened = [];
   const unsettled = [];
   const woken = [];
@@ -292,31 +301,38 @@ test("sidebar Work list shows active threads with T3-style Working, Snoozed and 
   assert.ok(defaultText.includes("KA"));
 
   const shelfToggles = nodes.filter(n => n.props?.className === "work-shelf-toggle");
-  assert.deepEqual(shelfToggles.map(n => textOf(n)), ["Working1", "Snoozed1", "Settled1"]);
+  assert.deepEqual(shelfToggles.map(n => textOf(n)), ["In progress1", "Later1", "Done1"]);
 
   assert.ok(textOf(buckets[1]).includes("Refactor API"));
   assert.ok(textOf(buckets[2]).includes("Upgrade deps"));
-  assert.ok(textOf(buckets[2]).includes("Snoozed, 2h left"));
+  assert.ok(textOf(buckets[2]).includes("Back in 2 hours"));
   assert.ok(textOf(buckets[3]).includes("Ship v1 docs"));
 
-  const settleBtn = elements(buckets[0]).find(n => n.props?.["aria-label"] === "Settle Fix auth");
-  settleBtn.props.onClick({ stopPropagation() {} });
+  const rowMenu = (bucket, title) =>
+    elements(bucket).find(n => typeof n.type === "function" && n.props?.title === title);
+
+  const doneMenu = rowMenu(buckets[0], "Fix auth");
+  assert.equal(doneMenu.props.label, "Mark done");
+  doneMenu.props.onSelect();
   assert.deepEqual(settled, ["t-default"]);
 
-  const wakeBtn = elements(buckets[2]).find(n => n.props?.["aria-label"] === "Wake Upgrade deps");
-  wakeBtn.props.onClick({ stopPropagation() {} });
+  const laterMenu = rowMenu(buckets[2], "Upgrade deps");
+  assert.equal(laterMenu.props.label, "Bring back now");
+  laterMenu.props.onSelect();
   assert.deepEqual(woken, ["t-snoozed"]);
 
-  const unsettleBtn = elements(buckets[3]).find(n => n.props?.["aria-label"] === "Unsettle Ship v1 docs");
-  unsettleBtn.props.onClick({ stopPropagation() {} });
+  const reopenMenu = rowMenu(buckets[3], "Ship v1 docs");
+  assert.equal(reopenMenu.props.label, "Reopen");
+  reopenMenu.props.onSelect();
   assert.deepEqual(unsettled, ["t-settled"]);
+  assert.equal(rowMenu(buckets[1], "Refactor API"), undefined, "running tasks have no row menu");
 
   const openWorking = elements(buckets[1]).find(n => n.props?.className === "chat-row-open");
   openWorking.props.onClick();
   assert.deepEqual(opened, ["t-working"]);
 });
 
-test("sidebar collapses Snoozed and Settled by default, hides empty shelves, and searches every bucket", () => {
+test("sidebar collapses Later and Done by default, hides empty shelves, and searches every bucket", () => {
   const collapsed = renderSidebar(
     { workThreads: workThreads.filter(t => t.bucket !== "working") },
     ["", { working: true, snoozed: false, settled: false }, 25, workProjects],
@@ -334,7 +350,7 @@ test("sidebar collapses Snoozed and Settled by default, hides empty shelves, and
   assert.ok(text.includes("Ship v1 docs"));
   assert.ok(text.includes("Upgrade deps"), "project title matches reveal collapsed shelves");
   assert.ok(!text.includes("Fix auth"));
-  assert.ok(text.includes("No threads found"));
+  assert.ok(text.includes("No tasks found"));
 });
 
 test("Group Chat row stacks member pets, counts the rest, flags unread messages, and the profile row opens the profile", () => {
@@ -512,7 +528,7 @@ const sampleSettledRuns = [
   },
 ];
 
-test("sidebar shows Threads/Routines toggle with unread failed dot and renders Running, Upcoming, Later, and Settled buckets", () => {
+test("sidebar shows Tasks/Routines toggle with unread failed dot and renders Running, Today or tomorrow, After tomorrow, and Past runs buckets", () => {
   const modeChanges = [];
   const openedRoutines = [];
   const openedRuns = [];
@@ -525,7 +541,7 @@ test("sidebar shows Threads/Routines toggle with unread failed dot and renders R
     onSidebarModeChange: m => modeChanges.push(m),
   });
   const tabs = elements(threadsTree).filter(n => n.props?.role === "tab");
-  assert.deepEqual(tabs.map(t => textOf(t)), ["Threads", "Routines"]);
+  assert.deepEqual(tabs.map(t => textOf(t)), ["Tasks", "Routines"]);
   assert.equal(tabs[0].props["aria-selected"], true);
   assert.equal(tabs[1].props["aria-selected"], false);
   assert.ok(elements(tabs[1]).some(n => n.props?.className === "routine-error-dot"));
@@ -557,12 +573,12 @@ test("sidebar shows Threads/Routines toggle with unread failed dot and renders R
   assert.ok(textOf(routineBuckets[0]).includes("Heartbeat check"));
   assert.ok(textOf(routineBuckets[0]).includes("Running"));
   assert.ok(textOf(routineBuckets[1]).includes("Morning inbox check"));
-  assert.ok(textOf(routineBuckets[1]).includes("~In 42 min"), "fuzzy routines show ~ indicator");
+  assert.ok(textOf(routineBuckets[1]).includes("In about 42 min"), "fuzzy routines say about");
   assert.ok(elements(routineBuckets[1]).some(n => n.props?.["aria-label"] === "Repeating"));
   const whenNode = elements(routineBuckets[1]).find(n => n.props?.className?.includes?.("routine-row-when"));
   assert.equal(whenNode.props.title, "Every day at 8:00 AM (around ±10 min)");
   assert.ok(textOf(routineBuckets[2]).includes("Monthly budget review"));
-  assert.ok(textOf(routineBuckets[3]).includes("Settled4"));
+  assert.ok(textOf(routineBuckets[3]).includes("Past runs4"));
   assert.ok(elements(routineBuckets[3]).some(n => n.props?.className === "routine-run-error-badge"));
 
   elements(routineBuckets[1]).find(n => n.props?.className === "chat-row-open").props.onClick();
@@ -573,7 +589,7 @@ test("sidebar shows Threads/Routines toggle with unread failed dot and renders R
   assert.equal(loadedMore, 1);
 });
 
-test("sidebar Routines mode searches across routines and reveals matching Settled runs, and pulses agent pet on heartbeat", () => {
+test("sidebar Routines mode searches across routines and reveals matching past runs, and pulses agent pet on heartbeat", () => {
   const searched = renderSidebar(
     {
       sidebarMode: "routines",
@@ -589,7 +605,7 @@ test("sidebar Routines mode searches across routines and reveals matching Settle
   const searchInput = nodes.find(n => n.type === "input" && n.props?.type === "search");
   assert.equal(searchInput.props.placeholder, "Search routines");
   const text = textOf(searched);
-  assert.ok(text.includes("Quiet check-in"), "search expands Settled shelf for matching runs");
+  assert.ok(text.includes("Quiet check-in"), "search expands Past runs for matching runs");
   assert.ok(!text.includes("Monthly budget review"));
   const agentPet = nodes.find(n => n.type === "Pet");
   assert.equal(agentPet.props.state, "waiting", "sidebar agent pet enters waiting state during heartbeat pulse");
@@ -665,7 +681,7 @@ test("sidebar shows Project · Computer labels and offline indicator only when 2
   const multiText = textOf(multiTree);
   assert.ok(multiText.includes("Kadan · Omarchy Desktop"));
   assert.ok(multiText.includes("Kadan · Work Laptop"));
-  assert.ok(elements(multiTree).some(n => n.props?.["aria-label"] === "Computer offline"));
+  assert.ok(elements(multiTree).some(n => n.props?.["aria-label"] === "Work Laptop is offline."));
 
   // Searching by computer name filters down to matching computer's thread
   const filteredTree = renderSidebar(
@@ -684,4 +700,28 @@ test("sidebar shows Project · Computer labels and offline indicator only when 2
   const singleText = textOf(singleTree);
   assert.ok(singleText.includes("Kadan"));
   assert.ok(!singleText.includes("Kadan · Omarchy Desktop"));
+});
+
+test("sidebar New button is labelled for the list it creates and search sits with that list", () => {
+  const created = [];
+  const tasksTree = renderSidebar({ sidebarMode: "threads", onNewWorkThread: mode => created.push(mode) });
+  const findNew = tree => elements(tree).find(n => n.type === "Button");
+  const findSearch = tree => elements(tree).find(n => n.type === "input" && n.props?.type === "search");
+  const newTask = findNew(tasksTree);
+  assert.ok(textOf(newTask).includes("New task"));
+  newTask.props.onClick();
+  assert.equal(findSearch(tasksTree).props["aria-label"], "Search tasks");
+
+  const routinesTree = renderSidebar({ sidebarMode: "routines", onNewWorkThread: mode => created.push(mode) });
+  const newRoutine = findNew(routinesTree);
+  assert.ok(textOf(newRoutine).includes("New routine"));
+  newRoutine.props.onClick();
+  assert.deepEqual(created, ["work", "routine"]);
+
+  // The search box follows the Tasks / Routines toggle, right above the list it filters.
+  const top = tasksTree.props.children;
+  const order = top.map(node => node?.props?.className ?? node?.type);
+  const bar = order.indexOf("sidebar-mode-bar");
+  assert.ok(bar >= 0);
+  assert.equal(order[bar + 1], "sidebar-search");
 });
