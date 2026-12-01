@@ -903,14 +903,13 @@ def test_web_search_falls_back_to_duckduckgo_lite_and_respects_rate_limiter():
 # ── 5. Tool registry isolation & argument schema validation ──────────────────
 
 
-def test_web_tools_are_exported_cleanly_without_exposing_to_daytime_chat_yet():
+def test_web_tools_are_exported_and_exposed_to_daytime_conversation_tools():
     assert set(WEB_TOOLS_BY_NAME) == {"web_search", "web_fetch"}
     assert len(WEB_TOOLS) == 2
-    # Daytime chat exposure belongs to #591, not #586.
-    assert "web_search" not in {t.name for t in CONVERSATION_TOOLS}
-    assert "web_fetch" not in {t.name for t in CONVERSATION_TOOLS}
-    assert "web_search" not in {t.name for t in ALL_TOOLS}
-    assert "web_fetch" not in {t.name for t in ALL_TOOLS}
+    assert "web_search" in {t.name for t in CONVERSATION_TOOLS}
+    assert "web_fetch" in {t.name for t in CONVERSATION_TOOLS}
+    assert "web_search" in {t.name for t in ALL_TOOLS}
+    assert "web_fetch" in {t.name for t in ALL_TOOLS}
 
     valid_search = WebSearchArguments.model_validate(
         {"query": "  python   asyncio  ", "max_results": 3}

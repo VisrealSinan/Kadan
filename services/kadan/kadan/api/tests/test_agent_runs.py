@@ -1578,7 +1578,7 @@ def test_smaller_model_window_drops_history_before_inference(boundary):
         return SimpleNamespace(
             state="ready",
             model_id="selected-model",
-            context_limit=RESERVED_TOKENS + 7680,
+            context_limit=RESERVED_TOKENS + 8192,
         )
 
     boundary.inference_status = inference_status

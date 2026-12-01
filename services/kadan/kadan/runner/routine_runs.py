@@ -97,6 +97,15 @@ from .tools.routines import (
     SendToPrimaryChatArguments,
 )
 from .tools.updates import InstallAppUpdateArguments
+from .tools.web import (
+    AsyncRateLimiter,
+    WebFetchArguments,
+    WebSearchArguments,
+    WebSearchService,
+    execute_daytime_web_fetch,
+    execute_daytime_web_search,
+    transcript_has_web_content,
+)
 from .tools.workspace import (
     CreateWorkspaceDocumentArguments,
     ListWorkspaceFilesArguments,
@@ -575,6 +584,20 @@ class RoutineRunConversation:
             "version": document.version,
         }
 
+    async def web_search(self, args: WebSearchArguments) -> dict:
+        await self.runs.owned(self.run)
+        return await execute_daytime_web_search(
+            self.runs.get_web_search_service(),
+            args,
+        )
+
+    async def web_fetch(self, args: WebFetchArguments) -> dict:
+        await self.runs.owned(self.run)
+        return await execute_daytime_web_fetch(
+            self.runs.get_web_search_service(),
+            args,
+        )
+
 
 class RoutineGraphState(BaseModel):
     run: RoutineRun
@@ -606,6 +629,8 @@ class RoutineRuns:
         self._stopping = False
         self.inference = AgentInference(services.client, services.settings.hikari_url)
         self.expressions = PetExpressions(services, self.inference)
+        self._web_rate_limiter = AsyncRateLimiter()
+        self.web_search_service: WebSearchService | None = None
 
         graph = StateGraph(RoutineGraphState)
         graph.add_node("prepare", self.prepare)
@@ -616,6 +641,15 @@ class RoutineRuns:
         graph.add_conditional_edges("model", self.after_model)
         graph.add_conditional_edges("tool", self.after_tool)
         self.graph = graph.compile()
+
+    def get_web_search_service(self) -> WebSearchService:
+        if self.web_search_service is not None:
+            return self.web_search_service
+        return WebSearchService(
+            inference=self.inference,
+            services=self.services,
+            rate_limiter=self._web_rate_limiter,
+        )
 
     def _lock_for(self, run_id: UUID) -> asyncio.Lock:
         lock = self._run_locks.get(run_id)
@@ -1263,12 +1297,23 @@ class RoutineRuns:
                 abliterated_available = bool(
                     getattr(status, "abliterated_available", False)
                 )
+                use_base_for_web = transcript_has_web_content(run.transcript)
+                infer_model_id = (
+                    None
+                    if (use_base_for_web or abliterated_available)
+                    else status.model_id
+                )
+                infer_task_class: Literal["persona_chat", "harness"] | None = (
+                    "harness"
+                    if use_base_for_web
+                    else ("persona_chat" if abliterated_available else None)
+                )
                 call, plain_text, rejection = await self._infer_once(
                     run,
                     [*base_messages, *retry_messages],
-                    None if abliterated_available else status.model_id,
+                    infer_model_id,
                     tools,
-                    task_class="persona_chat" if abliterated_available else None,
+                    task_class=infer_task_class,
                 )
                 break
             except (ServiceError, ValidationError, OSError) as error:

@@ -92,6 +92,7 @@ from .tools import (
     ROUTINE_SHARED_TOOLS_BY_NAME,
     SLEEP_TOOLS_BY_NAME,
     TOOLS_BY_NAME,
+    WEB_TOOLS_BY_NAME,
 )
 from .tools.conversation import GenerateImageArguments, SendMessageArguments
 from .tools.group_chat import (
@@ -101,6 +102,15 @@ from .tools.group_chat import (
 from .tools.mcp import MCP_GATEWAY_TOOLS, McpCallArguments, McpSearchArguments
 from .tools.persona import RenameSelfArguments, UpdatePersonaArguments
 from .tools.updates import InstallAppUpdateArguments
+from .tools.web import (
+    AsyncRateLimiter,
+    WebFetchArguments,
+    WebSearchArguments,
+    WebSearchService,
+    execute_daytime_web_fetch,
+    execute_daytime_web_search,
+    transcript_has_web_content,
+)
 from .tools.workspace import (
     CreateWorkspaceDocumentArguments,
     ListWorkspaceFilesArguments,
@@ -663,6 +673,20 @@ class RunConversation:
             "version": document.version,
         }
 
+    async def web_search(self, args: WebSearchArguments) -> dict:
+        await self.runs.owned(self.run)
+        return await execute_daytime_web_search(
+            self.runs.get_web_search_service(),
+            args,
+        )
+
+    async def web_fetch(self, args: WebFetchArguments) -> dict:
+        await self.runs.owned(self.run)
+        return await execute_daytime_web_fetch(
+            self.runs.get_web_search_service(),
+            args,
+        )
+
 
 class RunState(BaseModel):
     run: AgentRun
@@ -679,6 +703,8 @@ class AgentRuns(RunClient):
         self.lock = asyncio.Lock()
         self.inference = AgentInference(services.client, services.settings.hikari_url)
         self.expressions = PetExpressions(services, self.inference)
+        self._web_rate_limiter = AsyncRateLimiter()
+        self.web_search_service: WebSearchService | None = None
         graph = StateGraph(RunState)
         graph.add_node("prepare", self.prepare)
         graph.add_node("model", self.infer_command)
@@ -690,6 +716,15 @@ class AgentRuns(RunClient):
         # Tsuchi owns checkpoints and side-effect receipts. A second persistence
         # store here would compete with its version/lease fencing.
         self.graph = graph.compile()
+
+    def get_web_search_service(self) -> WebSearchService:
+        if self.web_search_service is not None:
+            return self.web_search_service
+        return WebSearchService(
+            inference=self.inference,
+            services=self.services,
+            rate_limiter=self._web_rate_limiter,
+        )
 
     async def save(self, run: AgentRun, **changes) -> AgentRun:
         state = AgentRunState.model_validate({**run.model_dump(), **changes})
@@ -935,8 +970,13 @@ class AgentRuns(RunClient):
                 if last_user:
                     messages.append(HumanMessage(content=last_user[:1000]))
                 messages.extend(failure_obs)
+            use_base_for_web = transcript_has_web_content(safe_transcript)
             _, command, rejection = await self._infer_once(
-                run, messages, status.model_id, send_only
+                run,
+                messages,
+                None if use_base_for_web else status.model_id,
+                send_only,
+                task_class="harness" if use_base_for_web else None,
             )
             if rejection is None and command.tool == "send_message":
                 content = command.arguments.get("content", "")
@@ -1761,12 +1801,23 @@ class AgentRuns(RunClient):
                     abliterated_available = bool(
                         getattr(status, "abliterated_available", False)
                     )
+                    use_base_for_web = transcript_has_web_content(run.transcript)
+                    infer_model_id = (
+                        None
+                        if (use_base_for_web or abliterated_available)
+                        else status.model_id
+                    )
+                    infer_task_class: Literal["persona_chat", "harness"] | None = (
+                        "harness"
+                        if use_base_for_web
+                        else ("persona_chat" if abliterated_available else None)
+                    )
                     call, command, rejection = await self._infer_once(
                         run,
                         [*base_messages, *retry_messages],
-                        None if abliterated_available else status.model_id,
+                        infer_model_id,
                         tools,
-                        task_class="persona_chat" if abliterated_available else None,
+                        task_class=infer_task_class,
                         on_stream_open=(
                             mark_read
                             if run.trigger_message_id is not None and not marked_read
@@ -2008,6 +2059,7 @@ class AgentRuns(RunClient):
                 "send_message",
                 *ROUTINE_SHARED_TOOLS_BY_NAME,
                 *SLEEP_TOOLS_BY_NAME,
+                *WEB_TOOLS_BY_NAME,
                 *GROUP_CHAT_TOOLS_BY_NAME,
             }
             base = [tool for tool in ALL_TOOLS if tool.name not in excluded] + list(
