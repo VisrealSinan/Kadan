@@ -37,7 +37,7 @@ const mocks = {
   "react/jsx-runtime": jsxUrl,
   "react-dom": moduleUrl("export const flushSync = callback => callback();"),
   "lucide-react": moduleUrl("export const Menu='';"),
-  "./api": moduleUrl("export const agentPath = () => ''; export const api = () => { throw Error('Unexpected request'); }; export const allResources = api;"),
+  "./api": moduleUrl("export const agentPath = () => ''; export const api = (...args) => { if (globalThis.__appApi) return globalThis.__appApi(...args); throw Error('Unexpected request'); }; export const allResources = api;"),
   "./desktop": moduleUrl("export const isDesktopApp = () => false; export const getDesktopServerConfig = async () => ({ active_host: '', saved_servers: [] }); export const installDesktopUpdate = async () => ({ ok: true, target_version: null, restarting: false, message: '' });"),
   "./Pet.tsx": moduleUrl("export default 'Pet'; export const agentPet = () => null; export const useMood = () => [];"),
   "./GroupChat.tsx": moduleUrl("export default 'GroupChat';"),
@@ -51,6 +51,7 @@ const mocks = {
   "./agentSettings": moduleUrl("export const AgentSettingsContext = { Provider: 'AgentSettingsProvider' };"),
   "./ProblemMessage": moduleUrl("export default 'ProblemMessage'; export const ProblemDetails = 'ProblemDetails';"),
   "./ui": moduleUrl("export const Notice = 'Notice'; export const StatusPill = 'StatusPill'; export const EmptyState = 'EmptyState'; export const Loading = 'Loading'; export const Button = 'Button'; export const Choice = 'Choice';"),
+  "./reloadOnReturn": moduleUrl("export const useReloadOnReturn = reload => { globalThis.__reloadOnReturn = reload; };"),
   "./ServerSettings": moduleUrl("export default 'ServerSettings'; export const runLocationLabel = (config) => config.mode === 'connect' ? config.active_host : 'This computer';"),
 };
 const loader = registerHooks({
@@ -77,7 +78,9 @@ loader.deregister();
 const originals = new Map(["matchMedia", "document"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 // Slots follow App's useState calls; refs and effects do not consume these slots.
 const AGENT = 0, SELECTION = 3,
-  CHAIN = 4, PAGE = 5, LOADING = 10, BUSY = 11, RESOURCE_OWNER = 15;
+  CHAIN = 4, PAGE = 5, STATUS = 6, ERROR = 7, LOADING = 10, BUSY = 11, RESOURCE_OWNER = 15;
+// Added after every other useState in App.
+const TASKS_LOADED = 34, TASKS_PROBLEM = 35;
 const original = { id: "original", agent_key: "agent", title: "New chat", version: 3, messages: [] };
 const replacement = { ...original, id: "replacement", version: 1 };
 const select = (conversation) => {
@@ -93,6 +96,8 @@ beforeEach(() => {
   Object.defineProperty(globalThis, "document", { configurable: true, value: {} });
 });
 afterEach(() => {
+  delete globalThis.__appApi;
+  delete globalThis.__reloadOnReturn;
   for (const [key, descriptor] of originals) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else delete globalThis[key];
@@ -183,14 +188,14 @@ test("Space opens the library for the current agent and returning keeps the chat
 
 test("the chat agent card opens Settings at Your agent, or straight at its memories", () => {
   state[LOADING] = false;
-  chat().props.onOpenAgentSettings();
+  chat().props.onOpenSettings("your-agent");
   render();
   assert.deepEqual(state[PAGE], { name: "settings", section: "your-agent", linked: true });
   assert.equal(find("SettingsPage").props.section, "your-agent");
   assert.equal(find("AgentSettingsProvider").props.value.view, null);
   find("Sidebar").props.onPage("chat");
   render();
-  chat().props.onOpenAgentSettings("memories");
+  chat().props.onOpenSettings("your-agent", "memories");
   render();
   const settings = () => find("AgentSettingsProvider").props.value;
   assert.equal(settings().view, "memories");
@@ -236,3 +241,85 @@ test("Settings opens the person's pet editor without the profile dialog", () => 
   assert.equal(find("ProfileDialog"), undefined);
 });
 
+
+const shownStatus = { tsuchi: { state: "ready" }, hikari: { state: "ready", model_id: null } };
+function returnToKadan() {
+  render();
+  return globalThis.__reloadOnReturn();
+}
+
+test("coming back to Kadan reloads the agent, status, tasks and routines quietly", async () => {
+  state[LOADING] = false;
+  state[STATUS] = shownStatus;
+  const fresh = { tsuchi: { state: "ready", message: "fresh" }, hikari: { state: "ready", model_id: null } };
+  const requests = [];
+  globalThis.__appApi = async (path) => {
+    requests.push(path);
+    if (path === "/agents") return [{ key: "agent", name: "Renamed elsewhere" }];
+    if (path === "/status") return fresh;
+    throw Error(`Unexpected request ${path}`);
+  };
+  const previous = chat();
+  const page = state[PAGE];
+  const pending = returnToKadan();
+  assert.equal(state[LOADING], false, "no loading state while it reloads");
+  assert.equal(state[ERROR], "");
+  await pending;
+  assert.deepEqual(requests.sort(), ["/agents", "/status"]);
+  assert.equal(state[AGENT].name, "Renamed elsewhere");
+  assert.equal(state[STATUS], fresh);
+  assert.equal(state[LOADING], false);
+  assert.equal(state[PAGE], page);
+  assert.equal(state[CHAIN], original);
+  assert.deepEqual(state[SELECTION], { owner: "agent", id: "original" });
+  assert.equal(chat().key, previous.key);
+});
+
+test("a quiet reload that fails keeps everything on screen", async () => {
+  state[LOADING] = false;
+  state[STATUS] = shownStatus;
+  globalThis.__appApi = async () => { throw Object.assign(Error("offline"), { status: 0 }); };
+  const agent = state[AGENT];
+  await returnToKadan();
+  assert.equal(state[AGENT], agent);
+  assert.equal(state[STATUS], shownStatus);
+  assert.equal(state[ERROR], "");
+  assert.equal(state[LOADING], false);
+  assert.equal(state[CHAIN], original);
+});
+
+test("a quiet reload leaves a problem already on screen in place", async () => {
+  state[LOADING] = false;
+  state[STATUS] = shownStatus;
+  const problem = Object.assign(Error("gone"), { status: 404 });
+  state[ERROR] = problem;
+  const requests = [];
+  globalThis.__appApi = async (path) => {
+    requests.push(path);
+    if (path === "/status") return shownStatus;
+    throw Object.assign(Error("busy"), { status: 503 });
+  };
+  await returnToKadan();
+  assert.equal(state[ERROR], problem);
+  assert.deepEqual(requests, ["/status"]);
+});
+
+test("the sidebar shows a failed first load of tasks as a problem until a load succeeds", async () => {
+  state[LOADING] = false;
+  state[STATUS] = shownStatus;
+  const offline = Object.assign(Error("offline"), { status: 0 });
+  globalThis.__appApi = async (path) => {
+    if (path === "/agents") return [{ key: "agent", name: "Agent" }];
+    return shownStatus;
+  };
+  render();
+  assert.equal(find("Sidebar").props.tasksLoaded, false);
+  state[TASKS_PROBLEM] = offline;
+  render();
+  assert.equal(find("Sidebar").props.tasksProblem, offline);
+  await returnToKadan();
+  assert.equal(state[TASKS_LOADED], true);
+  assert.equal(state[TASKS_PROBLEM], "");
+  render();
+  assert.equal(find("Sidebar").props.tasksLoaded, true);
+});

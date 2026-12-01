@@ -808,19 +808,14 @@ export function harnessMachineStatus(
   return { label: status.label, tone: status.tone === "ok" ? "ok" : "warn" };
 }
 
+/** "Codex on Work Laptop: Sign in needed." Uses the same status words as everywhere else. */
 export function describeHarnessUnavailableOnMachine(
   harness: WorkHarness | null | undefined,
   machineName?: string | null,
 ): string | null {
   if (!harness || harness.auth.status === "ready") return null;
-  const target = machineName ? ` on ${machineName}` : "";
-  if (harness.auth.login_method === "local" || harness.id === "inkling") {
-    return `${harness.display_name || "Inkling"} isn't ready${target}.`;
-  }
-  if (!harness.installed || harness.auth.status === "unavailable") {
-    return `${harness.display_name} is not installed${target}.`;
-  }
-  return `${harness.display_name} is not signed in${target}.`;
+  const name = harness.display_name || (harness.id === "inkling" ? "Inkling" : "This coding tool");
+  return `${name}${machineName ? ` on ${machineName}` : ""}: ${harnessMachineStatus(harness).label}.`;
 }
 
 export function formatMachineOs(os: WorkMachineOS): string {

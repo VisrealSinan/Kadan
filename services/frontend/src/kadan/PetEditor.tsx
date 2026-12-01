@@ -468,7 +468,7 @@ export default function PetEditor({ agentKey, agentName, title, selected, onSele
             {hasActive ? "Another pet is being drawn. Wait for it to finish, or stop it." : "Your current pet stays in use until you switch."}
           </p>
           <div className="form-actions">
-            <Button variant="primary" type="submit" busy={busy} busyLabel="Starting…"
+            <Button variant="primary" type="submit" busy={busy}
               disabled={loading || hasActive || revisionPending || !prompt.trim()}>Draw pet</Button>
           </div>
         </form>

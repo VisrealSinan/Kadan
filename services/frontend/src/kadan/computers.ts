@@ -2,7 +2,7 @@ import { harnessMachineStatus, type WorkHarness } from "./work";
 
 /** The last folder name in a path ("C:\\Code\\Kadan" → "Kadan"). Drive roots keep their name ("C:\\"). */
 export function folderBasename(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, "");
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
   if (!trimmed) return path;
   const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;

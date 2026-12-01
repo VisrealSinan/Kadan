@@ -124,7 +124,6 @@ export default function TailscaleSetupSection({
           <Button
             disabled={anyBusy || checking}
             busy={activation.retryMode !== null && busy === activation.retryMode}
-            busyLabel="Trying again…"
             onClick={() => (activation.retryMode ? onTurnOn(activation.retryMode) : onCheckNow())}
           >
             Try again

@@ -90,6 +90,17 @@ export function describeProblem(value: unknown, about: ProblemAbout = {}): Probl
   return { message: SOMETHING_WENT_WRONG, detail: value == null ? undefined : String(value) };
 }
 
+/**
+ * Service text still names Kadan's old management pages ("Kadan Server → AI models").
+ * Shown under Details, it points at the Settings section that replaced them instead.
+ */
+export function plainServiceText(text: string): string {
+  return text
+    .replace(/Kadan Server\s*(?:→|->|under)\s*AI models/g, "Settings › AI models")
+    .replace(/AI models in Kadan Server/g, "AI models in Settings")
+    .replace(/Kadan Server/g, "Kadan");
+}
+
 /** True when there is something to show: not null, undefined, false or "". */
 export function hasProblem(value: unknown): boolean {
   return value !== null && value !== undefined && value !== false && value !== "";

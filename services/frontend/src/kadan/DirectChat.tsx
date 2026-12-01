@@ -46,6 +46,7 @@ import type { Message, Resource, Status } from "./types";
 import { randomUuid } from "./uuid";
 import ChatComposer, { useUndoDiscard } from "./ChatComposer";
 import ChatStatusLine from "./ChatStatusLine";
+import type { SettingsSectionId } from "./settings/sections";
 import { needsHelp, replying, type ChatStatus } from "./agentRuns";
 
 interface Props {
@@ -57,7 +58,7 @@ interface Props {
   onReply?: () => void;
   onSnapshot?: (snapshot: GroupChatSnapshot) => void;
   /** Opens Settings, where chat gets set up. */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section: SettingsSectionId) => void;
 }
 
 /** Messages further apart than 30 minutes get a full-width timestamp divider bar. */
@@ -568,7 +569,7 @@ export default function DirectChat({
   };
 
   const statusLine: ChatStatus | null = !storageReady
-    ? { text: needsHelp(displayName), tone: "warn", detail: status?.tsuchi.message, fix: "settings" }
+    ? { text: needsHelp(displayName), tone: "warn", detail: status?.tsuchi.message, fix: "advanced" }
     : replierReplying ? { text: replying(displayName), tone: "busy" } : null;
   const cardPresence = replierReplying
     ? replying(displayName)
@@ -903,7 +904,7 @@ export default function DirectChat({
             <button
               type="button"
               className="icon"
-              aria-label="Cancel reply"
+              aria-label="Cancel reply" title="Cancel reply"
               onClick={() => setReplyTo(null)}
             >
               <X size={14} />

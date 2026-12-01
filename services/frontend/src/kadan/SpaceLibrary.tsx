@@ -48,6 +48,8 @@ import type { SpaceItem } from "./types";
 
 interface Props {
   agentKey: string;
+  /** A saved item to open as soon as Space has loaded, such as a reply just saved from chat. */
+  openId?: string;
 }
 
 type Layout = "list" | "grid";
@@ -197,7 +199,7 @@ function ItemMenu({ agentKey, item, items, onOpen, onRename, onPin, onMove, onTr
   );
 }
 
-export default function SpaceLibrary({ agentKey }: Props) {
+export default function SpaceLibrary({ agentKey, openId }: Props) {
   const base = `${agentPath(agentKey)}/space`;
   const [items, setItems] = useState<SpaceItem[]>([]);
   const [trashed, setTrashed] = useState<SpaceItem[]>([]);
@@ -218,8 +220,11 @@ export default function SpaceLibrary({ agentKey }: Props) {
   const [uploading, setUploading] = useState(0);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
+  /** A load has succeeded; until then a failed load shows only the problem, never an empty Space. */
+  const [loaded, setLoaded] = useState(false);
   const newBox = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const pendingOpen = useRef(openId);
   useDismiss(newOpen, newBox, () => setNewOpen(false));
 
   useEffect(() => {
@@ -230,7 +235,14 @@ export default function SpaceLibrary({ agentKey }: Props) {
         if (!current) return;
         setItems(active);
         setTrashed(trash);
+        setLoaded(true);
         setError("");
+        const wanted = pendingOpen.current && active.find((item) => item.id === pendingOpen.current);
+        pendingOpen.current = undefined;
+        if (wanted) {
+          setEditOnOpen(false);
+          setOpenItem(wanted);
+        }
       })
       .catch((e) => { if (current) setError(e); })
       .finally(() => { if (current) setLoading(false); });
@@ -247,6 +259,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
           if (!current) return;
           setItems(active);
           setTrashed(trash);
+          setLoaded(true);
         })
         // A quiet check that fails leaves the last list in place; the next one tries again.
         .catch(() => {});
@@ -379,6 +392,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
 
   const trail = folderTrail(items, folderId);
   const folder = trail.at(-1) ?? null;
+  const firstLoadFailed = !loaded && !loading;
   const inTrash = section === "trash";
   const flat = isFlat(section, filter, query);
   const rows = inTrash ? trashRows(trashed, query) : visibleItems(items, section, filter, query, folderId);
@@ -460,7 +474,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
               <span className="menu-text">{item.title}</span>
             </button>
           ))}
-          {!loading && items.length === 0 && <p className="panel-hint">Nothing here yet.</p>}
+          {loaded && !loading && items.length === 0 && <p className="panel-hint">Nothing here yet.</p>}
         </div>
         <nav className="space-panel-nav space-panel-foot">
           <button className={inTrash ? "selected" : ""} onClick={() => showSection("trash")}>
@@ -538,7 +552,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
             )}
             <ProblemMessage error={error}
               onRetry={isRetryable(error) ? undefined : () => setRevision((n) => n + 1)}
-              onDismiss={() => setError("")} />
+              onDismiss={firstLoadFailed ? undefined : () => setError("")} />
             {notice && (
               <Notice tone="success" onDismiss={undoing ? undefined : () => setNotice(null)}
                 actions={notice.undo && (
@@ -553,7 +567,7 @@ export default function SpaceLibrary({ agentKey }: Props) {
             )}
             {loading && !items.length && !trashed.length ? (
               <Loading>Loading Space…</Loading>
-            ) : rows.length === 0 ? (
+            ) : firstLoadFailed ? null : rows.length === 0 ? (
               <EmptyState action={section === "items" && filter === "all" && !query.trim() && (
                 <Button variant="primary" onClick={() => void newPage()}><Plus size={15} />New page</Button>
               )}>

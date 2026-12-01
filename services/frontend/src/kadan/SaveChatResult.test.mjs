@@ -83,13 +83,13 @@ test("replies get a labelled menu whose Save to Space works in one click with an
   assert.equal(view.menu(), undefined);
 });
 
-test("Open goes to Space", async () => {
-  let opened = 0;
-  const view = reply({ onOpenSpace: () => opened++ });
+test("Open goes to the saved page in Space", async () => {
+  const opened = [];
+  const view = reply({ onOpenSpace: (id) => opened.push(id) });
   view.save();
   await view.settle({ id: "page", created_at: now() });
   view.button("Open").props.onClick();
-  assert.equal(opened, 1);
+  assert.deepEqual(opened, ["page"]);
 });
 
 test("Undo moves the new page to Trash, and saving again restores it", async () => {

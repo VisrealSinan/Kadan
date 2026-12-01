@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { ApiError } from "./api.ts";
 import {
-  describeProblem, hasProblem, PlainError, retryable, isRetryable,
+  describeProblem, hasProblem, PlainError, plainServiceText, retryable, isRetryable,
 } from "./problem.ts";
 
 test("service failures become the shared plain sentences with the original text under Details", () => {
@@ -61,6 +61,14 @@ test("retryable keeps the cause and the retry", () => {
   assert.equal(ran, 1);
 });
 
+test("service text under Details names Settings instead of the old Kadan Server pages", () => {
+  assert.equal(plainServiceText("Download Chat & thinking in Kadan Server → AI models first."),
+    "Download Chat & thinking in Settings › AI models first.");
+  assert.equal(plainServiceText("Chat isn’t running on Kadan Server right now. Check AI models in Kadan Server."),
+    "Chat isn’t running on Kadan right now. Check AI models in Settings.");
+  assert.equal(plainServiceText("Worker crashed"), "Worker crashed");
+});
+
 test("hasProblem treats empty values as no problem", () => {
   for (const empty of [null, undefined, false, ""]) assert.equal(hasProblem(empty), false);
   assert.equal(hasProblem("x"), true);
@@ -71,7 +79,7 @@ function renderProblem(props) {
   const source = ts.transpileModule(readFileSync(new URL("./ProblemMessage.tsx", import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const problemModule = { describeProblem, hasProblem, isRetryable };
+  const problemModule = { describeProblem, hasProblem, isRetryable, plainServiceText };
   const exports = {};
   const jsx = (type, props) => ({ type, props });
   runInNewContext(source, {

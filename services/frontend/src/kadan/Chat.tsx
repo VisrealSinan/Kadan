@@ -5,6 +5,7 @@ import Composer, { readiness } from "./Composer";
 import Pet, { useMood } from "./Pet.tsx";
 import AgentCard from "./AgentCard";
 import type { AgentSettingsView } from "./agentSettings";
+import type { SettingsSectionId } from "./settings/sections";
 import ChatMenu from "./ChatMenu";
 import ChatWelcome from "./ChatWelcome";
 import { activeLabel } from "./presence";
@@ -33,19 +34,18 @@ interface Props {
   entrance: PetState;
   onChange: (value: Resource) => void;
   onBusy: (value: boolean) => void;
+  /** Opens the pet editor from the agent card. Required so the card always offers it. */
   onEditPet: () => void;
-  /** Opens Settings › Your agent, or one part of it such as memories. */
-  onOpenAgentSettings: (view?: AgentSettingsView) => void;
+  /** Opens one Settings section; `view` opens one part of Your agent, such as memories. */
+  onOpenSettings: (section: SettingsSectionId, view?: AgentSettingsView) => void;
   onAgentName?: (name: string) => void;
   heartbeatPulsing?: boolean;
   onHeartbeatPulsing?: (pulsing: boolean) => void;
   onUnreadFailedRoutineRuns?: (count: number) => void;
   blocked: boolean;
   refreshStatus: () => Promise<void>;
-  /** Opens Settings, where chat gets set up. */
-  onOpenSettings?: () => void;
   /** Opens Space, where saved replies live. */
-  onOpenSpace?: () => void;
+  onOpenSpace?: (itemId?: string) => void;
 }
 /** Messages further apart than 30 minutes get a full-width timestamp divider bar. */
 const BREAK_MS = 30 * 60 * 1000;
@@ -111,7 +111,6 @@ export default function Chat({
   onChange,
   onBusy,
   onEditPet,
-  onOpenAgentSettings,
   onAgentName,
   heartbeatPulsing,
   onHeartbeatPulsing,
@@ -559,11 +558,11 @@ export default function Chat({
       onClose={closeCard}
       onOpenSettings={() => {
         setCard(false);
-        onOpenAgentSettings();
+        onOpenSettings("your-agent");
       }}
       onSeeMemories={() => {
         setCard(false);
-        onOpenAgentSettings("memories");
+        onOpenSettings("your-agent", "memories");
       }}
       onEditPet={() => {
         setCard(false);

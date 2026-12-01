@@ -94,7 +94,7 @@ export default function FolderPickerDialog({
           <h2 id="folder-picker-title">
             {activeMachineName ? `Choose folder on ${activeMachineName}` : "Choose folder"}
           </h2>
-          <button type="button" className="icon" aria-label="Close" onClick={onClose}>
+          <button type="button" className="icon" aria-label="Close" title="Close" onClick={onClose}>
             <X size={16} />
           </button>
         </div>

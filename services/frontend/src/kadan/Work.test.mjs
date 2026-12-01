@@ -722,7 +722,7 @@ test("ModelPicker explains unavailable assistants and blocks choosing their mode
     onOpenSettings() {},
   });
   const nodes = elements(tree);
-  assert.ok(textOf(tree).includes("Grok isn't ready yet."));
+  assert.ok(textOf(tree).includes("Grok: Sign in needed."));
   assert.ok(!textOf(tree).includes("Paste your xAI access key."));
   assert.equal(nodes.find(n => n.type === "ProblemDetails").props.detail, "Paste your xAI access key.");
   const item = nodes.find(n => n.props?.role === "option");
@@ -772,7 +772,7 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
     onChange() {},
     onOpenSettings() {},
   });
-  assert.ok(textOf(unreadyTree).includes("Antigravity isn't ready yet."));
+  assert.ok(textOf(unreadyTree).includes("Antigravity: Sign in needed."));
   assert.equal(elements(unreadyTree).filter(n => n.props?.role === "option").length, 0);
   assert.ok(!textOf(unreadyTree).includes("No models found"));
 
@@ -1374,13 +1374,14 @@ test("multi-computer Work helpers format statuses, unavailable notices, and comp
   assert.equal(work.harnessMachineStatus(ready).label, "Ready");
   assert.equal(
     work.describeHarnessUnavailableOnMachine(notInstalled, "Work Laptop"),
-    "Codex is not installed on Work Laptop.",
+    "Codex on Work Laptop: Not installed.",
   );
   assert.equal(
     work.describeHarnessUnavailableOnMachine(notSignedIn, "Work Laptop"),
-    "Claude Code is not signed in on Work Laptop.",
+    "Claude Code on Work Laptop: Sign in needed.",
   );
   assert.equal(work.describeHarnessUnavailableOnMachine(ready, "Work Laptop"), null);
+  assert.equal(work.describeHarnessUnavailableOnMachine(notSignedIn), "Claude Code: Sign in needed.");
   assert.equal(
     work.matchesThreadQuery(
       { id: "t1", title: "Refactor router", harness: "codex", machine_name: "Omarchy Desktop" },
@@ -1563,10 +1564,12 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./work": work,
   }).default;
 
-  const newTree = WorkThreadViewNew({ threadId: null, onOpenSettings() {}, onChanged() {}, onDeleted() {} });
+  const opened = [];
+  const newTree = WorkThreadViewNew({ threadId: null, onOpenSettings(section) { opened.push(section); }, onChanged() {}, onDeleted() {} });
   const newText = textOf(newTree);
-  assert.ok(newText.includes("Codex is not installed on Work Laptop."));
-  assert.ok(newText.includes("Open settings"));
+  assert.ok(newText.includes("Codex on Work Laptop: Not installed."));
+  elements(newTree).find(n => n.type === "button" && n.props.children === "Open Coding tools").props.onClick();
+  assert.deepEqual(opened, ["coding-tools"]);
   assert.equal(elements(newTree).find(n => n.type === "ChatComposer").props.canSend, false);
 });
 
@@ -1664,6 +1667,50 @@ test("ComputersSettings shows the empty state with Add folder when there are no 
   assert.equal(textOf(empty), "No computers yet. Open Kadan on a computer to add it.Add folder");
   empty.props.action.props.onClick();
   assert.deepEqual(added, [true]);
+});
+
+function renderComputersSection(slots) {
+  const jsx = (type, props) => ({ type, props });
+  let cursor = 0;
+  const { default: ComputersSection } = loadTs("./settings/ComputersSection.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect: () => {},
+      useState: initial => {
+        const index = cursor++;
+        return [index in slots ? slots[index] : initial, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "../ComputersSettings": { default: "ComputersSettings" },
+    "../FolderPickerDialog": { default: "FolderPickerDialog" },
+    "../ProblemMessage": { default: "ProblemMessage" },
+    "../problem": { retryable: (cause, retry) => ({ cause, retry }) },
+    "../desktop": {},
+    "../work": {},
+  });
+  return ComputersSection({ desktopMode: false, desktopHost: "", status: null, onChanged() {} });
+}
+// ComputersSection state slots: 2 error, 7 loaded.
+const COMPUTERS_ERROR = 2, COMPUTERS_LOADED = 7;
+
+test("Computers & folders shows only the problem when its first load fails, never No computers yet", () => {
+  const problem = { cause: Object.assign(new Error("offline"), { status: 0 }), retry() {} };
+  const tree = renderComputersSection({ [COMPUTERS_ERROR]: problem });
+  const shown = elements(tree);
+  const message = shown.find(n => n.type === "ProblemMessage");
+  assert.equal(message.props.error, problem);
+  assert.equal(message.props.onDismiss, undefined);
+  assert.equal(shown.some(n => n.type === "ComputersSettings"), false);
+});
+
+test("Computers & folders keeps the list on screen when a later load fails", () => {
+  const problem = { cause: new Error("offline"), retry() {} };
+  const tree = renderComputersSection({ [COMPUTERS_ERROR]: problem, [COMPUTERS_LOADED]: true });
+  const shown = elements(tree);
+  assert.equal(typeof shown.find(n => n.type === "ProblemMessage").props.onDismiss, "function");
+  assert.ok(shown.some(n => n.type === "ComputersSettings"));
 });
 
 test("ComputerCard shows name and one status, coding tools summary, folder names, and the background choice", () => {

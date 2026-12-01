@@ -558,7 +558,7 @@ test("New pet needs a description and one button; a pet file is behind a small l
   view.button("Describe a pet instead").props.onClick();
   view.render();
   const draw = view.find(node => node.type === "Button" && node.props.children === "Draw pet");
-  assert.equal(draw.props.busyLabel, "Starting…");
+  assert.equal(draw.props.busyLabel, undefined, "Button works out \"Drawing pet…\" from the label");
   assert.equal(draw.props.type, "submit");
   assert.ok(view.button("Have a pet file?"));
   assert.equal(view.find(node => node.props?.id === "pet-import-name"), undefined);

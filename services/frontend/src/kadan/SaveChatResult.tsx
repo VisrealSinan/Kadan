@@ -17,7 +17,8 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
   conversationId: string;
   message: Message;
   disabled: boolean;
-  onOpenSpace?: () => void;
+  /** Opens Space; with an id, opens that saved page in it. */
+  onOpenSpace?: (itemId?: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -68,7 +69,8 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
     }
   });
 
-  const openSpace = onOpenSpace && <button type="button" className="text-link" onClick={onOpenSpace}>Open</button>;
+  const openSpace = onOpenSpace && saved &&
+    <button type="button" className="text-link" onClick={() => onOpenSpace(saved.page.id)}>Open</button>;
   return (
     <div className="reply-actions">
       {saved ? (
@@ -86,7 +88,7 @@ export default function SaveChatResult({ agentKey, conversationId, message, disa
       )}
       <ProblemMessage error={error} onDismiss={() => setError("")}
         actions={Boolean(error) && !isRetryable(error) && onOpenSpace &&
-          <button type="button" onClick={onOpenSpace}>Open Space</button>} />
+          <button type="button" onClick={() => onOpenSpace()}>Open Space</button>} />
     </div>
   );
 }

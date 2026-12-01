@@ -332,11 +332,36 @@ test("old /server addresses for moved pages open the matching Settings section",
   assert.equal(moved.movedSection("/server/activity"), "advanced");
   assert.equal(moved.movedSection("/server/settings"), "advanced");
   assert.equal(moved.movedSection("/server/settings/"), "advanced");
-  assert.equal(moved.movedSection("/server"), null);
+  assert.equal(moved.movedSection("/server"), "your-agent");
+  assert.equal(moved.movedSection("/server/"), "your-agent");
   assert.equal(moved.movedSection("/server/agent/memories"), null);
   assert.equal(moved.movedSection("/server/toString"), null);
   assert.equal(moved.settingsAddress("ai-models"), "/#settings/ai-models");
   assert.equal(moved.settingsAddress("advanced"), "/#settings/advanced");
+});
+
+test("/server has no Home page: its address and unknown ones open Settings › Your agent", () => {
+  const sections = load("../kadan/settings/sections.ts");
+  const moved = load("./movedToSettings.ts", { "../kadan/settings/sections": sections });
+  const jsx = (type, props) => ({ type, props });
+  let pathname = "/server";
+  const app = load("./App.tsx", {
+    react: { useState: (value) => [value, () => {}], useEffect() {} },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "react-router": { Navigate: "Navigate", Route: "Route", Routes: "Routes", useLocation: () => ({ pathname }), useNavigate: () => () => {} },
+    "lucide-react": { Cpu: "Cpu", ExternalLink: "ExternalLink", SlidersHorizontal: "SlidersHorizontal" },
+    "../kadan/PetContext": { PetContext: { Provider: "PetProvider" }, useAgentPet: () => null },
+    "../kadan/pet": { agentHue: () => 0 },
+    "./movedToSettings": moved,
+  }, { window: { self: 1, top: 1 } });
+  assert.deepEqual(plain(app.default()), { type: "Navigate", props: { to: "/#settings/your-agent", replace: true } });
+
+  pathname = "/server/agent";
+  const tree = app.default();
+  const routes = findNodes(tree, (node) => node.type === "Route");
+  assert.deepEqual(routes.map((route) => route.props.path), ["agent/*", "*"]);
+  assert.deepEqual(plain(routes[1].props.element), { type: "Navigate", props: { to: "/#settings/your-agent", replace: true } });
+  assert.equal(textContent(findNodes(tree, (node) => node.type === "nav")[0]).includes("Home"), false);
 });
 
 test("Activity and memory labels avoid technical terms", () => {
@@ -372,6 +397,7 @@ function thisComputer(states, desktop = {}) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": { ChevronRight: "ChevronRight", FolderOpen: "FolderOpen" },
     "../kadan/desktop": desktop,
+    "../kadan/computers": { folderBasename: (path) => path.split("/").filter(Boolean).pop() ?? path },
     "../kadan/ConfirmDialog": { default: "ConfirmDialog" },
     "../kadan/problem": problemModule,
     "../kadan/ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
@@ -403,9 +429,6 @@ test("Advanced on this computer summarizes Kadan in one line", () => {
   assert.equal(module.hostSummary(status(true, "running", "starting", "stopped")).label, "Kadan is starting…");
   assert.equal(module.hostSummary(status(false, "stopped", "stopped", "stopped")).label, "Kadan is stopped");
   assert.equal(module.hostSummary(status(true, "running", "error", "running")).tone, "problem");
-  assert.equal(module.folderName("/home/me/Kadan Data/"), "Kadan Data");
-  assert.equal(module.folderName("C:\\Users\\me\\Kadan"), "Kadan");
-  assert.equal(module.folderName("/"), "/");
 });
 
 test("Advanced opens to one status line with Restart and keeps every control reachable", async () => {

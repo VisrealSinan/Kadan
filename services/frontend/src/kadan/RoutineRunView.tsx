@@ -36,6 +36,8 @@ interface Props {
   hostTimezone?: string | null;
   onOpenRoutine: (routineId: string) => void;
   onOpenChat: () => void;
+  /** Leaves a run that can't be opened for the routine list. */
+  onBackToRoutines?: () => void;
   onChanged: () => void;
   onAcknowledged?: (run: RoutineRunSummary, unreadFailedCount: number) => void;
 }
@@ -89,6 +91,7 @@ export default function RoutineRunView({
   hostTimezone,
   onOpenRoutine,
   onOpenChat,
+  onBackToRoutines,
   onChanged,
   onAcknowledged,
 }: Props) {
@@ -207,12 +210,17 @@ export default function RoutineRunView({
   if (!detail) {
     return (
       <div className="center-stage">
-        <h2>Can't open this run</h2>
+        <h2>Can't open this routine run</h2>
         <ProblemMessage error={error || cantFind("run")} about={{ item: "run" }}
           onRetry={() => {
             setLoading(true);
             setReloadCount((n) => n + 1);
           }} />
+        {onBackToRoutines && (
+          <Button variant="primary" onClick={onBackToRoutines}>
+            Back to routines
+          </Button>
+        )}
       </div>
     );
   }

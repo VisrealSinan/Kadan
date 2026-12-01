@@ -265,11 +265,11 @@ function SlidesView({ agentKey, item }: { agentKey: string; item: SpaceItem }) {
         </div>
       </div>
       <div className="slides-controls">
-        <button className="icon" aria-label="Previous slide" disabled={index === 0} onClick={() => setIndex(index - 1)}>
+        <button className="icon" aria-label="Previous slide" title="Previous slide" disabled={index === 0} onClick={() => setIndex(index - 1)}>
           <ChevronLeft size={18} />
         </button>
         <span>Slide {index + 1} of {deck.slides.length}</span>
-        <button className="icon" aria-label="Next slide" disabled={index >= deck.slides.length - 1} onClick={() => setIndex(index + 1)}>
+        <button className="icon" aria-label="Next slide" title="Next slide" disabled={index >= deck.slides.length - 1} onClick={() => setIndex(index + 1)}>
           <ChevronRight size={18} />
         </button>
       </div>

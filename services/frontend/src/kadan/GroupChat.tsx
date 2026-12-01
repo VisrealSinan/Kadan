@@ -854,7 +854,7 @@ export default function GroupChat({
                       <div className="gc-gutter">
                         {startsBlock ? (
                           isUser ? (
-                            <button type="button" className="gc-avatar-button" aria-label="Edit your profile"
+                            <button type="button" className="gc-avatar-button" aria-label="Edit your profile" title="Edit your profile"
                               onClick={onEditProfile}>
                               <UserAvatar profile={profile} size={40} />
                             </button>
@@ -1037,7 +1037,7 @@ export default function GroupChat({
                     Replying to <strong>{senderOf(replyTo).name}</strong>
                     <span className="quiet"> {messageSnippet(replyTo.content, 60)}</span>
                   </span>
-                  <button type="button" className="icon" aria-label="Cancel reply" onClick={() => setReplyTo(null)}>
+                  <button type="button" className="icon" aria-label="Cancel reply" title="Cancel reply" onClick={() => setReplyTo(null)}>
                     <X size={14} />
                   </button>
                 </div>
@@ -1083,7 +1083,7 @@ export default function GroupChat({
               <button
                 type="button"
                 className="icon"
-                aria-label="Close panel"
+                aria-label="Close panel" title="Close panel"
                 onClick={() => setDrawerOpen(false)}
               >
                 <X size={16} />

@@ -6,7 +6,7 @@ import ProviderIcon from "./ProviderIcon";
 import { usePopover } from "./popover";
 import {
   describeHarnessUnavailableOnMachine,
-  harnessAuthLabel,
+  harnessMachineStatus,
   type WorkHarness,
   type WorkHarnessModel,
 } from "./work";
@@ -348,8 +348,7 @@ export default function ModelPicker({
               {currentHarness && currentUnavailable && (
                 <Notice tone="warning" className="model-picker-note">
                   <span>
-                    {describeHarnessUnavailableOnMachine(currentHarness, machineName) ??
-                      `${currentHarness.display_name} isn't ready yet.`}
+                    {describeHarnessUnavailableOnMachine(currentHarness, machineName)}
                   </span>
                   <ProblemDetails detail={currentHarness.auth.message} />
                 </Notice>
@@ -403,7 +402,7 @@ export default function ModelPicker({
               <span className="model-picker-rail-divider" aria-hidden="true" />
               {harnesses.map((h) => {
                 const ready = h.auth.status === "ready";
-                const label = ready ? h.display_name : `${h.display_name} · ${harnessAuthLabel(h.auth, h.installed)}`;
+                const label = ready ? h.display_name : `${h.display_name} · ${harnessMachineStatus(h).label}`;
                 return (
                   <div key={h.id} data-model-picker-provider={h.id}>
                     <button
@@ -451,15 +450,12 @@ export default function ModelPicker({
                           onOpenSettings();
                         }}
                       >
-                        Open settings
+                        Open Coding tools
                       </button>
                     )}
                   >
                     <span>
-                      {machineName
-                        ? (describeHarnessUnavailableOnMachine(railHarness, machineName) ??
-                          `${railHarness.display_name} isn't ready yet.`)
-                        : `${railHarness.display_name} isn't ready yet. ${harnessAuthLabel(railHarness.auth, railHarness.installed)}`}
+                      {describeHarnessUnavailableOnMachine(railHarness, machineName)}
                     </span>
                     <ProblemDetails detail={railHarness.auth.message} />
                   </Notice>
@@ -474,6 +470,7 @@ export default function ModelPicker({
                   items.map((item, index) => {
                     const selected = item.key === currentKey;
                     const favorite = favorites.has(item.key);
+                    const starLabel = favorite ? `Remove ${item.model.label} from favorites` : `Add ${item.model.label} to favorites`;
                     return (
                       <div
                         key={item.key}
@@ -496,7 +493,7 @@ export default function ModelPicker({
                           <button
                             type="button"
                             className={`model-picker-star ${favorite ? "is-on" : ""}`}
-                            aria-label={favorite ? `Remove ${item.model.label} from favorites` : `Add ${item.model.label} to favorites`}
+                            aria-label={starLabel} title={starLabel}
                             onClick={(event) => {
                               event.stopPropagation();
                               toggleFavorite(item.key);
@@ -552,7 +549,7 @@ export default function ModelPicker({
             <span className="model-picker-status">
               <span className={`dot ${statusReady ? "ready" : "warn"}`} aria-hidden="true" />
               {statusHarness
-                ? `${statusHarness.display_name} · ${harnessAuthLabel(statusHarness.auth, statusHarness.installed)}`
+                ? `${statusHarness.display_name} · ${harnessMachineStatus(statusHarness).label}`
                 : ""}
               {statusHarness?.auth.account_label && (
                 <span className="model-picker-account">{statusHarness.auth.account_label}</span>
