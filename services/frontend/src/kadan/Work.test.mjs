@@ -1278,8 +1278,8 @@ test("ProjectPicker groups projects under computers with online/offline indicato
   assert.ok(fullText.includes("Kadan · Omarchy Desktop"));
   assert.ok(fullText.includes("Work Laptop"));
   assert.ok(fullText.includes("Offline"));
-  assert.ok(fullText.includes("Add folder on Omarchy Desktop…"));
-  assert.ok(!fullText.includes("Add folder on Work Laptop…"));
+  assert.ok(fullText.includes("Add folder on Omarchy Desktop"));
+  assert.ok(!fullText.includes("Add folder on Work Laptop"));
 
   const addBtn = elements(tree).find(
     n => n.type === "button" && textOf(n).includes("Add folder on Omarchy Desktop"),
@@ -1419,82 +1419,184 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
   assert.equal(elements(newTree).find(n => n.type === "ChatComposer").props.canSend, false);
 });
 
-test("ComputersSettings renders machines, harness readiness, Connect-mode tray toggle, and actions", () => {
+function loadComputersSettings(useState) {
   const jsx = (type, props) => ({ type, props });
-  const toggled = [];
-  const ComputersSettings = loadTs("./ComputersSettings.tsx", {
+  const computers = loadTs("./computers.ts", { "./work": work });
+  return loadTs("./ComputersSettings.tsx", {
     react: {
+      useCallback: fn => fn,
       useMemo: fn => fn(),
-      useState: initial => [typeof initial === "function" ? initial() : initial, () => {}],
+      useRef: current => ({ current }),
+      useState: useState ?? (initial => [typeof initial === "function" ? initial() : initial, () => {}]),
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./ConfirmDialog": { default: "ConfirmDialog" },
     "./ProblemMessage": { default: "ProblemMessage" },
     "./ProviderIcon": { default: "ProviderIcon" },
-    "./ui": { StatusPill: "StatusPill" },
-    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
+    "./popover": { usePopover: () => "down" },
+    "./computers": computers,
+    "./ui": { StatusPill: "StatusPill", EmptyState: "EmptyState", Button: "Button" },
     "./work": work,
-  }).default;
+  });
+}
 
-  const machines = [
-    {
-      id: "m-host",
-      display_name: "Omarchy Desktop",
-      role: "host",
-      os: "linux",
-      online: true,
-      version: 1,
-      harnesses: [
-        { id: "inkling", display_name: "Inkling", installed: true, auth: { status: "ready", login_method: "local", message: "" } },
-      ],
-    },
-    {
-      id: "m-laptop",
-      display_name: "Work Laptop",
-      role: "remote",
-      os: "windows",
-      online: true,
-      version: 2,
-      harnesses: [
-        { id: "codex", display_name: "Codex", installed: false, auth: { status: "unavailable", login_method: "device_code", message: "" } },
-        { id: "claude", display_name: "Claude Code", installed: true, auth: { status: "sign_in_required", login_method: "oauth_code", message: "" } },
-      ],
-    },
-  ];
+const computerMachines = [
+  {
+    id: "m-host",
+    display_name: "Omarchy Desktop",
+    role: "host",
+    os: "linux",
+    online: true,
+    version: 1,
+    harnesses: [
+      { id: "inkling", display_name: "Inkling", installed: true, auth: { status: "ready", login_method: "local", message: "" } },
+    ],
+  },
+  {
+    id: "m-laptop",
+    display_name: "Work Laptop",
+    role: "remote",
+    os: "windows",
+    online: false,
+    version: 2,
+    harnesses: [
+      { id: "codex", display_name: "Codex", installed: false, auth: { status: "unavailable", login_method: "device_code", message: "" } },
+      { id: "claude", display_name: "Claude Code", installed: true, auth: { status: "sign_in_required", login_method: "oauth_code", message: "" } },
+    ],
+  },
+];
+
+const computerHandlers = {
+  onRenameMachine: async () => {},
+  onRevokeMachine: async () => {},
+  onDeleteMachine: async () => {},
+  onAddFolderForMachine: async () => {},
+  onAddFolder: async () => {},
+  onDeleteProject: async () => {},
+  onToggleBackground: async () => {},
+};
+
+test("ComputersSettings lists one card per computer with its own folders, and other folders separately", () => {
+  const { default: ComputersSettings } = loadComputersSettings();
   const tree = ComputersSettings({
-    machines,
-    projects: [{ id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" }],
-    desktopComputer: {
-      machine_id: "m-laptop",
-      role: "remote",
-      keep_available_in_background: true,
-      auth_revoked: false,
-    },
+    machines: computerMachines,
+    projects: [
+      { id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" },
+      { id: "p-2", title: "Old", root_path: "/srv/old", machine_id: null },
+    ],
+    desktopComputer: null,
     busy: false,
-    onRenameMachine: async () => {},
-    onRevokeMachine: async () => {},
-    onDeleteMachine: async () => {},
-    onAddFolderForMachine: async () => {},
-    onDeleteProject: async () => {},
+    ...computerHandlers,
+  });
+  const cards = elements(tree).filter(n => typeof n.type === "function" && n.type.name === "ComputerCard");
+  assert.deepEqual(cards.map(c => c.props.machine.id), ["m-host", "m-laptop"]);
+  assert.deepEqual([...cards[1].props.projects.map(p => p.id)], ["p-1"]);
+  const text = textOf(tree);
+  assert.ok(text.includes("Other folders"));
+  assert.ok(!text.includes("/srv/old"), "folder locations stay hidden by default");
+  assert.ok(!text.includes("No computers yet"));
+});
+
+test("ComputersSettings shows the empty state with Add folder when there are no computers or folders", () => {
+  const { default: ComputersSettings } = loadComputersSettings();
+  const added = [];
+  const tree = ComputersSettings({
+    machines: [],
+    projects: [],
+    desktopComputer: null,
+    busy: false,
+    ...computerHandlers,
+    onAddFolder: async () => { added.push(true); },
+  });
+  const empty = elements(tree).find(n => n.type === "EmptyState");
+  assert.equal(textOf(empty), "No computers yet. Open Kadan on a computer to add it.Add folder");
+  empty.props.action.props.onClick();
+  assert.deepEqual(added, [true]);
+});
+
+test("ComputerCard shows name and one status, coding tools summary, folder names, and the background choice", () => {
+  const { ComputerCard } = loadComputersSettings();
+  const toggled = [];
+  const tree = ComputerCard({
+    machine: { ...computerMachines[1], online: true },
+    projects: [{ id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" }],
+    isThisComputer: true,
+    desktopComputer: { machine_id: "m-laptop", role: "remote", keep_available_in_background: true, auth_revoked: false },
+    busy: false,
+    onRename: async () => {},
+    onDisconnect() {},
+    onRemove() {},
+    onAddFolder() {},
+    onRemoveFolder() {},
     onToggleBackground: async val => { toggled.push(val); },
   });
-  const fullText = textOf(tree);
-  assert.ok(fullText.includes("Omarchy Desktop"));
-  assert.ok(fullText.includes("Work Laptop"));
-  assert.ok(fullText.includes("Keep this computer available for Work in the background"));
-  assert.ok(fullText.includes("Not installed"));
-  assert.ok(fullText.includes("Sign in needed"));
-  assert.ok(fullText.includes("Disconnect"));
+  const pills = elements(tree).filter(n => n.type === "StatusPill").map(textOf);
+  assert.deepEqual(pills, ["Online", "This computer"]);
+  const text = textOf(tree);
+  assert.ok(text.includes("Work Laptop"));
+  assert.ok(text.includes("No coding tools ready"));
+  assert.ok(!text.includes("Not installed"), "coding tool details stay collapsed");
+  assert.ok(!text.includes("Windows"), "the system stays collapsed");
+  assert.ok(text.includes("Keep this computer available when the window is closed"));
+  assert.ok(text.includes("Add folder"));
+
+  const list = elements(tree).find(n => typeof n.type === "function" && n.type.name === "FolderList");
+  assert.equal(list.props.showLocations, false);
 
   const checkbox = elements(tree).find(n => n.type === "input" && n.props?.type === "checkbox");
-  assert.ok(checkbox);
   assert.equal(checkbox.props.checked, true);
   checkbox.props.onChange({ target: { checked: false } });
   assert.deepEqual(toggled, [false]);
 });
 
-test("FolderPickerDialog displays remote computer title, Windows drive roots, and git badges", () => {
+test("ComputerCard details list each coding tool, the system, and folder locations", () => {
+  const { ComputerCard, FolderList } = loadComputersSettings(initial => [initial === false ? true : initial, () => {}]);
+  const tree = ComputerCard({
+    machine: computerMachines[1],
+    projects: [{ id: "p-1", title: "Kadan", root_path: "C:\\Kadan", machine_id: "m-laptop" }],
+    isThisComputer: false,
+    desktopComputer: null,
+    busy: false,
+    onRename: async () => {},
+    onDisconnect() {},
+    onRemove() {},
+    onAddFolder() {},
+    onRemoveFolder() {},
+    onToggleBackground: async () => {},
+  });
+  const text = textOf(tree);
+  assert.ok(text.includes("Connected · Windows"));
+  assert.ok(text.includes("Not installed"));
+  assert.ok(text.includes("Sign in needed"));
+  assert.ok(!text.includes("Add folder"), "offline computers cannot add folders");
+  const list = elements(tree).find(n => typeof n.type === "function" && n.type.name === "FolderList");
+  assert.equal(list.props.showLocations, true);
+  assert.ok(textOf(FolderList(list.props)).includes("C:\\Kadan"));
+});
+
+test("ComputerMenu puts Rename, Disconnect, and Remove in one menu", () => {
+  const { ComputerMenu } = loadComputersSettings(initial => [initial === false ? true : initial, () => {}]);
+  const calls = [];
+  const menuFor = machine => ComputerMenu({
+    machine,
+    busy: false,
+    onRename: () => calls.push("rename"),
+    onDisconnect: () => calls.push("disconnect"),
+    onRemove: () => calls.push("remove"),
+  });
+  const items = tree => elements(tree).filter(n => n.props?.role === "menuitem");
+
+  const offlineRemote = items(menuFor(computerMachines[1]));
+  assert.deepEqual(offlineRemote.map(textOf), ["Rename", "Disconnect", "Remove"]);
+  offlineRemote.forEach(item => item.props.onClick());
+  assert.deepEqual(calls, ["rename", "disconnect", "remove"]);
+
+  const onlineHost = items(menuFor(computerMachines[0]));
+  assert.deepEqual(onlineHost.map(textOf), ["Rename"]);
+});
+
+test("FolderPickerDialog shows a breadcrumb, no git badge, selects on click, and uses the chosen folder", () => {
   const jsx = (type, props) => ({ type, props });
   const selected = [];
   const browser = {
@@ -1510,41 +1612,58 @@ test("FolderPickerDialog displays remote computer title, Windows drive roots, an
       { name: "Notes", path: "C:\\Users\\Andrew\\Notes", is_git_repo: false },
     ],
   };
-  const states = ["m-laptop", browser, false, ""];
-  let idx = 0;
-  const FolderPickerDialog = loadTs("./FolderPickerDialog.tsx", {
-    react: {
-      useCallback: fn => fn,
-      useEffect() {},
-      useMemo: fn => fn(),
-      useRef: current => ({ current }),
-      useState: () => [states[idx++], () => {}],
-    },
-    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
-    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
-    "./ProblemMessage": { default: "ProblemMessage" },
-    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
-    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
-    "./work": work,
-  }).default;
+  const render = selectedPath => {
+    const states = ["m-laptop", browser, false, "", selectedPath];
+    let idx = 0;
+    const setters = [];
+    const FolderPickerDialog = loadTs("./FolderPickerDialog.tsx", {
+      react: {
+        useCallback: fn => fn,
+        useEffect() {},
+        useMemo: fn => fn(),
+        useRef: current => ({ current }),
+        useState: () => {
+          const i = idx++;
+          return [states[i], value => setters.push([i, value])];
+        },
+      },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+      "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+      "./ProblemMessage": { default: "ProblemMessage" },
+      "./computers": loadTs("./computers.ts", { "./work": work }),
+      "./work": work,
+    }).default;
+    const tree = FolderPickerDialog({
+      machineId: "m-laptop",
+      machineName: "Work Laptop",
+      onSelect: (path, machineId) => selected.push({ path, machineId }),
+      onClose() {},
+    });
+    return { tree, setters };
+  };
 
-  const tree = FolderPickerDialog({
-    machineId: "m-laptop",
-    machineName: "Work Laptop",
-    onSelect: (path, machineId) => selected.push({ path, machineId }),
-    onClose() {},
-  });
-  const fullText = textOf(tree);
-  assert.ok(fullText.includes("Choose folder on Work Laptop"));
-  assert.ok(fullText.includes("C:\\"));
-  assert.ok(fullText.includes("D:\\"));
-  assert.ok(fullText.includes("git"));
-  const selectBtn = elements(tree).find(
-    n => n.type === "button" && n.props?.className === "primary",
-  );
-  selectBtn.props.onClick();
-  assert.deepEqual(selected, [{ path: "C:\\Users\\Andrew", machineId: "m-laptop" }]);
+  const { tree, setters } = render("");
+  const text = textOf(tree);
+  assert.ok(text.includes("Choose folder on Work Laptop"));
+  assert.ok(text.includes("D:\\"));
+  assert.ok(!text.includes("git"));
+  assert.ok(!text.includes("C:\\Users\\Andrew"), "no full location is shown");
+  const crumbs = elements(tree).find(n => n.type === "nav");
+  assert.equal(textOf(crumbs), "C:UsersAndrew");
+  assert.ok(!elements(tree).some(n => n.props?.title?.includes?.("\\")), "no location in tooltips");
+
+  const entry = elements(tree).find(n => n.type === "button" && n.props?.className === "work-folder-entry" && textOf(n) === "Kadan");
+  entry.props.onClick();
+  assert.deepEqual(setters.at(-1), [4, "C:\\Users\\Andrew\\Kadan"]);
+
+  const useButton = tree => elements(tree).find(n => n.type === "button" && n.props?.className === "primary");
+  assert.equal(textOf(useButton(tree)), "Use this folder");
+  useButton(tree).props.onClick();
+  useButton(render("C:\\Users\\Andrew\\Kadan").tree).props.onClick();
+  assert.deepEqual(selected, [
+    { path: "C:\\Users\\Andrew", machineId: "m-laptop" },
+    { path: "C:\\Users\\Andrew\\Kadan", machineId: "m-laptop" },
+  ]);
 });
 
 test("a Work message that fails to send moves to the didn't-send banner and frees the box", async () => {
