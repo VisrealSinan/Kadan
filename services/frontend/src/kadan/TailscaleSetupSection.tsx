@@ -97,13 +97,13 @@ export default function TailscaleSetupSection({
             {view.action === "signin" && signInLink && (
               <>
                 <OpenLink href={signInLink} primary>Open sign-in page</OpenLink>
-                <Button busy={busy === "login"} busyLabel="Opening…" disabled={anyBusy} onClick={onSignIn}>
-                  Get a new link
+                <Button busy={busy === "login"} busyLabel="Opening Tailscale…" disabled={anyBusy} onClick={onSignIn}>
+                  Get a new sign-in link
                 </Button>
               </>
             )}
             {view.action === "signin" && !signInLink && (
-              <Button variant="primary" busy={busy === "login"} busyLabel="Opening…" disabled={anyBusy} onClick={onSignIn}>
+              <Button variant="primary" busy={busy === "login"} busyLabel="Opening Tailscale…" disabled={anyBusy} onClick={onSignIn}>
                 Sign in to Tailscale
               </Button>
             )}
@@ -117,10 +117,10 @@ export default function TailscaleSetupSection({
   if (activation) {
     return (
       <>
-        <p className="field-hint">Finish one step in your Tailscale account, then try again.</p>
+        <p className="field-hint">Follow the instructions in your Tailscale settings, then select Try again.</p>
         <ProblemDetails detail={activation.message} />
         <div className="remote-access-actions">
-          <OpenLink href={activation.url} primary>Open Tailscale</OpenLink>
+          <OpenLink href={activation.url} primary>Open Tailscale settings</OpenLink>
           <Button
             disabled={anyBusy || checking}
             busy={activation.retryMode !== null && busy === activation.retryMode}
@@ -159,7 +159,7 @@ export default function TailscaleSetupSection({
       </fieldset>
       {ts.conflict_target && (
         <Notice tone="warning">
-          Another app on this computer is using Tailscale. Turning this on switches it to Kadan.
+          Another app is using this computer's Tailscale address. If you turn on access, Kadan will take over that address.
         </Notice>
       )}
       <div className="remote-access-actions">

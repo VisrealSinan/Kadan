@@ -103,19 +103,19 @@ export const SHARING_CHOICES: readonly { value: SharingChoice; label: string; hi
   {
     value: "tailnet",
     label: "My devices only",
-    hint: "Your phone and computers signed in to Tailscale.",
+    hint: "Only devices signed in to your Tailscale account can reach Kadan.",
   },
   {
     value: "funnel",
     label: "My devices and apps I connect",
-    hint: "Also lets apps like ChatGPT reach Group Chat. Everything else stays private.",
+    hint: "Apps you connect, like ChatGPT, can use Group Chat. Your chats, files, and settings stay private.",
   },
 ];
 
 /** The one line shown once setup is finished. */
 export function sharingStatusLine(mode: TailscaleSharingMode): string {
   return mode === "funnel"
-    ? "Your devices and the apps you connect can reach Kadan."
+    ? "Your devices can reach Kadan. Apps you connect can use Group Chat."
     : "Your devices can reach Kadan.";
 }
 
@@ -181,7 +181,7 @@ export function signinStepView(ts: TailscaleStatus, waiting: boolean): SigninSte
     case "stopped":
       return { hint: "Tailscale is paused on this computer.", action: "resume" };
     case "starting":
-      return { hint: "Connecting…", action: "none" };
+      return { hint: "Tailscale is connecting…", action: "none" };
     case "error":
       return {
         hint: "Can't check Tailscale.",
@@ -191,8 +191,8 @@ export function signinStepView(ts: TailscaleStatus, waiting: boolean): SigninSte
     default:
       return {
         hint: waiting
-          ? "Finish signing in in your browser."
-          : "Use the same account on your phone and other devices.",
+          ? "Finish signing in to Tailscale in your browser."
+          : "Use the same Tailscale account on all your devices.",
         action: "signin",
       };
   }

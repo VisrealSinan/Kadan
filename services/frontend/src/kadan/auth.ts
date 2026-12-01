@@ -13,8 +13,8 @@ export function describePasswordProblem(error: unknown): unknown {
   const plain = (message: string) => (detail ? { message, detail } : { message });
   if (code === "invalid_credentials") return plain("Wrong Kadan password.");
   if (code === "rate_limited") return plain("Too many sign-in attempts. Wait a few minutes, then try again.");
-  if (code === "auth_not_configured") return plain("Set up a Kadan password on the computer you want to connect to.");
-  if (code === "local_only") return plain("Set up a Kadan password on the computer you want to connect to.");
+  if (code === "auth_not_configured") return plain("Create a Kadan password on the computer you want to connect to.");
+  if (code === "local_only") return plain("Create a Kadan password on the computer you want to connect to.");
   return error;
 }
 
@@ -122,8 +122,8 @@ export function lastActiveLabel(session: Pick<OwnerSession, "last_used_at">): st
 }
 
 /** The notice after signing devices out. */
-export function signedOutLabel(count: number): string {
-  if (count === 0) return "No other devices were signed in.";
+export function signedOutLabel(count: number, all = false): string {
+  if (count === 0) return all ? "No devices were signed in." : "No other devices were signed in.";
   return `Signed out ${count} ${count === 1 ? "device" : "devices"}.`;
 }
 

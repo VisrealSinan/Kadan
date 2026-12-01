@@ -162,7 +162,7 @@ test("setup steps, sharing choices and the finished line use the agreed words", 
   ].join(" ");
   assert.doesNotMatch(words, /tailnet|HTTPS|router|owner/i);
   assert.equal(mod.sharingStatusLine("tailnet"), "Your devices can reach Kadan.");
-  assert.equal(mod.sharingStatusLine("funnel"), "Your devices and the apps you connect can reach Kadan.");
+  assert.equal(mod.sharingStatusLine("funnel"), "Your devices can reach Kadan. Apps you connect can use Group Chat.");
 
   const on = makeStatus({ tailscale: { serve_enabled: true, sharing_mode: "tailnet" } });
   assert.equal(mod.activeRemoteAddress(on), "https://home-pc.tail1234.ts.net");
@@ -175,10 +175,10 @@ test("the sign-in step has one plain hint and one action for each Tailscale stat
     plain(mod.signinStepView(makeStatus({ tailscale: { state, ...extra } }).tailscale, waiting));
 
   assert.deepEqual(view("needs_login"), {
-    hint: "Use the same account on your phone and other devices.",
+    hint: "Use the same Tailscale account on all your devices.",
     action: "signin",
   });
-  assert.equal(view("needs_login", {}, true).hint, "Finish signing in in your browser.");
+  assert.equal(view("needs_login", {}, true).hint, "Finish signing in to Tailscale in your browser.");
   assert.deepEqual(view("service_stopped"), { hint: "Open the Tailscale app on this computer.", action: "none" });
   assert.equal(view("needs_approval").action, "none");
   assert.equal(view("needs_approval", { activation_url: "https://login.tailscale.com/admin" }).action, "approve");
@@ -240,9 +240,9 @@ test("each Tailscale step shows one main action and at most one Check now", () =
     waitingForSignIn: true,
     authUrl: "https://login.tailscale.com/a/abc",
   });
-  assert.match(waiting, /Finish signing in in your browser\./);
+  assert.match(waiting, /Finish signing in to Tailscale in your browser\./);
   assert.match(waiting, /Open sign-in page/);
-  assert.match(waiting, /Get a new link/);
+  assert.match(waiting, /Get a new sign-in link/);
   assert.equal(waiting.match(/class="button primary"/g).length, 1);
 
   const sharing = renderStep({ step: "sharing" });
@@ -258,8 +258,8 @@ test("each Tailscale step shows one main action and at most one Check now", () =
     step: "sharing",
     activation: { url: "https://login.tailscale.com/f/funnel", kind: "funnel", retryMode: "funnel", message: "Funnel not enabled" },
   });
-  assert.match(activation, /Finish one step in your Tailscale account, then try again\./);
-  assert.match(activation, /Open Tailscale/);
+  assert.match(activation, /Follow the instructions in your Tailscale settings, then select Try again\./);
+  assert.match(activation, /Open Tailscale settings/);
   assert.match(activation, /Try again/);
   assert.doesNotMatch(activation, /My devices only/);
 });
@@ -314,15 +314,15 @@ test("signed-in devices show the name and when they were last active, never an a
   const empty = renderToStaticMarkup(
     React.createElement(DeviceList, { sessions: [], isLocal: true, busy: false, onSignOut() {}, onSignOutAll() {} }),
   );
-  assert.match(empty, /No other devices are signed in\./);
+  assert.match(empty, /No devices are signed in\./);
 });
 
-test("the address card is called Connect Kadan and copies the address", () => {
+test("the address card names the address and copies it", () => {
   const { AddressCard } = loadSettings();
   const html = renderToStaticMarkup(
     React.createElement(AddressCard, { address: "http://192.168.1.50:8000" }, "Paste it."),
   );
-  assert.match(html, /Connect Kadan/);
+  assert.match(html, /Your Kadan address/);
   assert.match(html, /aria-label="Copy address"/);
   assert.match(html, /http:\/\/192\.168\.1\.50:8000/);
 });

@@ -150,6 +150,7 @@ test("device lines and sign-out notices read plainly", () => {
   assert.match(auth.lastActiveLabel({ last_used_at: "2026-11-30T10:00:00Z" }), /^Last active /);
   assert.equal(auth.lastActiveLabel({ last_used_at: "not a date" }), "");
   assert.equal(auth.signedOutLabel(0), "No other devices were signed in.");
+  assert.equal(auth.signedOutLabel(0, true), "No devices were signed in.");
   assert.equal(auth.signedOutLabel(1), "Signed out 1 device.");
   assert.equal(auth.signedOutLabel(3), "Signed out 3 devices.");
 });

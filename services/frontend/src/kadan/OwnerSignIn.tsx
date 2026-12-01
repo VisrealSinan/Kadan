@@ -84,7 +84,7 @@ export default function OwnerSignIn({
           <>
             <h1 id="owner-auth-title">Create a Kadan password first</h1>
             <p className="field-hint">
-              On the computer Kadan runs on, open <strong>Settings → Access from other devices</strong>{" "}
+              On the computer where Kadan runs, go to <strong>Settings → Access from other devices</strong>{" "}
               and create a Kadan password. This page updates on its own.
             </p>
             <div className="owner-auth-actions">
@@ -110,7 +110,7 @@ export default function OwnerSignIn({
           <>
             <h1 id="owner-auth-title">Sign in to Kadan</h1>
             <p className="field-hint">
-              Enter your Kadan password to use Kadan on this device.
+              Enter your Kadan password.
             </p>
 
             <ProblemMessage error={error} />

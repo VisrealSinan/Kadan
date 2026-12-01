@@ -54,7 +54,7 @@ const AUTO_CHECK_MS = 3000;
 
 function passwordProblem(password: string, confirm: string): string {
   if (password.length < 8) return "Use at least 8 characters.";
-  if (password !== confirm) return "The passwords don't match.";
+  if (password !== confirm) return "Passwords don't match.";
   return "";
 }
 
@@ -110,7 +110,7 @@ export function AddressCard({ address, children }: { address: string; children: 
   const [failed, setFailed] = useState(false);
   return (
     <div className="remote-access-address" aria-labelledby="remote-access-address-title">
-      <strong id="remote-access-address-title">Connect Kadan</strong>
+      <strong id="remote-access-address-title">Your Kadan address</strong>
       <p className="field-hint">{children}</p>
       <div className="settings-copy">
         <code>{address}</code>
@@ -163,7 +163,7 @@ export function DeviceList({
         )}
       </div>
       {sessions.length === 0 ? (
-        <p className="field-hint">No other devices are signed in.</p>
+        <p className="field-hint">{isLocal ? "No devices are signed in." : "No other devices are signed in."}</p>
       ) : (
         <ul className="settings-list">
           {sessions.map((session) => (
@@ -375,7 +375,7 @@ export default function RemoteAccessSettings({
         await logoutOwner().catch(() => {});
         return;
       }
-      setNotice(signedOutLabel(result.revoked));
+      setNotice(signedOutLabel(result.revoked, !keepCurrent));
       await refresh();
     }, handleSignOutAll);
   }
@@ -442,13 +442,13 @@ export default function RemoteAccessSettings({
     if (!auth) return null;
     if (step === "password") {
       if (!auth.can_setup) {
-        return <p className="field-hint">Open Kadan on the computer it runs on to create a Kadan password.</p>;
+        return <p className="field-hint">Create your Kadan password on the computer where Kadan runs.</p>;
       }
       return (
         <form className="remote-access-form" onSubmit={handleCreatePassword}>
           <p className="field-hint">
             {sharingIsOn(remote)
-              ? "Other devices can't sign in until you create one."
+              ? "Create a Kadan password so other devices can sign in."
               : "You'll use it to sign in on your other devices."}
           </p>
           <PasswordFields
@@ -469,7 +469,7 @@ export default function RemoteAccessSettings({
     }
     if (!remote) return null;
     if (!canManage) {
-      return <p className="field-hint">Open Kadan on the computer it runs on to finish setup.</p>;
+      return <p className="field-hint">Finish setup in Kadan on the computer where it runs.</p>;
     }
     return (
       <TailscaleSetupSection
@@ -531,9 +531,9 @@ export default function RemoteAccessSettings({
 
       {auth && passwordSet && address && (
         <AddressCard address={address}>
-          {tailscaleAddress
-            ? "Open this address on your phone. On another computer, open Kadan, choose Another computer under Where should Kadan run?, and paste it into Address from the other computer."
-            : "To use this Kadan from another computer, open Kadan there, choose Another computer under Where should Kadan run?, and paste this address into Address from the other computer."}
+          {tailscaleAddress ? "On your phone, open this address in your browser. On another computer, open Kadan. " : "On another computer on the same network, open Kadan. "}
+          Under <strong>Where should Kadan run?</strong>, choose <strong>Another computer</strong> and paste{" "}
+          {tailscaleAddress ? "the address" : "this address"} into <strong>Address from the other computer</strong>.
         </AddressCard>
       )}
 
@@ -563,6 +563,7 @@ export default function RemoteAccessSettings({
                   <div className="remote-access-actions">
                     <Button
                       busy={tailscaleBusy === "off"}
+                      busyLabel="Stopping…"
                       disabled={tailscaleBusy !== null}
                       onClick={() => void handleSetSharing("off")}
                     >
@@ -623,7 +624,7 @@ export default function RemoteAccessSettings({
                         disabled={busy}
                         onChange={(e) => setSignOutOthers(e.target.checked)}
                       />
-                      <span>Sign out my other devices</span>
+                      <span>Sign out all other devices</span>
                     </label>
                     <div className="remote-access-actions">
                       <Button variant="primary" type="submit" busy={busy} disabled={!password || !confirmPassword}>
@@ -660,7 +661,7 @@ export default function RemoteAccessSettings({
       {confirmTurnOff && (
         <ConfirmDialog
           title="Turn off access from other devices?"
-          message="Every other device is signed out and can't sign in until you create a new Kadan password."
+          message="Every other device will be signed out and can't sign in until you create a new Kadan password."
           confirm="Turn off"
           onConfirm={handleTurnOff}
           onClose={() => setConfirmTurnOff(false)}
