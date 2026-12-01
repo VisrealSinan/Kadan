@@ -161,6 +161,13 @@ test("extra actions and More options come before Stop and Send", () => {
   assert.equal(none.length, 1);
 });
 
+test("a More options item with checked is an on/off switch", () => {
+  const tree = render({ more: [{ label: "Ask me before making changes", checked: true, onSelect() {} }, { label: "Attach pictures", onSelect() {} }] });
+  const menu = elements(tree).find(node => node.props?.className === "send-actions").props.children.flat().filter(Boolean)[0];
+  assert.equal(menu.props.items[0].checked, true);
+  assert.equal(menu.props.items[1].checked, undefined);
+});
+
 test("the unsent banner says the message didn't send, with Try again, Edit and Discard", () => {
   const calls = [];
   const banner = UnsentBanner({ message: {

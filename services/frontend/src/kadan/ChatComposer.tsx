@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ArrowUp, Ellipsis, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Check, Ellipsis, Mic, Paperclip, Square, X } from "lucide-react";
 import { busyLabel } from "./confirmLabels";
 import { usePopover } from "./popover";
 import ProblemMessage from "./ProblemMessage";
@@ -25,6 +25,8 @@ export interface ComposerMenuItem {
   onSelect: () => void;
   disabled?: boolean;
   title?: string;
+  /** Makes the item an on/off switch, shown with a check mark while on. */
+  checked?: boolean;
 }
 
 /** The attach button. The composer owns the button and file chooser; the screen owns the files. */
@@ -207,8 +209,13 @@ function MoreMenu({ items }: { items: ComposerMenuItem[] }) {
       {open && (
         <div className={`menu composer-menu is-${placement}`} role="menu">
           {items.map(item => (
-            <button key={item.label} type="button" role="menuitem" disabled={item.disabled} title={item.title}
+            <button key={item.label} type="button" role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+              aria-checked={item.checked} className={item.checked === undefined ? undefined : "composer-menu-check"}
+              disabled={item.disabled} title={item.title}
               onClick={() => { setOpen(false); item.onSelect(); }}>
+              {item.checked !== undefined && (
+                <Check size={14} aria-hidden="true" className={item.checked ? "" : "is-off"} />
+              )}
               {item.label}
             </button>
           ))}
