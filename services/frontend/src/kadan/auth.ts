@@ -13,8 +13,8 @@ export function describePasswordProblem(error: unknown): unknown {
   const plain = (message: string) => (detail ? { message, detail } : { message });
   if (code === "invalid_credentials") return plain("Wrong Kadan password.");
   if (code === "rate_limited") return plain("Too many sign-in attempts. Wait a few minutes, then try again.");
-  if (code === "auth_not_configured") return plain("Set up a Kadan password on the computer you want to connect to.");
-  if (code === "local_only") return plain("Set up a Kadan password on the computer you want to connect to.");
+  if (code === "auth_not_configured") return plain("Create a Kadan password on the computer you want to connect to.");
+  if (code === "local_only") return plain("Create a Kadan password on the computer you want to connect to.");
   return error;
 }
 
@@ -113,6 +113,18 @@ export function revokeAllOwnerSessions(
 ): Promise<{ revoked: number }> {
   const query = keepCurrent ? "?keep_current=true" : "";
   return api<{ revoked: number }>(`/auth/sessions${query}`, undefined, "DELETE");
+}
+
+/** A signed-in device's second line: when it was last used. */
+export function lastActiveLabel(session: Pick<OwnerSession, "last_used_at">): string {
+  const when = formatSessionWhen(session.last_used_at);
+  return when ? `Last active ${when}` : "";
+}
+
+/** The notice after signing devices out. */
+export function signedOutLabel(count: number, all = false): string {
+  if (count === 0) return all ? "No devices were signed in." : "No other devices were signed in.";
+  return `Signed out ${count} ${count === 1 ? "device" : "devices"}.`;
 }
 
 export function formatSessionWhen(value: string): string {
