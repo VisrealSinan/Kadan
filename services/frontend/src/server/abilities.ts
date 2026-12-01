@@ -5,9 +5,9 @@ import type { StatusTone } from "../kadan/ui";
 /** What each AI model lets Kadan do, in the words a person would use. */
 export const ABILITY_TEXT: Record<string, { name: string; description: string }> = {
   "inkling-2-mini": { name: "Chat & thinking", description: "Writes replies, works on tasks and makes decisions." },
-  "flux.2-klein-4b": { name: "Images", description: "Creates and edits pictures, including pets." },
+  "flux.2-klein-4b": { name: "Images", description: "Makes and edits pictures." },
   "qwen3-asr-1.7b": { name: "Dictation", description: "Turns what you say into text." },
-  "qwen-tts-1.7b-custom": { name: "Reading aloud", description: "Speaks text in a natural voice." },
+  "qwen-tts-1.7b-custom": { name: "Reading aloud", description: "Reads text out loud." },
 };
 
 export type AbilityState = "ready" | "needs_download" | "waiting" | "downloading" | "failed" | "not_running";
@@ -61,7 +61,7 @@ export const STATE_LABEL: Record<AbilityState, string> = {
   waiting: "Waiting to download",
   downloading: "Downloading",
   failed: "Download stopped",
-  not_running: "Not running",
+  not_running: "Can't check",
 };
 
 export const STATE_TONE: Record<AbilityState, StatusTone> = {
@@ -76,12 +76,12 @@ export const STATE_TONE: Record<AbilityState, StatusTone> = {
 /** The one status line at the top of AI models in Settings. */
 export function modelsSummary(abilities: Ability[]): { tone: StatusTone; title: string; detail: string } {
   const ready = abilities.filter((ability) => ability.state === "ready").length;
-  const count = `${ready} of ${abilities.length} abilities ready.`;
+  const count = `${ready} of ${abilities.length} abilities are ready.`;
   if (abilities.length && ready === abilities.length) {
-    return { tone: "ok", title: "Everything is ready", detail: "Your agent can chat, make images, listen and read aloud." };
+    return { tone: "ok", title: "Everything is ready", detail: "Your AI agent can chat, make images, take dictation and read aloud." };
   }
   if (abilities.some((ability) => ability.state === "downloading" || ability.state === "waiting")) {
     return { tone: "busy", title: "Downloading…", detail: `${count} You can keep using Kadan.` };
   }
-  return { tone: "warn", title: "Some abilities need a download", detail: count };
+  return { tone: "warn", title: "More downloads needed", detail: count };
 }

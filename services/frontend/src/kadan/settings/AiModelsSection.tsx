@@ -22,7 +22,7 @@ import type { SettingsSectionProps } from "./types";
 type Filter = "standard" | "unfiltered";
 
 const SIZE_HINT: Record<LlmQuant, string> = {
-  q4: "Fits on a 24 GB graphics card and replies quickly.",
+  q4: "Replies faster and needs less memory and disk space.",
   q8: "Slightly better replies. Needs more memory and disk space.",
 };
 
@@ -58,8 +58,8 @@ export function DownloadDialog({ pending, submitting, blocked, problem, onDownlo
       <form onSubmit={(event) => { event.preventDefault(); onDownload(); }}>
         <h2 id={titleId}>{pending.length === 1 ? `Download ${toAbility(pending[0]).name}?` : "Download AI models?"}</h2>
         <p className="field-hint">
-          {pending.length} {pending.length === 1 ? "AI model" : "AI models"}, about {formatBytes(bytes)}. You can keep
-          using Kadan while it downloads.
+          This downloads {pending.length} {pending.length === 1 ? "AI model" : "AI models"} and uses about{" "}
+          {formatBytes(bytes)} of disk space. You can keep using Kadan.
         </p>
         {notices.map((model) => (
           <p key={model.id} className="models-license">
@@ -71,13 +71,13 @@ export function DownloadDialog({ pending, submitting, blocked, problem, onDownlo
           <label className="models-accept">
             <input type="checkbox" checked={accepted} disabled={submitting}
               onChange={(event) => setAccepted(event.target.checked)} />
-            I’ve read and accept these licenses.
+            I’ve read and accept each license shown.
           </label>
         )}
         {problem}
         <div className="form-actions">
           <button type="button" autoFocus disabled={submitting} onClick={onClose}>Cancel</button>
-          <Button variant="primary" type="submit" busy={submitting} busyLabel="Starting…"
+          <Button variant="primary" type="submit" busy={submitting} busyLabel="Starting download…"
             disabled={blocked || pending.length === 0 || (notices.length > 0 && !accepted)}>
             {notices.length ? "Accept and download" : "Download"}
           </Button>
@@ -111,7 +111,7 @@ export default function AiModelsSection({ onOpenSection }: SettingsSectionProps)
   function switchLanguage(quant: LlmQuant, abliterated: boolean) {
     const next = llmModelId(quant, abliterated);
     if (!language || next === language.id) return;
-    void models.run((signal) => updateLlmModel(next, signal), "Couldn't change the AI model.");
+    void models.run((signal) => updateLlmModel(next, signal), "Couldn't change the chat AI model.");
   }
 
   const failure = models.actionError || models.error;
@@ -137,7 +137,7 @@ export default function AiModelsSection({ onOpenSection }: SettingsSectionProps)
                 <StatusPill tone={summary.tone}>{summary.title}</StatusPill>
               </h3>
               <span className="field-hint">
-                {summary.detail} {formatBytes(totalBytes)} of disk space with everything downloaded.
+                {summary.detail} All AI models need {formatBytes(totalBytes)} of disk space.
               </span>
             </div>
             {!complete && (
@@ -176,12 +176,12 @@ export default function AiModelsSection({ onOpenSection }: SettingsSectionProps)
                     </div>
                   </div>
                   {(ability.state === "downloading" || ability.state === "waiting") && (
-                    <progress className="models-progress" aria-label={`${ability.name} download`}
+                    <progress className="models-progress" aria-label={`${ability.name} download progress`}
                       max={100} value={ability.state === "waiting" ? undefined : ability.progress} />
                   )}
                   {ability.state === "not_running" && (
                     <div className="settings-row models-note">
-                      <p className="field-hint settings-row-note">Kadan can't check this right now. Restarting Kadan usually fixes it.</p>
+                      <p className="field-hint settings-row-note">Restart Kadan to see if this ability is ready.</p>
                       <Button onClick={() => onOpenSection("advanced")}>Open Advanced</Button>
                     </div>
                   )}
@@ -200,11 +200,11 @@ export default function AiModelsSection({ onOpenSection }: SettingsSectionProps)
           <summary>More options</summary>
           <div className="settings-row models-option">
             <div className="settings-setting-text">
-              <strong>Chat model size</strong>
+              <strong>Chat AI model size</strong>
               <span className="field-hint">{SIZE_HINT[variant.quant]}</span>
             </div>
             <Choice<LlmQuant>
-              label="Chat model size"
+              label="Chat AI model size"
               value={variant.quant}
               disabled={blocked || languageBusy}
               options={[{ value: "q4", label: "Smaller" }, { value: "q8", label: "Higher quality" }]}
@@ -224,7 +224,7 @@ export default function AiModelsSection({ onOpenSection }: SettingsSectionProps)
               onChange={(filter) => switchLanguage(variant.quant, filter === "unfiltered")}
             />
           </div>
-          <p className="field-hint settings-row-note">A different choice may need its own download first.</p>
+          <p className="field-hint settings-row-note">You may need another download if you change these settings.</p>
         </details>
       )}
 

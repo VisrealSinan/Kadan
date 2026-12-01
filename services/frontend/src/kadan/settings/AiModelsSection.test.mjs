@@ -100,7 +100,7 @@ test("AI models shows each ability and offers the download for missing ones", ()
   const buttons = view.filter((node) => node.type === "button").map(text);
   assert.ok(buttons.includes("Download everything"));
   assert.ok(buttons.includes("Download"));
-  assert.ok(view.some((node) => node.type === "StatusPill" && text(node) === "Some abilities need a download"));
+  assert.ok(view.some((node) => node.type === "StatusPill" && text(node) === "More downloads needed"));
 });
 
 test("downloads need the license accepted first", () => {

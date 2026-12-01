@@ -321,7 +321,7 @@ test("the AI models summary says how many abilities are ready", () => {
   assert.equal(abilities.modelsSummary(list("waiting")).title, "Downloading…");
   const missing = abilities.modelsSummary(list("ready", "needs_download"));
   assert.equal(missing.tone, "warn");
-  assert.match(missing.detail, /1 of 2 abilities ready/);
+  assert.match(missing.detail, /1 of 2 abilities are ready/);
 });
 
 test("old /server addresses for moved pages open the matching Settings section", () => {
