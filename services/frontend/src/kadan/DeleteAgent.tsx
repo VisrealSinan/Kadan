@@ -80,8 +80,8 @@ export default function DeleteAgent({ agent, onDeleted, onClose }: Props) {
       <form onSubmit={submit}>
         <h2 id="delete-agent-title">Delete "{agent.name}"?</h2>
         <p className="field-hint">
-          This deletes {agent.name} and everything {agent.name} saved: memories, chat history,
-          personality, Space pages and pets. This can't be undone.
+          This deletes {agent.name}, along with their memories, chat history, personality, Space
+          items and pets. This can't be undone.
         </p>
         <label>
           Type {agent.name} to confirm

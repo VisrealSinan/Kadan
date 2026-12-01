@@ -31,7 +31,7 @@ function Backup({ agent }: { agent: Agent }) {
     <section className="page-card">
       <header>
         <h2>Backup</h2>
-        <p>A copy of everything {agent.name} has saved. Downloading it doesn’t change anything.</p>
+        <p>A copy of everything {agent.name} has saved.</p>
       </header>
       <div className="agent-editor-actions">
         <AgentBackup agent={agent} />
@@ -50,7 +50,7 @@ export default function AgentPage({ agent }: { agent: Agent }) {
         <PetAvatar sheet={useAgentPet(agent.key)} seed={agent.key} size={64} state="waving" />
         <div>
           <h1>{agent.name}</h1>
-          <p>Everything {agent.name} remembers and has saved.</p>
+          <p>What {agent.name} has saved.</p>
         </div>
       </header>
       <nav className="choice" aria-label={`${agent.name}’s data`}>

@@ -64,7 +64,7 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onClose }: 
     <dialog ref={dialog} className="profile-dialog" aria-labelledby="profile-title"
       onCancel={(event) => { event.preventDefault(); close(); }}>
       <form onSubmit={save}>
-        <h2 id="profile-title">You</h2>
+        <h2 id="profile-title">Your profile</h2>
         <div className="profile-pet">
           <PetAvatar sheet={sheet} seed={USER_SEED} size={88} state="waving" />
           <button type="button" disabled={busy} onClick={onEditPet}>
@@ -77,7 +77,7 @@ export default function ProfileDialog({ profile, onSaved, onEditPet, onClose }: 
           <input autoFocus required maxLength={200} value={name} disabled={busy}
             onChange={(event) => setName(event.target.value)} />
         </label>
-        <p className="field-hint">Shown on your Group Chat messages.</p>
+        <p className="field-hint">Your name and pet appear on your Group Chat messages.</p>
         <ProblemMessage error={error} retrying={busy} />
         <div className="form-actions">
           <button type="button" disabled={busy} onClick={close}>Cancel</button>

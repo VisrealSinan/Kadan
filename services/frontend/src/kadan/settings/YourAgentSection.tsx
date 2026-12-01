@@ -67,7 +67,7 @@ export default function YourAgentSection({ status }: SettingsSectionProps) {
         <ul className="settings-list">
           <SavedRow title="Memories" hint={`What ${agent.name} remembers about you.`} onOpen={() => setView("memories")} />
           <SavedRow title="Chat history" hint={`Your chat with ${agent.name}.`} onOpen={() => setView("history")} />
-          <SavedRow title="Trash" hint="Things moved to Trash, ready to restore." onOpen={() => setView("trash")} />
+          <SavedRow title="Trash" hint="Things you can restore." onOpen={() => setView("trash")} />
           <li className="settings-list-item">
             <div className="settings-row">
               <span className="settings-setting-text">
@@ -162,7 +162,7 @@ function YouCard({ settings, disabled }: { settings: AgentSettings; disabled: bo
     <section className="page-card settings-card" aria-labelledby="agent-settings-you">
       <header>
         <h2 id="agent-settings-you">You</h2>
-        <p>Shown on your Group Chat messages.</p>
+        <p>Your name and pet appear on your Group Chat messages.</p>
       </header>
       <div className="agent-settings-who">
         <div className="agent-settings-pet">
@@ -199,7 +199,7 @@ function DeleteCard({ settings, disabled }: { settings: AgentSettings; disabled:
       <div className="settings-row agent-settings-delete">
         <span className="settings-setting-text">
           <strong>Delete {agent.name}</strong>
-          <span className="field-hint">Deletes {agent.name} and everything {agent.name} saved.</span>
+          <span className="field-hint">Permanently deletes {agent.name} and everything {agent.name} saved.</span>
         </span>
         <Button variant="danger" disabled={disabled} onClick={() => setDeleting(true)}>
           <Trash2 size={15} />

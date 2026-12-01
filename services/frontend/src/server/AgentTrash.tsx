@@ -66,7 +66,7 @@ export default function AgentTrash({ agent }: { agent: Agent }) {
   return (
     <div className="agent-data">
       <p className="field-hint">
-        Things you or {agent.name} moved to Trash stay here until you restore them. {agent.name} can’t see them.
+        You can restore anything in Trash, including its files. {agent.name} can’t see what’s in Trash.
       </p>
       <ProblemMessage error={loadError} onRetry={() => setRefresh((value) => value + 1)} />
       <ProblemMessage error={action.error} onDismiss={() => action.setError("")} />

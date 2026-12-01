@@ -130,7 +130,7 @@ export default function PersonaEditor({ agentKey, agentName }: Props) {
       {versions.length > 1 && (
         <details className="persona-versions">
           <summary>Earlier versions</summary>
-          <p className="field-hint">Restoring a version saves it as the newest one.</p>
+          <p className="field-hint">Restoring a version makes it the current one.</p>
           <ul>
             {versions.map((version, index) => (
               <li key={version.version}>

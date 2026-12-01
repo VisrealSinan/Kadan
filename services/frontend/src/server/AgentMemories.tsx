@@ -68,7 +68,7 @@ function MemoryEditor({ agent, memory, onSaved, onForgotten, onClose }: {
       {confirmForget && (
         <ConfirmDialog
           title={`Move "${base.title}" to Trash?`}
-          message={`${agent.name} forgets it until you restore it from Trash.`}
+          message={`${agent.name} forgets this memory until you restore it.`}
           confirm="Move to Trash"
           onConfirm={() => action.run(async () => {
             await sendJson(`${storagePath(agent.key)}/resources/${memory.id}?expected_version=${base.version}`, "DELETE");
@@ -105,8 +105,7 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
   return (
     <div className="agent-data">
       <p className="field-hint">
-        {agent.name} decides what to remember while you chat. Here you can read those memories, fix anything that’s wrong
-        or have {agent.name} forget something.
+        {agent.name} saves memories as you chat. You can read, edit, or move them to Trash.
       </p>
       <label className="agent-search">
         <Search size={15} aria-hidden="true" />
@@ -122,7 +121,7 @@ export default function AgentMemories({ agent }: { agent: Agent }) {
             setMemories((rows) => rows?.map((row) => (row.id === saved.id ? saved : row)) ?? rows);
           }}
           onForgotten={() => {
-            setNotice(`${agent.name} forgot “${open.title}”. It’s in Trash if you change your mind.`);
+            setNotice(`Moved “${open.title}” to Trash. You can restore it there.`);
             setOpen(null);
             setRefresh((value) => value + 1);
           }}

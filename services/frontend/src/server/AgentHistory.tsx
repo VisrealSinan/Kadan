@@ -76,7 +76,7 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
   return (
     <div className="agent-data">
       <p className="field-hint">
-        Your chat with {agent.name}. {visible.length} {visible.length === 1 ? "message" : "messages"}.
+        {visible.length} {visible.length === 1 ? "message" : "messages"} with {agent.name}.
       </p>
       {!showInlineError && (
         <ProblemMessage className="agent-history-error" error={action.error} onRetry={reload} retrying={action.busy} />
@@ -108,7 +108,7 @@ export default function AgentHistory({ agent }: { agent: Agent }) {
       {confirmingId && (
         <ConfirmDialog
           title="Delete this message?"
-          message={`It's deleted from your chat with ${agent.name}. This can't be undone.`}
+          message={`This deletes it from your chat with ${agent.name}. This can't be undone.`}
           confirm="Delete"
           onConfirm={() => deleteMessage(confirmingId)}
           onClose={() => setConfirmingId(null)}
