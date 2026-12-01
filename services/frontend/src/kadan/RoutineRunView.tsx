@@ -1,31 +1,32 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowUpRight,
-  Bell,
+  AlertCircle,
   CalendarClock,
+  Check,
   ChevronRight,
   HeartPulse,
   MessageSquare,
   Square,
-  Wrench,
 } from "lucide-react";
 import Markdown from "./Markdown";
 import { cantFind, describeProblem, isRetryable, retryable } from "./problem";
 import ProblemMessage from "./ProblemMessage";
-import { EmptyState, Loading, StatusPill } from "./ui";
+import { Button, EmptyState, Loading, StatusPill } from "./ui";
 import { runStatusTone } from "./work";
 import {
   acknowledgeRoutineRun,
-  formatAuditToolName,
   formatRunTimestamp,
   getRoutineRun,
   isRoutineRunActive,
   routineEventKindLabel,
+  routineRunNotes,
   routineRunStatusLabel,
+  routineRunSteps,
   routineSourceLabel,
+  showStepsLabel,
   stopRoutineRun,
-  type RoutineAuditEntry,
   type RoutineRunDetail,
+  type RoutineRunStep,
   type RoutineRunSummary,
 } from "./routines";
 
@@ -42,108 +43,43 @@ interface Props {
 const LIVE_POLL_MS = 1500;
 const MAX_ERROR_BACKOFF_MS = 10000;
 
-function formatJsonPreview(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function isResultError(data: Record<string, unknown> | unknown[] | null): boolean {
-  if (!data || Array.isArray(data)) return false;
-  if (data.ok === false || data.is_error === true) return true;
-  if (typeof data.error === "string" && data.error.trim().length > 0) return true;
-  return false;
-}
-
-function AuditEntryRow({
-  entry,
-  hostTimezone,
-}: {
-  entry: RoutineAuditEntry;
-  hostTimezone?: string | null;
-}) {
-  const timeLabel = formatRunTimestamp(entry.created_at, hostTimezone);
-
-  if (entry.kind === "assistant") {
-    return (
-      <article className="work-item work-item-assistant routine-audit-message">
-        <div className="routine-audit-entry-head">
-          <strong>Agent note</strong>
-          <time dateTime={entry.created_at}>{timeLabel}</time>
-        </div>
-        {entry.content ? <Markdown>{entry.content}</Markdown> : null}
-      </article>
-    );
-  }
-
-  if (entry.kind === "tool_call") {
-    const label = formatAuditToolName(entry.tool);
-    const hasArgs = entry.arguments && Object.keys(entry.arguments).length > 0;
-    return (
-      <details className="work-item work-item-step work-item-tool">
-        <summary>
-          <Wrench size={13} aria-hidden="true" />
-          <span className="work-step-label">Used {label}</span>
-          <span className="routine-step-time">{timeLabel}</span>
-          {hasArgs && <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />}
-        </summary>
-        {hasArgs && <pre className="work-code-block">{formatJsonPreview(entry.arguments)}</pre>}
-      </details>
-    );
-  }
-
-  if (entry.kind === "tool_result") {
-    const label = formatAuditToolName(entry.tool);
-    const failed = isResultError(entry.data);
-    const text = entry.data ? formatJsonPreview(entry.data) : "";
-    return (
-      <details className={`work-item work-item-step work-item-tool ${failed ? "is-error" : ""}`}>
-        <summary>
-          <Wrench size={13} aria-hidden="true" />
-          <span className="work-step-label">
-            {failed ? `${label} ran into a problem` : `${label} finished`}
-          </span>
-          {failed && <StatusPill tone="problem">Failed</StatusPill>}
-          <span className="routine-step-time">{timeLabel}</span>
-          {text && <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />}
-        </summary>
-        {text && <pre className="work-code-block">{text}</pre>}
-      </details>
-    );
-  }
-
-  if (entry.kind === "event") {
-    const summaryText = entry.content || formatAuditToolName(entry.name);
-    const raw = entry.data ? formatJsonPreview(entry.data) : "";
-    return (
-      <details className="work-item work-item-step routine-audit-event">
-        <summary>
-          <Bell size={13} aria-hidden="true" />
-          <span className="work-step-label">{summaryText}</span>
-          <span className="routine-step-time">{timeLabel}</span>
-          {raw && <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />}
-        </summary>
-        {raw && <pre className="work-code-block">{raw}</pre>}
-      </details>
-    );
-  }
-
-  const obsLabel = formatAuditToolName(entry.name);
-  const obsBody = entry.data ? formatJsonPreview(entry.data) : "";
+function StepRow({ step, hostTimezone }: { step: RoutineRunStep; hostTimezone?: string | null }) {
   return (
-    <details className="work-item work-item-step">
-      <summary>
-        <Bell size={13} aria-hidden="true" />
-        <span className="work-step-label">{obsLabel}</span>
-        <span className="routine-step-time">{timeLabel}</span>
-        {obsBody && <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />}
-      </summary>
-      {obsBody && <pre className="work-code-block">{obsBody}</pre>}
-    </details>
+    <li className={`routine-step ${step.failed ? "is-error" : ""}`}>
+      <div className="routine-step-line">
+        {step.failed ? (
+          <AlertCircle size={13} aria-hidden="true" />
+        ) : (
+          <Check size={13} aria-hidden="true" />
+        )}
+        <span className="routine-step-label">
+          {step.label}
+          {step.failed ? " · Didn't work" : ""}
+        </span>
+        <time className="routine-step-time" dateTime={step.at}>
+          {formatRunTimestamp(step.at, hostTimezone)}
+        </time>
+      </div>
+      {step.detail && (
+        <details className="problem-details">
+          <summary>Details</summary>
+          <pre className="work-code-block">{step.detail}</pre>
+        </details>
+      )}
+    </li>
+  );
+}
+
+function WorkingRow({ children }: { children: string }) {
+  return (
+    <div className="work-working-row" role="status">
+      <span className="work-working-dots" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      {children}
+    </div>
   );
 }
 
@@ -161,6 +97,7 @@ export default function RoutineRunView({
   const [error, setError] = useState<unknown>("");
   const [stopping, setStopping] = useState(false);
   const [reloadCount, setReloadCount] = useState(0);
+  const [showSteps, setShowSteps] = useState(false);
   const acknowledgedRef = useRef<string | null>(null);
   const callbacksRef = useRef({ onChanged, onAcknowledged });
   useEffect(() => {
@@ -263,7 +200,7 @@ export default function RoutineRunView({
 
   if (loading) {
     return (
-      <Loading fill>Loading run details…</Loading>
+      <Loading fill>Loading run…</Loading>
     );
   }
 
@@ -282,11 +219,11 @@ export default function RoutineRunView({
 
   const active = isRoutineRunActive(detail.status);
   const statusLabel = routineRunStatusLabel(detail.status);
-  const timestamp = formatRunTimestamp(
-    detail.finished_at ?? detail.started_at ?? detail.created_at,
-    hostTimezone,
-  );
   const sourceLabel = routineSourceLabel(detail.source);
+  const notes = routineRunNotes(detail.transcript);
+  const steps = routineRunSteps(detail.transcript);
+  const workingLabel = detail.status === "queued" ? "Waiting to start…" : "Working…";
+  const failureDetail = [detail.error, detail.error_details].filter(Boolean).join("\n\n");
 
   return (
     <div className="routine-view">
@@ -300,9 +237,8 @@ export default function RoutineRunView({
               className="routine-source-link"
               onClick={() => onOpenRoutine(detail.routine_id!)}
             >
-              <CalendarClock size={13} aria-hidden="true" />
-              {sourceLabel}
-              <ArrowUpRight size={12} aria-hidden="true" />
+              Open routine
+              <ChevronRight size={13} aria-hidden="true" />
             </button>
           ) : (
             <span className="routine-source-tag">
@@ -311,30 +247,24 @@ export default function RoutineRunView({
               ) : (
                 <CalendarClock size={13} aria-hidden="true" />
               )}
-              {detail.source === "routine" && !detail.routine_exists
-                ? `${sourceLabel} (cancelled)`
-                : sourceLabel}
+              {detail.source === "routine" ? "Routine deleted" : sourceLabel}
             </span>
           )}
         </div>
 
         <div className="work-thread-controls">
           {detail.posted_to_primary_chat && (
-            <button type="button" className="button" onClick={onOpenChat}>
+            <Button onClick={onOpenChat}>
               <MessageSquare size={14} aria-hidden="true" />
               View in chat
-            </button>
+              <ChevronRight size={13} aria-hidden="true" />
+            </Button>
           )}
           {active && (
-            <button
-              type="button"
-              className="button danger"
-              disabled={stopping}
-              onClick={() => void handleStop()}
-            >
+            <Button variant="danger" busy={stopping} onClick={() => void handleStop()}>
               <Square size={12} fill="currentColor" aria-hidden="true" />
               {stopping ? "Stopping…" : "Stop"}
-            </button>
+            </Button>
           )}
         </div>
       </header>
@@ -345,78 +275,43 @@ export default function RoutineRunView({
             onRetry={isRetryable(error) ? undefined : () => setReloadCount((n) => n + 1)} />
 
           {detail.status === "failed" && (
-            <div className="problem routine-failure" role="alert">
-              <p className="problem-message"><strong>This run couldn’t finish</strong></p>
-              <p className="routine-failure-text">{detail.error || "An unexpected problem stopped this run."}</p>
-              {detail.error_details && detail.error_details !== detail.error && (
-                <details className="problem-details">
-                  <summary>Details</summary>
-                  <pre className="work-code-block">{detail.error_details}</pre>
-                </details>
-              )}
-            </div>
+            <ProblemMessage
+              error={{ message: "This run didn't finish.", detail: failureDetail || undefined }}
+            />
           )}
 
           <div className="routine-run-meta-bar">
-            <span>{timestamp}</span>
-            {detail.started_at && detail.finished_at && (
-              <span>
-                Started {formatRunTimestamp(detail.started_at, hostTimezone)}
-              </span>
+            {detail.finished_at ? (
+              <span>Finished: {formatRunTimestamp(detail.finished_at, hostTimezone)}</span>
+            ) : null}
+            {detail.started_at ? (
+              <span>Started: {formatRunTimestamp(detail.started_at, hostTimezone)}</span>
+            ) : (
+              <span>Added: {formatRunTimestamp(detail.created_at, hostTimezone)}</span>
             )}
-            {detail.posted_to_primary_chat && (
-              <span>Posted an update to your main chat</span>
-            )}
+            {detail.posted_to_primary_chat && <span>Sent to chat</span>}
           </div>
 
-          <details className="routine-card routine-instructions-disclosure">
-            <summary>
-              {detail.source === "heartbeat" ? "What triggered this check" : "Instructions"}
-            </summary>
-            <p className="routine-instructions-body">{detail.instructions_snapshot}</p>
-          </details>
-
-          <section className="routine-audit-section" aria-label="Activity transcript">
-            <h3 className="routine-section-heading">Activity</h3>
-            {detail.transcript.length === 0 ? (
-              active ? (
-                <div className="work-working-row" role="status">
-                  <span className="work-working-dots" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  Waiting for activity…
-                </div>
-              ) : (
-                <EmptyState>No steps were recorded for this run.</EmptyState>
-              )
-            ) : (
-              <div className="routine-audit-list">
-                {detail.transcript.map((entry, idx) => (
-                  <AuditEntryRow
-                    key={`${entry.kind}-${entry.created_at}-${idx}`}
-                    entry={entry}
-                    hostTimezone={hostTimezone}
-                  />
-                ))}
-                {active && (
-                  <div className="work-working-row" role="status">
-                    <span className="work-working-dots" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                    {statusLabel}…
-                  </div>
-                )}
-              </div>
-            )}
+          <section className="routine-card routine-outcome">
+            <h3>What happened</h3>
+            {notes.map((note, idx) => (
+              <article key={`${note.created_at}-${idx}`} className="routine-audit-message">
+                <Markdown>{note.content ?? ""}</Markdown>
+                <time className="routine-step-time" dateTime={note.created_at}>
+                  {formatRunTimestamp(note.created_at, hostTimezone)}
+                </time>
+              </article>
+            ))}
+            {active ? (
+              <WorkingRow>{workingLabel}</WorkingRow>
+            ) : notes.length === 0 ? (
+              <EmptyState>Nothing to report.</EmptyState>
+            ) : null}
           </section>
 
           {detail.events.length > 0 && (
-            <section className="routine-card" aria-label="Follow-up updates">
-              <h3>Follow-up updates</h3>
+            <section className="routine-card">
+              <h3>Updates</h3>
               <div className="routine-events-list">
                 {detail.events.map((ev) => (
                   <div key={ev.id} className="routine-event-row">
@@ -432,6 +327,36 @@ export default function RoutineRunView({
               </div>
             </section>
           )}
+
+          {steps.length > 0 && (
+            <section className="routine-steps">
+              <button
+                type="button"
+                className="routine-steps-toggle"
+                aria-expanded={showSteps}
+                onClick={() => setShowSteps((open) => !open)}
+              >
+                <ChevronRight
+                  size={14}
+                  className={showSteps ? "is-open" : ""}
+                  aria-hidden="true"
+                />
+                {showSteps ? "Hide steps" : showStepsLabel(steps.length)}
+              </button>
+              {showSteps && (
+                <ol className="routine-step-list">
+                  {steps.map((step, idx) => (
+                    <StepRow key={`${step.at}-${idx}`} step={step} hostTimezone={hostTimezone} />
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
+
+          <details className="routine-card routine-instructions-disclosure">
+            <summary>{detail.source === "heartbeat" ? "Why it checked in" : "Instructions"}</summary>
+            <p className="routine-instructions-body">{detail.instructions_snapshot}</p>
+          </details>
         </div>
       </div>
     </div>

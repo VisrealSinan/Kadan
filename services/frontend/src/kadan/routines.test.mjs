@@ -199,15 +199,15 @@ test("buildSchedulePayload rejects invalid inputs with plain-language messages a
   const base = routines.defaultScheduleFormState();
   assert.match(
     routines.buildSchedulePayload({ ...base, mode: "recurring", cadence: "weekly", weekdays: [] }).error,
-    /day of the week/i,
+    /at least one day/i,
   );
   assert.match(
     routines.buildSchedulePayload({ ...base, mode: "recurring", fuzzy: true, jitterMinutes: 240 }).error,
-    /1 and 180 minutes/i,
+    /1 to 180 minutes/i,
   );
   assert.match(
     routines.buildSchedulePayload({ ...base, mode: "once_timer", timerAmount: 0 }).error,
-    /whole number/i,
+    /how long to wait/i,
   );
 
   const fuzzy = {
@@ -256,12 +256,41 @@ test("formatRoutineNextRun produces plain-language relative and local labels wit
 
 test("formatPlainScheduleSummary formats schedules in plain language with zero cron syntax", () => {
   assert.equal(
-    routines.formatPlainScheduleSummary({ kind: "once_timer", duration_seconds: 1800 }),
-    "Once in 30 minutes",
+    routines.formatPlainScheduleSummary(
+      { kind: "once_timer", duration_seconds: 1800 },
+      new Date(2026, 11, 1, 15, 0).getTime(),
+    ),
+    "Once, today at 3:30 PM",
+  );
+  assert.equal(
+    routines.formatPlainScheduleSummary(
+      { kind: "once_timer", duration_seconds: 1800, run_at: new Date(2026, 11, 2, 8, 5).toISOString() },
+      new Date(2026, 11, 1, 15, 0).getTime(),
+    ),
+    "Once, tomorrow at 8:05 AM",
+  );
+  assert.equal(
+    routines.formatPlainScheduleSummary(
+      { kind: "once_exact", local_datetime: "2026-12-04T09:00" },
+      new Date(2026, 11, 1, 15, 0).getTime(),
+    ),
+    "Once, Fri, Dec 4 at 9:00 AM",
   );
   assert.equal(
     routines.formatPlainScheduleSummary({ kind: "recurring_fixed", cadence: "weekdays", time_of_day: "09:00" }),
-    "Weekdays at 9:00 AM",
+    "Every weekday at 9:00 AM",
+  );
+  assert.equal(
+    routines.formatPlainScheduleSummary({ kind: "recurring_fixed", cadence: "interval", interval_minutes: 120 }),
+    "Every 2 hours",
+  );
+  assert.equal(
+    routines.formatPlainScheduleSummary({ kind: "recurring_fuzzy", cadence: "interval", interval_minutes: 60, jitter_minutes: 5 }),
+    "About every hour",
+  );
+  assert.equal(
+    routines.formatPlainScheduleSummary({ kind: "recurring_fixed", cadence: "monthly", day_of_month: 22, time_of_day: "07:00" }),
+    "Every month on the 22nd at 7:00 AM",
   );
   assert.equal(
     routines.formatPlainScheduleSummary({
@@ -270,7 +299,7 @@ test("formatPlainScheduleSummary formats schedules in plain language with zero c
       time_of_day: "08:00",
       jitter_minutes: 10,
     }),
-    "Every day at 8:00 AM (around ±10 min)",
+    "Every day around 8:00 AM",
   );
   assert.equal(
     routines.formatPlainScheduleSummary({
@@ -450,7 +479,7 @@ test("resolveChatPetRestingMood pulses waiting when idle, and yields to active c
 
 // ── RoutineDetailView & RoutineRunView Unit Tests ────────────────────────────
 
-test("RoutineDetailView renders schedule, instructions, recent runs, Edit and Cancel routine (no Pause button)", async () => {
+test("RoutineDetailView renders schedule, instructions, past runs, Edit and Delete (no Pause button)", async () => {
   const jsx = (type, props) => ({ type, props });
   const slots = [];
   const effects = [];
@@ -521,6 +550,7 @@ test("RoutineDetailView renders schedule, instructions, recent runs, Edit and Ca
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./api": recorder.module,
     "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./sidebarLabels": loadTs("./sidebarLabels.ts", {}),
     "./RoutineForm": { default: "RoutineForm" },
     ...problemMocks,
     "./routines": apiMocks,
@@ -546,15 +576,24 @@ test("RoutineDetailView renders schedule, instructions, recent runs, Edit and Ca
   const text = textOf(tree);
   assert.ok(text.includes("Morning digest"));
   assert.ok(text.includes("Check my reminders and summarize."));
-  assert.ok(text.includes("Every day at 8:00 AM (around ±10 min)"));
-  assert.ok(text.includes("Only when idle"));
+  assert.ok(text.includes("Every day around 8:00 AM"));
+  assert.ok(text.includes("Next run: In about 30 min"));
+  assert.equal(text.includes("~"), false);
+  assert.ok(text.includes("Waits until you're not chatting."));
+  assert.ok(text.includes("Past runs"));
   assert.ok(text.includes("Edit"));
-  assert.ok(text.includes("Cancel routine"));
+  assert.equal(text.includes("Cancel"), false, "Deleting must never be called Cancel");
   assert.equal(text.includes("Pause"), false, "Routines must never expose a Pause button");
 
   const runRow = elements(tree).find(n => n.props?.className?.includes?.("routine-history-row"));
   runRow.props.onClick();
   assert.deepEqual(openedRuns, ["run-9"]);
+
+  elements(tree).find(n => n.type === "button" && textOf(n).includes("Delete")).props.onClick();
+  const dialog = elements(render()).find(n => n.type === "ConfirmDialog");
+  assert.equal(dialog.props.title, 'Delete "Morning digest"?');
+  assert.equal(dialog.props.message, "It won't run again. This can't be undone.");
+  assert.equal(dialog.props.confirm, "Delete");
 });
 
 test("RoutineRunView renders audit transcript, View in chat, routine link, and auto-acknowledges unread failed runs", async () => {
@@ -688,15 +727,25 @@ test("RoutineRunView renders audit transcript, View in chat, routine link, and a
   assert.ok(text.includes("Morning digest"));
   assert.ok(text.includes("Failed"));
   assert.ok(text.includes("View in chat"));
-  assert.ok(text.includes("Scheduled routine"));
-  assert.ok(text.includes("Used Read memory"));
-  assert.ok(text.includes("Read memory ran into a problem"));
+  assert.ok(text.includes("Open routine"));
+  assert.ok(text.includes("This run didn't finish."));
+  assert.ok(text.includes("What happened"));
+  assert.ok(text.includes("Checking your reminders now."));
   assert.ok(text.includes("Background check completed."));
+  assert.ok(text.includes("Task update"));
+  assert.ok(text.includes("Show 1 step"));
+  assert.equal(text.includes("Read memory"), false, "steps stay hidden until Show steps");
+  assert.equal(text.includes('"query"'), false, "no raw JSON by default");
 
   nodes.find(n => n.props?.className === "routine-source-link").props.onClick();
   assert.deepEqual(openedRoutines, ["r1"]);
   nodes.find(n => n.type === "button" && textOf(n).includes("View in chat")).props.onClick();
   assert.equal(openedChat, 1);
+
+  nodes.find(n => n.type === "button" && textOf(n).includes("Show 1 step")).props.onClick();
+  const opened = render();
+  assert.ok(textOf(opened).includes("Read memory · Didn't work"));
+  assert.ok(textOf(opened).includes("Hide steps"));
 });
 
 test("RoutineForm submits plain-language recurring_fuzzy schedule with optional title and only_when_idle", async () => {
@@ -733,14 +782,15 @@ test("RoutineForm submits plain-language recurring_fuzzy schedule with optional 
   findTextarea(tree).props.onChange({ target: { value: "Summarize my day every evening" } });
   tree = render();
 
-  // Enable "Around this time" fuzzy checkbox (first checkbox) and "Only run when nothing else is busy" (second).
+  // Turn on "Vary the time a little" (first checkbox) and "Wait until I'm not chatting" (second).
   const checkboxes = elements(tree).filter(n => n.type === "input" && n.props?.type === "checkbox");
   assert.equal(checkboxes.length, 2);
   checkboxes[0].props.onChange({ target: { checked: true } });
   checkboxes[1].props.onChange({ target: { checked: true } });
   tree = render();
 
-  assert.ok(textOf(tree).includes("±10 min"));
+  assert.ok(textOf(tree).includes("Every day around 9:00 AM"));
+  assert.ok(textOf(tree).includes("More options"));
   const form = elements(tree).find(n => n.type === "form");
   await form.props.onSubmit({ preventDefault() {} });
 
@@ -759,7 +809,7 @@ test("RoutineForm submits plain-language recurring_fuzzy schedule with optional 
   });
 });
 
-test("RoutineDetailView shows a plain-language reload prompt on 409 version conflict", async () => {
+test("RoutineDetailView reloads the routine on a 409 version conflict and asks to check it", async () => {
   const jsx = (type, props) => ({ type, props });
   const slots = [];
   const effects = [];
@@ -819,6 +869,7 @@ test("RoutineDetailView shows a plain-language reload prompt on 409 version conf
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./api": recorder.module,
     "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./sidebarLabels": loadTs("./sidebarLabels.ts", {}),
     "./RoutineForm": { default: "RoutineForm" },
     ...problemMocks,
     "./routines": apiMocks,
@@ -852,14 +903,15 @@ test("RoutineDetailView shows a plain-language reload prompt on 409 version conf
   });
   tree = render();
 
-  const text = textOf(tree);
-  assert.ok(text.includes("This routine changed somewhere else."));
-  const reloadBtn = elements(tree).find(n => n.type === "button" && textOf(n).includes("Reload routine"));
-  assert.ok(reloadBtn);
-  reloadBtn.props.onClick();
-  render();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(loads, 2);
+  tree = render();
+  assert.equal(loads, 2, "the latest version loads without a button");
+  const text = textOf(tree);
+  assert.ok(text.includes("This routine changed while you were editing. Check it and save again."));
+  assert.equal(text.includes("Reload"), false);
+  const reloadedForm = elements(tree).find(n => n.type === "RoutineForm");
+  assert.ok(reloadedForm, "stays in the editor");
+  assert.equal(reloadedForm.props.initialInstructions, "Summarize today.");
 });
 
 test("mergeSettledRunsRefresh preserves older pages loaded via Show more across background refreshes and resets on explicit reset", () => {
@@ -1065,11 +1117,12 @@ test("RoutineRunView keeps live polling with retry on transient errors while a r
   assert.equal(timers.length, 0);
 });
 
-test("RoutineDetailView surfaces inline reload error and clears detail on 404 after 409 conflict", async () => {
+test("RoutineDetailView surfaces inline reload error and offers Back to routines on 404 after 409 conflict", async () => {
   const jsx = (type, props) => ({ type, props });
   const slots = [];
   const effects = [];
   let cursor = 0;
+  let left = 0;
 
   const baseDetail = {
     routine: {
@@ -1130,6 +1183,7 @@ test("RoutineDetailView surfaces inline reload error and clears detail on 404 af
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./api": recorder.module,
     "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./sidebarLabels": loadTs("./sidebarLabels.ts", {}),
     "./RoutineForm": { default: "RoutineForm" },
     ...problemMocks,
     "./routines": apiMocks,
@@ -1142,7 +1196,7 @@ test("RoutineDetailView surfaces inline reload error and clears detail on 404 af
       routineId: "r1",
       onOpenRun() {},
       onChanged() {},
-      onCancelled() {},
+      onCancelled: () => { left++; },
     });
     effects.splice(0).forEach(fn => fn());
     return tree;
@@ -1161,9 +1215,7 @@ test("RoutineDetailView surfaces inline reload error and clears detail on 404 af
   });
   tree = render();
 
-  // First reload hits a transient error: detail remains visible AND inline error is shown!
-  elements(tree).find(n => n.type === "button" && textOf(n).includes("Reload routine")).props.onClick();
-  render();
+  // The automatic reload hits a transient error: detail remains visible AND inline error is shown!
   await new Promise(resolve => setImmediate(resolve));
   tree = render();
   assert.ok(textOf(tree).includes("Storage temporarily busy"), "reload error must be visible even when detail exists");
@@ -1176,6 +1228,11 @@ test("RoutineDetailView surfaces inline reload error and clears detail on 404 af
   assert.ok(textOf(tree).includes("Can't open this routine"));
   assert.ok(textOf(tree).includes("Can't find this routine."));
   assert.ok(textOf(tree).includes("That routine could not be found."), "the original text stays under Details");
+  assert.equal(elements(tree).some(n => n.type === "button" && textOf(n) === "Try again"), false);
+  const back = elements(tree).find(n => n.type === "button" && textOf(n) === "Back to routines");
+  assert.ok(back);
+  back.props.onClick();
+  assert.equal(left, 1);
 });
 
 test("RoutineForm allows clearing and re-typing numeric inputs without snapping back", async () => {
@@ -1209,15 +1266,14 @@ test("RoutineForm allows clearing and re-typing numeric inputs without snapping 
 
   let tree = render();
   elements(tree).find(n => n.type === "textarea").props.onChange({ target: { value: "Check timer" } });
-  // Switch to Once -> Timer.
-  elements(tree).find(n => n.type === "button" && textOf(n).includes("Once")).props.onClick();
-  tree = render();
-  elements(tree).find(n => n.type === "button" && textOf(n).includes("Timer")).props.onClick();
+  // Choose "Once, after a wait" in the one When list.
+  const findWhen = root => elements(root).find(n => n.type === "select" && n.props?.id === "routine-when");
+  findWhen(tree).props.onChange({ target: { value: "once_timer" } });
   tree = render();
 
   // Clear timer input completely — must stay "" and NOT snap back to "1".
   const findTimerInput = root =>
-    elements(root).find(n => n.type === "input" && n.props?.["aria-label"] === "Timer duration");
+    elements(root).find(n => n.type === "input" && n.props?.["aria-label"] === "How long to wait");
   findTimerInput(tree).props.onChange({ target: { value: "" } });
   tree = render();
   assert.equal(findTimerInput(tree).props.value, "");
@@ -1226,7 +1282,7 @@ test("RoutineForm allows clearing and re-typing numeric inputs without snapping 
   await elements(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {} });
   tree = render();
   assert.equal(submitted.length, 0);
-  assert.ok(textOf(tree).includes("Enter a whole number"));
+  assert.ok(textOf(tree).includes("Enter how long to wait."));
 
   // Typing "15" works cleanly and submits duration_seconds: 900.
   findTimerInput(tree).props.onChange({ target: { value: "15" } });
@@ -1236,15 +1292,15 @@ test("RoutineForm allows clearing and re-typing numeric inputs without snapping 
   assert.equal(submitted.length, 1);
   assert.deepEqual(submitted[0].schedule, { kind: "once_timer", duration_seconds: 900 });
 
-  // Switch to Repeating + Around this time -> clear jitterMinutes to "" and re-type "20".
-  elements(tree).find(n => n.type === "button" && textOf(n).includes("Repeating")).props.onClick();
+  // Switch to Every day + Vary the time a little -> clear jitterMinutes to "" and re-type "20".
+  findWhen(tree).props.onChange({ target: { value: "daily" } });
   tree = render();
   const fuzzyCheck = elements(tree).filter(n => n.type === "input" && n.props?.type === "checkbox")[0];
   fuzzyCheck.props.onChange({ target: { checked: true } });
   tree = render();
 
   const findJitterInput = root =>
-    elements(root).find(n => n.type === "input" && n.props?.["aria-label"] === "Around this time window in minutes");
+    elements(root).find(n => n.type === "input" && n.props?.["aria-label"] === "Minutes to vary by");
   findJitterInput(tree).props.onChange({ target: { value: "" } });
   tree = render();
   assert.equal(findJitterInput(tree).props.value, "");
@@ -1258,3 +1314,68 @@ test("RoutineForm allows clearing and re-typing numeric inputs without snapping 
   assert.equal(submitted[1].schedule.jitter_minutes, 20);
 });
 
+
+test("the When list maps to and from the schedule form", () => {
+  const base = routines.defaultScheduleFormState(new Date("2026-11-29T12:00:00Z"));
+  assert.equal(routines.routineWhen(base), "daily");
+  assert.deepEqual(
+    plain(routines.ROUTINE_WHEN_OPTIONS.map(o => o.label)),
+    ["Every day", "Every weekday", "Every week", "Every month", "Every few hours", "Once, on a date", "Once, after a wait"],
+  );
+  const timer = routines.withRoutineWhen(base, "once_timer");
+  assert.equal(timer.mode, "once_timer");
+  assert.equal(routines.routineWhen(timer), "once_timer");
+  const weekly = routines.withRoutineWhen(timer, "weekly");
+  assert.equal(weekly.mode, "recurring");
+  assert.equal(weekly.cadence, "weekly");
+  assert.equal(routines.routineWhen(weekly), "weekly");
+  for (const option of routines.ROUTINE_WHEN_OPTIONS) {
+    assert.equal(routines.routineWhen(routines.withRoutineWhen(base, option.value)), option.value);
+  }
+});
+
+test("routineRunSteps joins each action with its result and routineRunNotes keeps the agent's notes", () => {
+  const entry = (kind, extra) => ({
+    kind,
+    created_at: "2026-11-29T13:00:00Z",
+    content: null,
+    attachment_ids: [],
+    call_id: null,
+    tool: null,
+    arguments: null,
+    name: null,
+    data: null,
+    ...extra,
+  });
+  const transcript = [
+    entry("assistant", { content: "Looking now." }),
+    entry("assistant", { content: "   " }),
+    entry("tool_call", { call_id: "a", tool: "read_memory", arguments: { query: "x" } }),
+    entry("tool_result", { call_id: "a", tool: "read_memory", data: { ok: true, items: [] } }),
+    entry("tool_call", { call_id: "b", tool: "send.message", arguments: {} }),
+    entry("tool_result", { call_id: "b", tool: "send.message", data: { error: "offline" } }),
+    entry("event", { content: "Task finished", data: { id: 1 } }),
+    entry("observation", { name: "page_seen" }),
+  ];
+  assert.deepEqual(plain(routines.routineRunNotes(transcript).map(n => n.content)), ["Looking now."]);
+  const steps = plain(routines.routineRunSteps(transcript));
+  assert.deepEqual(steps.map(s => [s.label, s.failed]), [
+    ["Read memory", false],
+    ["Send message", true],
+    ["Task finished", false],
+    ["Page seen", false],
+  ]);
+  assert.ok(steps[0].detail.includes('"query"') && steps[0].detail.includes('"items"'));
+  assert.equal(steps[1].detail, '{\n  "error": "offline"\n}');
+  assert.equal(steps[3].detail, "");
+  assert.equal(routines.showStepsLabel(1), "Show 1 step");
+  assert.equal(routines.showStepsLabel(4), "Show 4 steps");
+});
+
+test("run and source labels use plain words", () => {
+  assert.equal(routines.routineRunStatusLabel("queued"), "Waiting to start");
+  assert.equal(routines.routineRunStatusLabel("cancelled"), "Stopped");
+  assert.equal(routines.routineSourceLabel("heartbeat"), "Automatic check-in");
+  assert.equal(routines.routineSourceLabel("routine"), "Routine");
+  assert.equal(routines.routineEventKindLabel("group_chat"), "Group Chat update");
+});
