@@ -78,6 +78,17 @@ export class ChatAttachments {
     this.publish();
     for (const item of added) this.enqueue(item.id, false);
   }
+  /** Puts files that already uploaded back on the draft, for example when an unsent message is edited. */
+  restore(items: readonly { id: string; name: string; size: number }[]) {
+    const fresh = items.filter(item => !this.entries.some(entry => entry.id === item.id));
+    if (!fresh.length) return;
+    if (this.entries.length + fresh.length > MAX_ATTACHMENTS) throw new PlainError("Attach up to 10 files per message.");
+    if ([...this.entries, ...fresh].reduce((total, item) => total + item.size, 0) > MAX_ATTACHMENT_BYTES) {
+      throw new PlainError("Attach up to 100 MB per message.");
+    }
+    this.entries = [...this.entries, ...fresh.map(({ id, name, size }) => ({ id, name, size, status: "ready" as const }))];
+    this.publish();
+  }
   remove(id: string) { this.removeMany([id]); }
   removeMany(ids: readonly string[]) {
     this.entries = this.entries.filter(item => !ids.includes(item.id));

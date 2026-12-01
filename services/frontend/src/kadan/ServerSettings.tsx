@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Laptop, Plug, Server, Trash2 } from "lucide-react";
+import { ChevronDown, Laptop, Monitor } from "lucide-react";
 import {
   getDesktopServerConfig,
   saveDesktopServerConfig,
@@ -11,15 +11,14 @@ import {
 } from "./desktop";
 import ConfirmDialog from "./ConfirmDialog";
 import ProblemMessage from "./ProblemMessage";
-import { cantConnect, retryable } from "./problem";
+import { retryable } from "./problem";
+import { CANT_REACH, checkSummary, connectToComputer, findSaved, normalizeAddress, runLocationLabel } from "./runLocation";
+import { Button, Notice } from "./ui";
 
-/** What the sidebar shows for where Kadan runs. */
-export function runLocationLabel(config: Pick<DesktopServerConfig, "mode" | "active_host">): string {
-  return config.mode === "connect" ? config.active_host : "This computer";
-}
+export { runLocationLabel };
 
 interface Props {
-  onConnected: (host: string) => void;
+  onConnected: (label: string) => void;
   onClose: () => void;
 }
 
@@ -34,6 +33,7 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
   const [testResult, setTestResult] = useState<ServerTestResult | null>(null);
   const [error, setError] = useState<unknown>("");
   const [confirmRemove, setConfirmRemove] = useState<SavedServer | null>(null);
+  const [openSaved, setOpenSaved] = useState<string | null>(null);
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -49,71 +49,54 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
     })();
   }, []);
 
-  async function runTest(targetHost = host) {
-    const trimmed = targetHost.trim();
-    if (!trimmed) return;
+  const saved = config?.saved_servers ?? [];
+  const picked = findSaved(saved, host);
+
+  function pickAddress(value: string) {
+    setHost(value);
+    setTestResult(null);
+    setError("");
+  }
+
+  async function runTest() {
+    const address = normalizeAddress(host);
+    if (!address) return;
     setTesting(true);
     setError("");
     setTestResult(null);
     try {
-      const result = await testDesktopServerConnection(trimmed);
+      const result = await testDesktopServerConnection(address);
       if (result.ok) setTestResult(result);
-      else setError(retryable({ message: cantConnect("that computer"), detail: result.message }, () => void runTest(trimmed)));
+      else setError(retryable({ message: CANT_REACH, detail: result.message }, () => void runTest()));
     } catch (err) {
-      setError(retryable(err, () => void runTest(trimmed)));
+      setError(retryable(err, () => void runTest()));
     } finally {
       setTesting(false);
     }
   }
 
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    if (mode === "host") {
-      setSaving(true);
-      setError("");
-      try {
-        const saved = await saveDesktopServerConfig({
-          mode: "host",
-          active_host: config?.active_host ?? "http://127.0.0.1:8000",
-          saved_servers: config?.saved_servers ?? [],
-        });
-        onConnected(runLocationLabel(saved));
-        onClose();
-      } catch (err) {
-        setError(err);
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-    const trimmed = host.trim().replace(/\/+$/, "");
-    if (!trimmed) {
-      setError("Enter the address shown in Kadan on the other computer, like http://192.168.1.50:8000.");
-      return;
-    }
+  async function apply() {
     setSaving(true);
     setError("");
     try {
-      const existing = config?.saved_servers ?? [];
-      const alreadySaved = existing.some((s) => s.host === trimmed);
-      const nextSaved: SavedServer[] = alreadySaved
-        ? existing
-        : [
-            ...existing,
-            {
-              id: `srv-${Date.now()}`,
-              label: label.trim() || trimmed.replace(/^https?:\/\//, ""),
-              host: trimmed,
-            },
-          ];
-      const saved = await saveDesktopServerConfig({
-        mode: "connect",
-        active_host: trimmed,
-        saved_servers: nextSaved,
-      });
-      setConfig(saved);
+      let next: DesktopServerConfig;
+      if (mode === "host") {
+        next = await saveDesktopServerConfig({
+          mode: "host",
+          active_host: config?.active_host ?? "http://127.0.0.1:8000",
+          saved_servers: saved,
+        });
+      } else {
+        const outcome = await connectToComputer(host, label, saved);
+        if (!outcome.ok) {
+          setError(outcome.problem.detail ? retryable(outcome.problem, () => void apply()) : outcome.problem);
+          return;
+        }
+        next = outcome.config;
+      }
+      setConfig(next);
       setLabel("");
-      onConnected(runLocationLabel(saved));
+      onConnected(runLocationLabel(next));
       onClose();
     } catch (err) {
       setError(err);
@@ -124,17 +107,12 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
 
   async function removeSaved(id: string) {
     if (!config) return;
-    const nextSaved = config.saved_servers.filter((s) => s.id !== id);
-    try {
-      const saved = await saveDesktopServerConfig({
-        mode: config.mode,
-        active_host: config.active_host,
-        saved_servers: nextSaved,
-      });
-      setConfig(saved);
-    } catch (err) {
-      setError(err);
-    }
+    const next = await saveDesktopServerConfig({
+      mode: config.mode,
+      active_host: config.active_host,
+      saved_servers: config.saved_servers.filter((item) => item.id !== id),
+    });
+    setConfig(next);
   }
 
   return (
@@ -147,134 +125,126 @@ export default function ServerSettings({ onConnected, onClose }: Props) {
         onClose();
       }}
     >
-      <form onSubmit={save}>
-        <h2 id="server-settings-title">Where Kadan runs</h2>
+      <form onSubmit={(event) => { event.preventDefault(); void apply(); }}>
+        <h2 id="server-settings-title">Where should Kadan run?</h2>
         <fieldset className="run-mode" disabled={saving}>
-          <legend className="sr-only">Where Kadan runs</legend>
+          <legend className="sr-only">Where should Kadan run?</legend>
           <label className={mode === "host" ? "selected" : ""}>
-            <input type="radio" name="run-mode" checked={mode === "host"} onChange={() => setMode("host")} />
+            <input type="radio" name="run-mode" checked={mode === "host"} onChange={() => { setMode("host"); setError(""); }} />
             <Laptop size={18} aria-hidden="true" />
             <span>
               <strong>This computer</strong>
-              <small>Kadan runs here, including its AI models. Best if this computer has a good graphics card.</small>
+              <small>Kadan and its AI models run here. A fast graphics card helps.</small>
             </span>
           </label>
           <label className={mode === "connect" ? "selected" : ""}>
-            <input type="radio" name="run-mode" checked={mode === "connect"} onChange={() => setMode("connect")} />
-            <Server size={18} aria-hidden="true" />
+            <input type="radio" name="run-mode" checked={mode === "connect"} onChange={() => { setMode("connect"); setError(""); }} />
+            <Monitor size={18} aria-hidden="true" />
             <span>
               <strong>Another computer</strong>
-              <small>Use Kadan running on another computer, like a home server. This computer does no heavy work.</small>
+              <small>Use Kadan already running on another computer.</small>
             </span>
           </label>
         </fieldset>
-        {mode === "connect" && (<>
-        <p className="field-hint">
-          On the other computer, open Kadan Server → Settings and copy its address (for example{" "}
-          <code>http://192.168.1.50:8000</code>).
-        </p>
 
-        <label>
-          Server address
-          <input
-            autoFocus
-            required
-            placeholder="http://192.168.1.50:8000"
-            value={host}
-            disabled={saving}
-            onChange={(event) => {
-              setHost(event.target.value);
-              setTestResult(null);
-            }}
-          />
-        </label>
+        {mode === "connect" && (
+          <>
+            {saved.length > 0 && (
+              <div className="saved-servers">
+                <span className="panel-label">Saved computers</span>
+                <ul>
+                  {saved.map((item) => {
+                    const open = openSaved === item.id;
+                    return (
+                      <li key={item.id} className={picked?.id === item.id ? "active" : ""}>
+                        <div className="saved-server-row">
+                          <button
+                            type="button"
+                            className="saved-server-pick"
+                            aria-pressed={picked?.id === item.id}
+                            disabled={saving}
+                            onClick={() => pickAddress(item.host)}
+                          >
+                            {item.label}
+                          </button>
+                          <button
+                            type="button"
+                            className={`icon saved-server-toggle${open ? " open" : ""}`}
+                            aria-expanded={open}
+                            aria-label={`Show details for ${item.label}`}
+                            title="Details"
+                            onClick={() => setOpenSaved(open ? null : item.id)}
+                          >
+                            <ChevronDown size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                        {open && (
+                          <div className="saved-server-details">
+                            <code>{item.host}</code>
+                            <Button disabled={saving} onClick={() => setConfirmRemove(item)}>Remove</Button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
 
-        <label>
-          Friendly name (optional)
-          <input
-            placeholder="Home GPU PC"
-            value={label}
-            disabled={saving}
-            onChange={(event) => setLabel(event.target.value)}
-          />
-        </label>
+            <label>
+              Address from the other computer
+              <input
+                autoFocus
+                required
+                value={host}
+                disabled={saving}
+                onChange={(event) => pickAddress(event.target.value)}
+              />
+              <small className="field-hint">
+                On the other computer, open Kadan and go to <strong>Settings → Access from other devices</strong>. Copy the
+                address shown there.
+              </small>
+            </label>
 
-        {testResult?.ok && (
-          <p className="server-test-ok" role="status">
-            <CheckCircle2 size={15} />
-            <span>
-              Connected.
-              {testResult.ok && testResult.version ? ` (v${testResult.version})` : ""}
-              {testResult.ok && typeof testResult.latency_ms === "number"
-                ? ` · ${testResult.latency_ms} ms`
-                : ""}
-            </span>
-          </p>
+            {!picked && (
+              <label>
+                Computer name (optional)
+                <input
+                  placeholder="Living room computer"
+                  value={label}
+                  disabled={saving}
+                  onChange={(event) => setLabel(event.target.value)}
+                />
+              </label>
+            )}
+          </>
         )}
 
-        <ProblemMessage error={error} />
+        <ProblemMessage error={error} about={{ destination: "that computer" }} />
 
-        {config && config.saved_servers.length > 0 && (
-          <div className="saved-servers">
-            <span className="panel-label">Saved servers</span>
-            <ul>
-              {config.saved_servers.map((server) => (
-                <li
-                  key={server.id}
-                  className={server.host === host.trim() ? "active" : ""}
-                >
-                  <button
-                    type="button"
-                    className="saved-server-pick"
-                    onClick={() => {
-                      setHost(server.host);
-                      setTestResult(null);
-                    }}
-                  >
-                    <strong>{server.label}</strong>
-                    <code>{server.host}</code>
-                  </button>
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label={`Remove ${server.label}`}
-                    onClick={() => setConfirmRemove(server)}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
+        {mode === "connect" && (
+          <details className="server-settings-details">
+            <summary>Details</summary>
+            <div className="server-settings-details-body">
+              <Button disabled={saving || !host.trim()} busy={testing} onClick={() => void runTest()}>
+                Check connection
+              </Button>
+              {testResult?.ok && <Notice tone="success">{checkSummary(testResult)}</Notice>}
+            </div>
+          </details>
         )}
-
-        </>)}
-        {mode === "host" && <ProblemMessage error={error} />}
 
         <div className="form-actions">
-          {mode === "connect" && (
-            <button
-              type="button"
-              disabled={testing || saving || !host.trim()}
-              onClick={() => void runTest()}
-            >
-              <Plug size={15} />
-              {testing ? "Testing…" : "Test connection"}
-            </button>
-          )}
-          <span style={{ flex: 1 }} />
-          <button type="button" disabled={saving} onClick={onClose}>
-            Cancel
-          </button>
-          <button className="primary" disabled={saving || (mode === "connect" && !host.trim())}>
-            {saving ? "Saving…" : mode === "host" ? "Run Kadan here" : "Connect"}
-          </button>
+          <Button disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" busy={saving} disabled={mode === "connect" && !host.trim()}>
+            {mode === "host" ? "Run Kadan here" : "Connect"}
+          </Button>
         </div>
       </form>
       {confirmRemove && (
         <ConfirmDialog
           title={`Remove "${confirmRemove.label}"?`}
-          message="This only takes it off your saved list."
+          message="It comes off your saved list, and you can still connect with its address."
           confirm="Remove"
           onConfirm={() => removeSaved(confirmRemove.id)}
           onClose={() => setConfirmRemove(null)}
