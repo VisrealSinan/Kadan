@@ -708,10 +708,11 @@ export function formatPlainScheduleSummary(schedule: RoutineSchedule, now = Date
   if (schedule.cadence === "daily") return `Every day ${at}`;
   if (schedule.cadence === "weekdays") return `Every weekday ${at}`;
   if (schedule.cadence === "weekly") {
-    const days = (schedule.weekdays ?? [])
+    const names = (schedule.weekdays ?? [])
       .map((day) => WEEKDAY_CHIPS[day]?.short)
-      .filter(Boolean)
-      .join(", ");
+      .filter(Boolean);
+    const days =
+      names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
     return `Every ${days || "week"} ${at}`;
   }
   return `Every month on the ${ordinal(schedule.day_of_month ?? 1)} ${at}`;
@@ -882,12 +883,12 @@ export function buildSchedulePayload(
 
   if (form.mode === "once_timer") {
     if (!Number.isInteger(form.timerAmount) || form.timerAmount < 1) {
-      return { error: "Enter how long to wait." };
+      return { error: "Enter a whole number of minutes or hours." };
     }
     const durationSeconds =
       form.timerUnit === "hours" ? form.timerAmount * 3600 : form.timerAmount * 60;
     if (durationSeconds < 1 || durationSeconds > MAX_TIMER_SECONDS) {
-      return { error: "Choose a wait of up to one year." };
+      return { error: "Choose a wait of one year or less." };
     }
     const schedule: OnceTimerSchedule = {
       kind: "once_timer",
@@ -908,12 +909,12 @@ export function buildSchedulePayload(
 
   if (form.cadence === "interval") {
     if (!Number.isInteger(form.intervalAmount) || form.intervalAmount < 1) {
-      return { error: "Enter how often it should run." };
+      return { error: "Enter the time between runs." };
     }
     const intervalMinutes =
       form.intervalUnit === "hours" ? form.intervalAmount * 60 : form.intervalAmount;
     if (intervalMinutes < 1 || intervalMinutes > MAX_INTERVAL_MINUTES) {
-      return { error: "Choose between 1 minute and 30 days." };
+      return { error: "Choose a time between runs from 1 minute to 30 days." };
     }
     if (form.fuzzy) {
       const schedule: RecurringFuzzySchedule = {

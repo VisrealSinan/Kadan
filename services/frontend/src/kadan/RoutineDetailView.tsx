@@ -204,7 +204,7 @@ export default function RoutineDetailView({
               <h3>Edit routine</h3>
               {conflict && (
                 <Notice tone="warning">
-                  This routine changed while you were editing. Check it and save again.
+                  This routine changed while you were editing. Check the latest version and save again.
                 </Notice>
               )}
               <RoutineForm
@@ -238,7 +238,11 @@ export default function RoutineDetailView({
                     </div>
                   </div>
                   {routine.only_when_idle && (
-                    <p className="routine-idle-note">Waits until you're not chatting.</p>
+                    <p className="routine-idle-note">
+                      {recurring
+                        ? "Skips a run while you're chatting or a task is running."
+                        : "Waits while you're chatting or a task is running."}
+                    </p>
                   )}
                 </div>
               </section>
@@ -251,7 +255,7 @@ export default function RoutineDetailView({
               <section className="routine-card">
                 <h3>Past runs</h3>
                 {pastRuns.length === 0 ? (
-                  <EmptyState>No runs yet.</EmptyState>
+                  <EmptyState>No past runs yet.</EmptyState>
                 ) : (
                   <div className="routine-history-list">
                     {pastRuns.map((run) => {

@@ -113,7 +113,7 @@ export default function RoutineForm({
     event.preventDefault();
     if (busy) return;
     if (!instructions.trim()) {
-      setValidationError("Say what it should do.");
+      setValidationError("Enter instructions.");
       return;
     }
     const result = buildSchedulePayload(schedule, hostTimezone);
@@ -144,7 +144,7 @@ export default function RoutineForm({
           rows={4}
           value={instructions}
           disabled={busy}
-          placeholder="For example: Check my notes each morning and tell me anything urgent."
+          placeholder="For example: Check my notes each morning and tell me about anything urgent."
           onChange={(event) => {
             setInstructions(event.target.value);
             if (validationError) setValidationError("");
@@ -208,7 +208,7 @@ export default function RoutineForm({
               <div className="routine-amount-pair">
                 <input
                   type="number"
-                  aria-label="How often"
+                  aria-label="Time between runs"
                   min={1}
                   max={schedule.intervalUnit === "hours" ? 720 : 43200}
                   step={1}
@@ -255,11 +255,11 @@ export default function RoutineForm({
         </div>
 
         {when === "monthly" && schedule.dayOfMonth > 28 && (
-          <p className="routine-hint">Shorter months use their last day.</p>
+          <p className="routine-hint">In shorter months, it runs on the last day.</p>
         )}
 
         {when === "weekly" && (
-          <div className="choice" role="group" aria-label="Days">
+          <div className="choice" role="group" aria-label="Days of the week">
             {WEEKDAY_CHIPS.map((chip) => {
               const selected = schedule.weekdays.includes(chip.day);
               return (
@@ -297,7 +297,7 @@ export default function RoutineForm({
               maxLength={500}
               value={title}
               disabled={busy}
-              placeholder="Named for you if left blank"
+              placeholder="Leave blank to name it automatically"
               onChange={(event) => setTitle(event.target.value)}
             />
           </div>
@@ -341,7 +341,10 @@ export default function RoutineForm({
             />
             <span>
               <strong>Wait until I'm not chatting</strong>
-              <small>Also waits for tasks to finish. A repeating routine skips that time.</small>
+              <small>
+                If you're chatting or a task is running, a one-time routine waits. A repeating
+                routine skips that run.
+              </small>
             </span>
           </label>
         </div>
@@ -353,7 +356,7 @@ export default function RoutineForm({
             Cancel
           </Button>
         )}
-        <Button variant="primary" type="submit" busy={busy} disabled={!instructions.trim()}>
+        <Button variant="primary" type="submit" busy={busy} busyLabel="Saving…" disabled={!instructions.trim()}>
           {submitLabel}
         </Button>
       </div>

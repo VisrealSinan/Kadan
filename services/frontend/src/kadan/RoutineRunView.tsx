@@ -54,7 +54,7 @@ function StepRow({ step, hostTimezone }: { step: RoutineRunStep; hostTimezone?: 
         )}
         <span className="routine-step-label">
           {step.label}
-          {step.failed ? " · Didn't work" : ""}
+          {step.failed ? " · Failed" : ""}
         </span>
         <time className="routine-step-time" dateTime={step.at}>
           {formatRunTimestamp(step.at, hostTimezone)}
@@ -287,7 +287,7 @@ export default function RoutineRunView({
             {detail.started_at ? (
               <span>Started: {formatRunTimestamp(detail.started_at, hostTimezone)}</span>
             ) : (
-              <span>Added: {formatRunTimestamp(detail.created_at, hostTimezone)}</span>
+              <span>Waiting since: {formatRunTimestamp(detail.created_at, hostTimezone)}</span>
             )}
             {detail.posted_to_primary_chat && <span>Sent to chat</span>}
           </div>
@@ -305,7 +305,7 @@ export default function RoutineRunView({
             {active ? (
               <WorkingRow>{workingLabel}</WorkingRow>
             ) : notes.length === 0 ? (
-              <EmptyState>Nothing to report.</EmptyState>
+              <EmptyState>No notes for this run.</EmptyState>
             ) : null}
           </section>
 
@@ -354,7 +354,7 @@ export default function RoutineRunView({
           )}
 
           <details className="routine-card routine-instructions-disclosure">
-            <summary>{detail.source === "heartbeat" ? "Why it checked in" : "Instructions"}</summary>
+            <summary>{detail.source === "heartbeat" ? "Why the agent checked in" : "Instructions"}</summary>
             <p className="routine-instructions-body">{detail.instructions_snapshot}</p>
           </details>
         </div>

@@ -207,7 +207,7 @@ test("buildSchedulePayload rejects invalid inputs with plain-language messages a
   );
   assert.match(
     routines.buildSchedulePayload({ ...base, mode: "once_timer", timerAmount: 0 }).error,
-    /how long to wait/i,
+    /whole number/i,
   );
 
   const fuzzy = {
@@ -308,7 +308,7 @@ test("formatPlainScheduleSummary formats schedules in plain language with zero c
       time_of_day: "14:15",
       weekdays: [0, 4],
     }),
-    "Every Mon, Fri at 2:15 PM",
+    "Every Mon and Fri at 2:15 PM",
   );
 });
 
@@ -579,7 +579,7 @@ test("RoutineDetailView renders schedule, instructions, past runs, Edit and Dele
   assert.ok(text.includes("Every day around 8:00 AM"));
   assert.ok(text.includes("Next run: In about 30 min"));
   assert.equal(text.includes("~"), false);
-  assert.ok(text.includes("Waits until you're not chatting."));
+  assert.ok(text.includes("Skips a run while you're chatting or a task is running."));
   assert.ok(text.includes("Past runs"));
   assert.ok(text.includes("Edit"));
   assert.equal(text.includes("Cancel"), false, "Deleting must never be called Cancel");
@@ -744,7 +744,7 @@ test("RoutineRunView renders audit transcript, View in chat, routine link, and a
 
   nodes.find(n => n.type === "button" && textOf(n).includes("Show 1 step")).props.onClick();
   const opened = render();
-  assert.ok(textOf(opened).includes("Read memory · Didn't work"));
+  assert.ok(textOf(opened).includes("Read memory · Failed"));
   assert.ok(textOf(opened).includes("Hide steps"));
 });
 
@@ -907,7 +907,7 @@ test("RoutineDetailView reloads the routine on a 409 version conflict and asks t
   tree = render();
   assert.equal(loads, 2, "the latest version loads without a button");
   const text = textOf(tree);
-  assert.ok(text.includes("This routine changed while you were editing. Check it and save again."));
+  assert.ok(text.includes("This routine changed while you were editing. Check the latest version and save again."));
   assert.equal(text.includes("Reload"), false);
   const reloadedForm = elements(tree).find(n => n.type === "RoutineForm");
   assert.ok(reloadedForm, "stays in the editor");
@@ -1282,7 +1282,7 @@ test("RoutineForm allows clearing and re-typing numeric inputs without snapping 
   await elements(tree).find(n => n.type === "form").props.onSubmit({ preventDefault() {} });
   tree = render();
   assert.equal(submitted.length, 0);
-  assert.ok(textOf(tree).includes("Enter how long to wait."));
+  assert.ok(textOf(tree).includes("Enter a whole number of minutes or hours."));
 
   // Typing "15" works cleanly and submits duration_seconds: 900.
   findTimerInput(tree).props.onChange({ target: { value: "15" } });
