@@ -6,6 +6,8 @@ import { settingsHash, type SettingsSectionId } from "../kadan/settings/sections
  */
 export const MOVED_TO_SETTINGS: Readonly<Record<string, SettingsSectionId>> = {
   models: "ai-models",
+  activity: "advanced",
+  settings: "advanced",
 };
 
 /** The Settings section that replaced this /server address, or null when the page still lives here. */
