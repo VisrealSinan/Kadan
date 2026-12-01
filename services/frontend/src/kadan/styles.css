@@ -1498,6 +1498,18 @@ main:focus {
   top: auto;
   bottom: calc(100% + 4px);
 }
+.composer-menu {
+  max-width: 280px;
+}
+.composer-menu .composer-menu-check {
+  gap: 8px;
+}
+.composer-menu .composer-menu-check svg.is-off {
+  visibility: hidden;
+}
+.composer-menu:has(.composer-menu-check) button:not(.composer-menu-check) {
+  padding-left: 30px;
+}
 .send {
   width: 36px;
   height: 36px;
@@ -4038,6 +4050,54 @@ dialog.server-settings {
   top: calc(100% + 10px);
   transform-origin: top right;
 }
+.model-picker-pop.is-short {
+  width: min(360px, calc(100vw - 24px));
+}
+.model-picker-short {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+}
+.model-picker-current {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 4px 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.model-picker-current span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-picker-short-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.model-picker-short-list .model-picker-item {
+  width: 100%;
+  text-align: left;
+}
+.model-picker-short-list .model-picker-item:hover,
+.model-picker-short-list .model-picker-item:focus-visible {
+  background: var(--hover);
+}
+.model-picker-more {
+  justify-content: flex-start;
+  min-height: 34px;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 13px;
+}
+.model-picker-more:hover {
+  background: var(--hover);
+}
 .model-picker-body {
   display: flex;
   height: 346px;
@@ -4367,29 +4427,54 @@ dialog.server-settings {
 .work-header-btn.is-danger:hover:not(:disabled) {
   color: var(--error);
 }
-.work-snooze-wrap {
+.work-task-menu {
   position: relative;
 }
-.work-snooze-menu {
+.work-task-menu-pop {
   min-width: 220px;
   max-width: 260px;
 }
-.work-snooze-custom {
-  display: flex;
-  gap: 6px;
-  padding: 4px;
+.work-task-menu-pop.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
-.work-snooze-custom input {
-  flex: 1;
+.work-task-menu-pop .work-task-menu-back {
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.work-later-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.work-later-pick label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.work-later-pick input {
   min-height: 32px;
   padding: 4px 8px;
   border-radius: var(--r-sm);
+  font-size: 13px;
+}
+.work-later-hint {
+  margin: 0 8px;
+  color: var(--warn);
   font-size: 12px;
 }
-.work-snooze-custom .primary {
-  min-height: 32px;
-  padding: 4px 12px;
-  font-size: 12px;
+.work-later-pick > button.primary {
+  margin: 0 8px;
+  justify-content: center;
+  color: var(--accent-ink);
+}
+.work-later-pick > button.primary:hover:not(:disabled) {
+  background: hsl(var(--agent-h) 95% 80%);
 }
 .work-activity-feed {
   flex: 1;
@@ -4686,44 +4771,6 @@ dialog.server-settings {
 }
 
 /* Work: composer */
-.work-access-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1;
-  transition: background 140ms, border-color 140ms, color 140ms;
-}
-.work-access-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-.work-access-btn.is-full-access {
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-}
-.work-access-btn.is-full-access:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-}
-.work-access-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.work-text-btn {
-  min-height: 32px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  color: var(--text);
-  font-size: 13px;
-}
 .work-composer-meta {
   display: flex;
   align-items: center;

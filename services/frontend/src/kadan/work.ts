@@ -686,17 +686,75 @@ export function decodeModelSelection(value: string): { harness: string; model: s
   return { harness, model };
 }
 
-export function formatSnoozeLabel(iso: string | null): string {
-  if (!iso) return "";
+function localDateValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function sameDay(a: Date, b: Date): boolean {
+  return localDateValue(a) === localDateValue(b);
+}
+
+/** Tomorrow at 9:00 AM local time. */
+export function tomorrowMorning(now = new Date()): Date {
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  next.setHours(9, 0, 0, 0);
+  return next;
+}
+
+/** The quick choices under Move to Later. */
+export type LaterPreset =
+  | { label: string; snooze_minutes: number }
+  | { label: string; snoozed_until: string };
+
+export function laterPresets(now = new Date()): LaterPreset[] {
+  return [
+    { label: "In 30 minutes", snooze_minutes: 30 },
+    { label: "In 2 hours", snooze_minutes: 120 },
+    { label: "Tomorrow morning", snoozed_until: tomorrowMorning(now).toISOString() },
+  ];
+}
+
+/** Starting values for Pick a time: tomorrow at 9:00 AM, as date and time field values. */
+export function defaultPickedTime(now = new Date()): { date: string; time: string } {
+  return { date: localDateValue(tomorrowMorning(now)), time: "09:00" };
+}
+
+/** The ISO time for a picked date and time, or null when it is missing, invalid or not in the future. */
+export function pickedTimeIso(date: string, time: string, now = new Date()): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return null;
+  const picked = new Date(`${date}T${time}`);
+  if (Number.isNaN(picked.getTime()) || picked.getTime() <= now.getTime()) return null;
+  return picked.toISOString();
+}
+
+/** The header label for a task moved to Later: "Later until 4:30 PM", "Later until 9:00 AM tomorrow". */
+export function laterUntilLabel(iso: string | null, now = new Date()): string {
+  if (!iso) return "Later";
   const target = new Date(iso);
-  if (Number.isNaN(target.getTime())) return "";
-  const diffMs = target.getTime() - Date.now();
-  if (diffMs <= 0) return "Waking soon";
-  const mins = Math.round(diffMs / 60000);
-  if (mins < 60) return `In ${mins}m`;
-  const hrs = Math.round(mins / 60);
-  if (hrs < 24) return `In ${hrs}h`;
-  return target.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (Number.isNaN(target.getTime()) || target.getTime() <= now.getTime()) return "Later";
+  const time = target.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (sameDay(target, now)) return `Later until ${time}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (sameDay(target, tomorrow)) return `Later until ${time} tomorrow`;
+  return `Later until ${target.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+}
+
+/** "On {computer}" for the Work composer, shown only when more than one computer is set up. */
+export function runsOnLabel(
+  machines: WorkMachine[],
+  harness: WorkHarness | null | undefined,
+  targetMachineName: string | null | undefined,
+): string | null {
+  if (machines.length < 2 || !harness) return null;
+  if (harness.auth.login_method === "local") {
+    // Local coding tools run where Kadan itself runs.
+    const host = machines.find((m) => m.role === "host");
+    return `On ${host?.display_name || "this computer"}`;
+  }
+  return `On ${targetMachineName || "this computer"}`;
 }
 
 /** Remaining snooze time such as "45m", "2h" or "3d"; null once it is due. */

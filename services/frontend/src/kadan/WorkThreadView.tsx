@@ -1,19 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlarmClock,
-  Archive,
-  ArchiveRestore,
+  ArrowLeft,
   Bot,
   Brain,
   ChevronRight,
+  Ellipsis,
   FileCode2,
   Folder,
   FolderPlus,
   Monitor,
-  Shield,
-  ShieldOff,
   Terminal,
-  Trash2,
   X,
 } from "lucide-react";
 import ConfirmDialog from "./ConfirmDialog";
@@ -25,6 +22,7 @@ import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
 import { Button, Loading, Notice, StatusPill } from "./ui";
 import ChatComposer, { useUndoDiscard } from "./ChatComposer";
+import { usePopover } from "./popover";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
   approvalQuestion,
@@ -35,14 +33,16 @@ import {
   deleteWorkThread,
   describeHarnessUnavailableOnMachine,
   encodeModelSelection,
+  defaultPickedTime,
   extractContextUsage,
-  formatSnoozeLabel,
   getWorkSettings,
   getWorkThreadDetail,
   groupWorkTurns,
   interruptWorkThread,
   isContextNearlyFull,
   isThreadActive,
+  laterPresets,
+  laterUntilLabel,
   listWorkActivity,
   listWorkHarnesses,
   listWorkMachines,
@@ -51,9 +51,11 @@ import {
   organizeWorkThread,
   pendingRequestsFor,
   permissionModeOf,
+  pickedTimeIso,
   progressLabel,
   reasoningPreview,
   respondWorkPendingRequest,
+  runsOnLabel,
   sendWorkMessage,
   updateWorkThread,
   runStatusTone,
@@ -129,13 +131,6 @@ function writeModelOptions(options: Record<string, unknown>): void {
   const next = { ...options };
   delete next.permission_mode;
   writeStorage(LAST_OPTIONS_KEY, JSON.stringify(next));
-}
-
-function tomorrowMorningIso(): string {
-  const next = new Date();
-  next.setDate(next.getDate() + 1);
-  next.setHours(9, 0, 0, 0);
-  return next.toISOString();
 }
 
 function pickInitialModel(harnesses: WorkHarness[]): string {
@@ -443,8 +438,9 @@ export default function WorkThreadView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>("");
   const [draft, setDraft] = useState("");
-  const [snoozeOpen, setSnoozeOpen] = useState(false);
-  const [customSnooze, setCustomSnooze] = useState("");
+  const [taskMenuOpen, setTaskMenuOpen] = useState(false);
+  /** Pick a time's value as `YYYY-MM-DDTHH:MM`. */
+  const [pickedTime, setPickedTime] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [attachedImages, setAttachedImages] = useState<{ name: string; dataUrl: string }[]>([]);
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
@@ -461,7 +457,13 @@ export default function WorkThreadView({
   const discardedMessage = useUndoDiscard<UnsentWorkMessage>((message) =>
     setUnsent((current) => current ?? message),
   );
+  const [taskMenuStep, setTaskMenuStep] = useState<"main" | "later" | "pick">("main");
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const feedEndRef = useRef<HTMLDivElement>(null);
+  const taskMenuRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const closeTaskMenu = useCallback(() => setTaskMenuOpen(false), []);
+  const taskMenuPlacement = usePopover(taskMenuOpen, closeTaskMenu, taskMenuRef, 260);
 
   const load = useCallback(
     async (showSpinner = false) => {
@@ -600,7 +602,7 @@ export default function WorkThreadView({
       (f) => f.type === "image/png" || f.type === "image/jpeg",
     );
     if (allowed.length < files.length) {
-      setError("Attach a PNG or JPEG screenshot.");
+      setError("Attach a PNG or JPEG picture.");
     }
     for (const file of allowed.slice(0, Math.max(0, 8 - attachedImages.length))) {
       const reader = new FileReader();
@@ -757,7 +759,7 @@ export default function WorkThreadView({
     if (!threadId) return;
     setBusy(true);
     setError("");
-    setSnoozeOpen(false);
+    setTaskMenuOpen(false);
     try {
       await organizeWorkThread(threadId, { action, ...extra });
       await load(false);
@@ -972,6 +974,51 @@ export default function WorkThreadView({
         : null
     : null;
 
+  const runsOn = runsOnLabel(machines, currentHarness, targetMachineName);
+  const settingsLocked = busy || active;
+  const lockedTitle = active ? "You can change this when the current step finishes." : undefined;
+  const composerMenu = [
+    ...(active && currentHarness?.supports_steer
+      ? [{
+          label: "Send now",
+          title: attachedImages.length > 0
+            ? "Messages with pictures are sent after this step."
+            : "Your coding tool reads this right away.",
+          disabled: busy || sendBlocked || !draft.trim() || attachedImages.length > 0,
+          onSelect: () => void handleSend("steer"),
+        }]
+      : []),
+    ...(active
+      ? [{
+          label: "Send after this step",
+          disabled: !canSend,
+          onSelect: () => void handleSend("queue"),
+        }]
+      : []),
+    ...(currentHarness?.supports_images
+      ? [{
+          label: "Attach pictures…",
+          disabled: busy || attachedImages.length >= 8,
+          onSelect: () => imageInputRef.current?.click(),
+        }]
+      : []),
+    {
+      label: "Ask me before making changes",
+      checked: permissionMode === "ask",
+      title: lockedTitle ?? "Your coding tool asks before it changes files or runs commands.",
+      disabled: settingsLocked,
+      onSelect: () => void handleToggleFullAccess(),
+    },
+    ...(harnesses.length > 0
+      ? [{
+          label: "Change AI model…",
+          title: lockedTitle,
+          disabled: settingsLocked,
+          onSelect: () => setModelPickerOpen(true),
+        }]
+      : []),
+  ];
+
   const composer = (
     <ChatComposer
       className={`work-composer-dock ${isNew ? "is-new" : ""} ${sendBlocked ? "is-blocked" : ""}`}
@@ -982,39 +1029,31 @@ export default function WorkThreadView({
       onChange={setDraft}
       placeholder={
         active
-          ? "Add a follow-up or update while this runs…"
+          ? "Add a message while this task runs…"
           : isNew
-            ? "Describe a task, ask a question, or paste an error…"
-            : "Ask for follow-up changes…"
+            ? "Describe what you'd like done…"
+            : "Ask a question or request a change…"
       }
       onSubmit={() => void handleSend(active ? followUpMode : "send")}
       canSend={canSend}
       onStop={active ? () => void handleInterrupt() : undefined}
       stopDisabled={busy}
-      attach={currentHarness?.supports_images ? {
-        label: "Attach screenshots",
-        accept: "image/png,image/jpeg",
-        disabled: busy,
-        onFiles: handleSelectImages,
-      } : undefined}
-      tools={
-        <button
-          type="button"
-          className={`work-access-btn ${permissionMode === "full_auto" ? "is-full-access" : ""}`}
-          aria-pressed={permissionMode === "full_auto"}
-          disabled={busy || active}
-          title={
-            permissionMode === "full_auto"
-              ? "Full access: runs actions without asking for approval (click to switch to Supervised)"
-              : "Supervised: asks before risky actions (click to enable Full access)"
-          }
-          onClick={() => void handleToggleFullAccess()}
-        >
-          {permissionMode === "full_auto" ? <ShieldOff size={14} /> : <Shield size={14} />}
-          <span>{permissionMode === "full_auto" ? "Full access" : "Supervised"}</span>
-        </button>
-      }
-      actions={<>
+      more={composerMenu}
+      tools={currentHarness?.supports_images && (
+        <input
+          ref={imageInputRef}
+          type="file"
+          multiple
+          hidden
+          accept="image/png,image/jpeg"
+          aria-label="Attach pictures"
+          onChange={(event) => {
+            handleSelectImages(Array.from(event.target.files ?? []));
+            event.target.value = "";
+          }}
+        />
+      )}
+      actions={
         <ModelPicker
           harnesses={harnesses}
           harnessId={activeHarnessId}
@@ -1022,36 +1061,12 @@ export default function WorkThreadView({
           options={activeOptions}
           machineName={targetMachineName}
           disabled={busy || active}
+          open={modelPickerOpen}
+          onOpenChange={setModelPickerOpen}
           onChange={(h, m, o) => void handleHarnessOrModelChange(h, m, o)}
           onOpenSettings={onOpenSettings}
         />
-        {active && currentHarness?.supports_steer && (
-          <button
-            type="button"
-            className="work-text-btn"
-            disabled={busy || !draft.trim() || attachedImages.length > 0}
-            title={
-              attachedImages.length > 0
-                ? "Follow-ups with images are queued as the next turn"
-                : "Send this as a live update to the running turn"
-            }
-            onClick={() => void handleSend("steer")}
-          >
-            Steer
-          </button>
-        )}
-        {active && (
-          <button
-            type="button"
-            className="work-text-btn"
-            disabled={!canSend}
-            title="Run this after the current turn finishes"
-            onClick={() => void handleSend("queue")}
-          >
-            Queue
-          </button>
-        )}
-      </>}
+      }
       problem={<ProblemMessage className="work-problem" error={error} about={{ item: "task" }} retrying={busy}
         onDismiss={() => setError("")} />}
       unsent={unsent && !busy ? {
@@ -1110,8 +1125,8 @@ export default function WorkThreadView({
         )}
         {targetMachineOffline && (
           <Notice>
-            {targetMachineName || "This computer"} is offline. Open Kadan on{" "}
-            {targetMachineName || "that computer"} to {isNew ? "start" : "continue"} work there.
+            {targetMachineName || "That computer"} is offline. Open Kadan on{" "}
+            {targetMachineName ? "that computer" : "it"} to continue.
           </Notice>
         )}
         {unavailableHarnessNotice && (
@@ -1124,6 +1139,7 @@ export default function WorkThreadView({
             )}
           >
             {unavailableHarnessNotice}
+            <ProblemDetails detail={currentHarness?.auth.message} />
           </Notice>
         )}
       </>}
@@ -1162,29 +1178,14 @@ export default function WorkThreadView({
             />
           ) : (
             project && (
-              <span className="work-meta-item" title={project.root_path}>
-                <Folder size={14} />
-                {targetMachineName ? `${project.title} · ${targetMachineName}` : project.title}
+              <span className="work-meta-item">
+                <Folder size={14} aria-hidden="true" />
+                {project.title}
               </span>
             )
           )}
           <span className="work-meta-spacer" />
-          {currentHarness?.auth.login_method === "local" && currentHarness.auth.status !== "ready" ? (
-            <span className="work-meta-item is-warn" role="status">
-              {describeHarnessUnavailableOnMachine(currentHarness)}
-              <ProblemDetails detail={currentHarness.auth.message} />
-            </span>
-          ) : (
-            currentHarness && (
-              <span className="work-meta-item">
-                {currentHarness.auth.login_method === "local"
-                  ? "Runs on Kadan Server"
-                  : targetMachineName
-                    ? `Runs on ${targetMachineName}`
-                    : "Runs on this computer"}
-              </span>
-            )
-          )}
+          {runsOn && <span className="work-meta-item">{runsOn}</span>}
         </div>
       }
     />
@@ -1215,7 +1216,7 @@ export default function WorkThreadView({
       {confirmDelete && (
         <ConfirmDialog
           title={thread ? `Delete "${thread.title}"?` : "Delete this task?"}
-          message="Its history is deleted. Your folder and files stay. This can't be undone."
+          message="Its history is deleted, but your folder and files stay. This can't be undone."
           confirm="Delete"
           onConfirm={handleDelete}
           onClose={() => setConfirmDelete(false)}
@@ -1261,9 +1262,9 @@ export default function WorkThreadView({
           <div className="work-thread-heading">
             <h2 title={thread.title}>{thread.title}</h2>
             {project && (
-              <span className="work-header-project" title={project.root_path}>
+              <span className="work-header-project">
                 {project.title}
-                {targetMachineName && (
+                {targetMachineName && machines.length > 1 && (
                   <>
                     {" · "}
                     <span className="work-header-computer">
@@ -1285,103 +1286,141 @@ export default function WorkThreadView({
               </StatusPill>
             )}
             <StatusPill tone={runStatusTone(thread.run_status)}>{workStatusLabel(thread.run_status)}</StatusPill>
-            {thread.bucket === "snoozed" && thread.snoozed_until && (
+            {thread.bucket === "snoozed" && (
               <StatusPill>
-                <AlarmClock size={12} />
-                Snoozed · {formatSnoozeLabel(thread.snoozed_until)}
+                <AlarmClock size={12} aria-hidden="true" />
+                {laterUntilLabel(thread.snoozed_until)}
               </StatusPill>
             )}
           </div>
 
           <div className="work-thread-controls">
-            <div className="work-snooze-wrap">
+            <div className="work-task-menu" ref={taskMenuRef}>
               <button
+                type="button"
                 className="icon work-header-btn"
                 disabled={busy}
-                aria-label={thread.bucket === "snoozed" ? "Resnooze thread" : "Snooze thread"}
-                aria-expanded={snoozeOpen}
-                title={thread.bucket === "snoozed" ? "Resnooze" : "Snooze"}
-                onClick={() => setSnoozeOpen((open) => !open)}
+                aria-label="Task options"
+                title="Task options"
+                aria-haspopup="menu"
+                aria-expanded={taskMenuOpen}
+                onClick={() => {
+                  setTaskMenuStep("main");
+                  setTaskMenuOpen((open) => !open);
+                }}
               >
-                <AlarmClock size={16} />
+                <Ellipsis size={16} aria-hidden="true" />
               </button>
-              {snoozeOpen && (
-                <div className="menu work-snooze-menu" role="menu">
-                  <p className="menu-label">Snooze until…</p>
-                  <button onClick={() => void handleOrganize("snooze", { snooze_minutes: 30 })}>
-                    30 minutes
-                  </button>
-                  <button onClick={() => void handleOrganize("snooze", { snooze_minutes: 120 })}>
-                    2 hours
-                  </button>
-                  <button
-                    onClick={() =>
-                      void handleOrganize("snooze", { snoozed_until: tomorrowMorningIso() })
-                    }
-                  >
-                    Tomorrow morning
-                  </button>
-                  <div className="work-snooze-custom">
-                    <input
-                      type="datetime-local"
-                      aria-label="Snooze until date and time"
-                      value={customSnooze}
-                      onChange={(event) => setCustomSnooze(event.target.value)}
-                    />
-                    <button
-                      className="primary"
-                      disabled={!customSnooze}
-                      onClick={() => {
-                        const parsed = new Date(customSnooze);
-                        if (!Number.isNaN(parsed.getTime())) {
-                          void handleOrganize("snooze", { snoozed_until: parsed.toISOString() });
-                        }
-                      }}
-                    >
-                      Set
-                    </button>
-                  </div>
-                  {thread.bucket === "snoozed" && (
+              {taskMenuOpen && (
+                <div className={`menu work-task-menu-pop is-${taskMenuPlacement}`} role="menu" aria-label="Task options">
+                  {taskMenuStep === "main" && (
                     <>
+                      <button type="button" role="menuitem" onClick={() => setTaskMenuStep("later")}>
+                        Move to Later…
+                      </button>
+                      {thread.bucket === "snoozed" && (
+                        <button type="button" role="menuitem" onClick={() => void handleOrganize("default")}>
+                          Bring back now
+                        </button>
+                      )}
+                      {thread.bucket === "settled" ? (
+                        <button type="button" role="menuitem" onClick={() => void handleOrganize("unsettle")}>
+                          Reopen
+                        </button>
+                      ) : (
+                        <button type="button" role="menuitem" onClick={() => void handleOrganize("settle")}>
+                          Mark done
+                        </button>
+                      )}
                       <hr />
-                      <button onClick={() => void handleOrganize("default")}>Wake now</button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="danger"
+                        onClick={() => {
+                          setTaskMenuOpen(false);
+                          setConfirmDelete(true);
+                        }}
+                      >
+                        Delete…
+                      </button>
                     </>
                   )}
+                  {taskMenuStep === "later" && (
+                    <>
+                      <button type="button" className="work-task-menu-back" onClick={() => setTaskMenuStep("main")}>
+                        <ArrowLeft size={14} aria-hidden="true" />
+                        Move to Later
+                      </button>
+                      {laterPresets().map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const { label: _label, ...when } = preset;
+                            void handleOrganize("snooze", when);
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const start = defaultPickedTime();
+                          setPickedTime(`${start.date}T${start.time}`);
+                          setTaskMenuStep("pick");
+                        }}
+                      >
+                        Pick a time…
+                      </button>
+                    </>
+                  )}
+                  {taskMenuStep === "pick" && (() => {
+                    const [date = "", time = ""] = pickedTime.split("T");
+                    const until = pickedTimeIso(date, time);
+                    return (
+                      <form
+                        className="work-later-pick"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          if (until) void handleOrganize("snooze", { snoozed_until: until });
+                        }}
+                      >
+                        <button type="button" className="work-task-menu-back" onClick={() => setTaskMenuStep("later")}>
+                          <ArrowLeft size={14} aria-hidden="true" />
+                          Pick a time
+                        </button>
+                        <label>
+                          <span>Date</span>
+                          <input
+                            type="date"
+                            value={date}
+                            onChange={(event) => setPickedTime(`${event.target.value}T${time}`)}
+                          />
+                        </label>
+                        <label>
+                          <span>Time</span>
+                          <input
+                            type="time"
+                            value={time}
+                            onChange={(event) => setPickedTime(`${date}T${event.target.value}`)}
+                          />
+                        </label>
+                        {!until && date && time && (
+                          <p className="work-later-hint" role="status">Pick a later time.</p>
+                        )}
+                        <Button variant="primary" type="submit" disabled={!until}>
+                          Move to Later
+                        </Button>
+                      </form>
+                    );
+                  })()}
                 </div>
               )}
             </div>
-
-            {thread.bucket === "settled" ? (
-              <button
-                className="button"
-                disabled={busy}
-                title="Move back to your active threads"
-                onClick={() => void handleOrganize("unsettle")}
-              >
-                <ArchiveRestore size={14} />
-                Unsettle
-              </button>
-            ) : (
-              <button
-                className="icon work-header-btn"
-                disabled={busy}
-                aria-label="Settle thread"
-                title="Settle"
-                onClick={() => void handleOrganize("settle")}
-              >
-                <Archive size={16} />
-              </button>
-            )}
-
-            <button
-              className="icon work-header-btn is-danger"
-              aria-label="Delete work thread"
-              title="Delete thread"
-              disabled={busy}
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 size={16} />
-            </button>
           </div>
         </header>
       )}

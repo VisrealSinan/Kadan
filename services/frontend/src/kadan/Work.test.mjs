@@ -127,6 +127,7 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -144,8 +145,21 @@ test("WorkThreadView renders streamed activity, inline approval card, and active
   assert.ok(fullText.includes("Fix API timeout"));
   assert.ok(fullText.includes("Kadan"));
   assert.equal(typeof nodes.find(n => n.type === "ChatComposer").props.onStop, "function");
-  assert.ok(fullText.includes("Steer"));
-  assert.ok(fullText.includes("Queue"));
+  const menu = nodes.find(n => n.type === "ChatComposer").props.more;
+  assert.deepEqual(plain(menu.map(item => item.label)), [
+    "Send now",
+    "Send after this step",
+    "Ask me before making changes",
+    "Change AI model…",
+  ]);
+  assert.ok(!fullText.includes("Steer"));
+  assert.ok(!fullText.includes("Queue"));
+  // The header has one "Task options" menu and no other buttons.
+  const header = nodes.find(n => n.type === "header");
+  const headerButtons = elements(header).filter(n => n.type === "button");
+  assert.deepEqual(headerButtons.map(n => n.props["aria-label"]), ["Task options"]);
+  // Folders show by name, never by path.
+  assert.ok(!JSON.stringify(plain(tree)).includes("/repo"));
 
   const turns = nodes.filter(n => typeof n.type === "function" && n.type.name === "TurnView");
   assert.equal(turns.length, 1);
@@ -231,6 +245,7 @@ test("WorkThreadView opens directly to chat with project and model pickers when 
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -533,6 +548,7 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -554,14 +570,18 @@ test("WorkThreadView enables screenshot attachment control and queues image foll
   const nodes = elements(tree);
   const fullText = textOf(tree);
 
-  assert.equal(nodes.find(n => n.type === "ChatComposer").props.attach.label, "Attach screenshots");
-  const steerBtn = nodes.find(n => n.type === "button" && textOf(n).trim() === "Steer");
+  const menu = nodes.find(n => n.type === "ChatComposer").props.more;
+  assert.equal(nodes.find(n => n.type === "ChatComposer").props.attach, undefined);
+  assert.equal(nodes.find(n => n.type === "input" && n.props.type === "file").props["aria-label"], "Attach pictures");
+  assert.equal(menu.find(item => item.label === "Attach pictures…").disabled, false);
+  const steerBtn = menu.find(item => item.label === "Send now");
   assert.ok(steerBtn);
-  assert.equal(steerBtn.props.disabled, true);
+  assert.equal(steerBtn.disabled, true);
+  assert.equal(steerBtn.title, "Messages with pictures are sent after this step.");
 
-  const queueBtn = nodes.find(n => n.type === "button" && textOf(n).includes("Queue"));
+  const queueBtn = menu.find(item => item.label === "Send after this step");
   assert.ok(queueBtn);
-  assert.equal(queueBtn.props.disabled, false);
+  assert.equal(queueBtn.disabled, false);
 
   const composer = nodes.find(n => n.type === "ChatComposer");
   assert.equal(composer.props.canSend, true);
@@ -651,8 +671,8 @@ const pickerHarnesses = [
 ];
 
 test("ModelPicker shows the provider rail, models, reasoning levels and keeps effort on selection", () => {
-  // State order: open, rail, query, highlight, favorites, indicatorTop
-  const ModelPicker = loadModelPicker([true, "codex", "", 0, new Set(), 40]).default;
+  // State order: open, rail, query, highlight, favorites, indicatorTop, showAll
+  const ModelPicker = loadModelPicker([true, "codex", "", 0, new Set(), 40, true]).default;
   const changes = [];
   const tree = ModelPicker({
     harnesses: pickerHarnesses,
@@ -676,9 +696,9 @@ test("ModelPicker shows the provider rail, models, reasoning levels and keeps ef
   assert.deepEqual(items.map(n => textOf(n).replace(/Ctrl\+\d/, "")), ["GPT-5.3 Codex", "o3"]);
   assert.ok(text.includes("Ctrl+1"));
 
-  assert.ok(text.includes("Reasoning"));
+  assert.ok(text.includes("Thinking level"));
   const levels = nodes.filter(n => n.props?.className === "model-picker-effort-item");
-  assert.deepEqual(levels.map(n => textOf(n)), ["Low", "MediumDefault", "High", "Extra High"]);
+  assert.deepEqual(levels.map(n => textOf(n)), ["Low", "MediumDefault", "High", "Extra high"]);
   assert.equal(levels[2].props["aria-pressed"], true);
 
   // Picking a level selects the highlighted model with that effort.
@@ -691,7 +711,7 @@ test("ModelPicker shows the provider rail, models, reasoning levels and keeps ef
 });
 
 test("ModelPicker explains unavailable assistants and blocks choosing their models", () => {
-  const ModelPicker = loadModelPicker([true, "grok", "", 0, new Set(), null]).default;
+  const ModelPicker = loadModelPicker([true, "grok", "", 0, new Set(), null, true]).default;
   const changes = [];
   const tree = ModelPicker({
     harnesses: pickerHarnesses,
@@ -712,7 +732,7 @@ test("ModelPicker explains unavailable assistants and blocks choosing their mode
 });
 
 test("ModelPicker search spans every assistant", () => {
-  const ModelPicker = loadModelPicker([true, "codex", "grok", 0, new Set(), null]).default;
+  const ModelPicker = loadModelPicker([true, "codex", "grok", 0, new Set(), null, true]).default;
   const tree = ModelPicker({
     harnesses: pickerHarnesses,
     harnessId: "codex",
@@ -744,7 +764,7 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
       auth: { status: "sign_in_required", login_method: "api_key", message: "Paste your Google AI key." },
     },
   ];
-  const unreadyTree = loadModelPicker([true, "antigravity", "", 0, new Set(), null]).default({
+  const unreadyTree = loadModelPicker([true, "antigravity", "", 0, new Set(), null, true]).default({
     harnesses,
     harnessId: "codex",
     modelId: "gpt-6.2-sol",
@@ -756,7 +776,7 @@ test("ModelPicker omits placeholder rows when an unavailable assistant has no mo
   assert.equal(elements(unreadyTree).filter(n => n.props?.role === "option").length, 0);
   assert.ok(!textOf(unreadyTree).includes("No models found"));
 
-  const readyTree = loadModelPicker([true, "codex", "", 0, new Set(), null]).default({
+  const readyTree = loadModelPicker([true, "codex", "", 0, new Set(), null, true]).default({
     harnesses,
     harnessId: "codex",
     modelId: "gpt-6.2-sol",
@@ -785,7 +805,7 @@ test("ModelPicker honors per-model default_options such as Inkling High default"
       auth: { status: "ready", login_method: "local", message: "" },
     },
   ];
-  const tree = loadModelPicker([true, "inkling", "", 0, new Set(), null]).default({
+  const tree = loadModelPicker([true, "inkling", "", 0, new Set(), null, true]).default({
     harnesses,
     harnessId: "inkling",
     modelId: "inkling-2-mini-iq4-nl",
@@ -799,7 +819,7 @@ test("ModelPicker honors per-model default_options such as Inkling High default"
   const levels = nodes.filter(n => n.props?.className === "model-picker-effort-item");
   assert.deepEqual(
     levels.map(n => textOf(n)),
-    ["Minimal", "Low", "Medium", "HighDefault", "Extra High"],
+    ["Minimal", "Low", "Medium", "HighDefault", "Extra high"],
   );
   assert.equal(levels[3].props["aria-pressed"], true);
 });
@@ -865,6 +885,8 @@ test("coalesceWorkActivity merges adjacent reasoning rows and WorkThreadView kee
       "./FolderPickerDialog": { default: "FolderPickerDialog" },
       "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
       "./ModelPicker": { default: function ModelPicker() { return null; } },
+      "./popover": { usePopover: () => "down" },
+    "./popover": { usePopover: () => "down" },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
       "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -994,6 +1016,7 @@ test("telemetry status rows stay out of the feed and a long task shows a plain n
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1163,6 +1186,8 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
       "./FolderPickerDialog": { default: "FolderPickerDialog" },
       "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
       "./ModelPicker": { default: function ModelPicker() { return null; } },
+      "./popover": { usePopover: () => "down" },
+    "./popover": { usePopover: () => "down" },
       "./ProjectPicker": { default: function ProjectPicker() { return null; } },
       "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
       "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1184,13 +1209,13 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
 
   // Full access by default -> clicking switches to Supervised ("ask") while preserving reasoning_effort.
   const defaultFullTree = makeView({ reasoning_effort: "high" });
-  const defaultFullBtn = elements(defaultFullTree).find(
-    n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
-  );
+  const askItem = tree => elements(tree).find(n => n.type === "ChatComposer").props.more
+    .find(item => item.label === "Ask me before making changes");
+  const defaultFullBtn = askItem(defaultFullTree);
   assert.ok(defaultFullBtn);
-  assert.equal(defaultFullBtn.props["aria-pressed"], true);
-  assert.equal(textOf(defaultFullBtn), "Full access");
-  defaultFullBtn.props.onClick();
+  assert.equal(defaultFullBtn.checked, false);
+  assert.equal(defaultFullBtn.title, "Your coding tool asks before it changes files or runs commands.");
+  defaultFullBtn.onSelect();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(patches.length, 1);
   assert.equal(
@@ -1200,12 +1225,9 @@ test("WorkThreadView defaults to Full access, toggles Supervised mode, and prese
 
   // Supervised active -> clicking switches back to Full access ("full_auto") and model picker preserves "ask".
   const supervisedTree = makeView({ reasoning_effort: "high", permission_mode: "ask" });
-  const supervisedBtn = elements(supervisedTree).find(
-    n => typeof n.props?.className === "string" && n.props.className.includes("work-access-btn"),
-  );
-  assert.equal(supervisedBtn.props["aria-pressed"], false);
-  assert.equal(textOf(supervisedBtn), "Supervised");
-  supervisedBtn.props.onClick();
+  const supervisedBtn = askItem(supervisedTree);
+  assert.equal(supervisedBtn.checked, true);
+  supervisedBtn.onSelect();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(patches.length, 2);
   assert.equal(
@@ -1296,6 +1318,7 @@ test("mergeWorkActivity orders by position and WorkThreadView offers Show earlie
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1466,6 +1489,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1524,6 +1548,7 @@ test("WorkThreadView shows unavailable harness notice, offline notice, computer 
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1821,6 +1846,7 @@ test("a Work message that fails to send moves to the didn't-send banner and free
     "./FolderPickerDialog": { default: "FolderPickerDialog" },
     "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
     "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
     "./ProjectPicker": { default: function ProjectPicker() { return null; } },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
@@ -1838,4 +1864,163 @@ test("a Work message that fails to send moves to the didn't-send banner and free
   assert.ok(values.some(value => value?.text === "Fix the login redirect" && value.mode === "send" && Array.isArray(value.images)));
   assert.ok(values.some(value => value instanceof Error && value.message === "offline"));
   assert.ok(updates.some(([i, value]) => i === 8 && value === ""), "the draft is cleared for the banner");
+});
+
+function loadWorkView(stateByIndex, organizeCalls = []) {
+  const jsx = (type, props) => ({ type, props });
+  let idx = 0;
+  return loadTs("./WorkThreadView.tsx", {
+    react: {
+      useCallback: fn => fn,
+      useEffect() {},
+      useRef: current => ({ current }),
+      useState: initial => {
+        const i = idx++;
+        const val = i in stateByIndex ? stateByIndex[i] : (typeof initial === "function" ? initial() : initial);
+        return [val, () => {}];
+      },
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
+    "./ConfirmDialog": { default: "ConfirmDialog" },
+    "./FolderPickerDialog": { default: "FolderPickerDialog" },
+    "./Markdown": { default: ({ children }) => ({ type: "md", props: { children } }) },
+    "./ModelPicker": { default: function ModelPicker() { return null; } },
+    "./popover": { usePopover: () => "down" },
+    "./ProjectPicker": { default: function ProjectPicker() { return null; } },
+    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
+    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
+    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
+    "./desktop": { isDesktopApp: () => false, pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }) },
+    "./work": {
+      ...work,
+      organizeWorkThread: async (id, body) => { organizeCalls.push(body); return {}; },
+      getWorkThreadDetail: async () => stateByIndex[0],
+    },
+  }).default;
+}
+
+const slimDetail = (bucket = "default", snoozedUntil = null) => ({
+  thread: {
+    id: "thr-slim",
+    project_id: "proj-1",
+    machine_id: "m-laptop",
+    machine_name: "Work Laptop",
+    title: "Tidy the docs",
+    harness: "codex",
+    model: "gpt-5.3-codex",
+    run_status: "completed",
+    bucket,
+    snoozed_until: snoozedUntil,
+    pending_requests: [],
+    version: 1,
+  },
+  project: { id: "proj-1", title: "Kadan", root_path: "/home/someone/Kadan", machine_id: "m-laptop", version: 1 },
+  runs: [],
+  activity: [],
+});
+const slimHarnesses = [
+  { id: "codex", display_name: "Codex", installed: true, supports_steer: true, supports_images: false, default_model: "gpt-5.3-codex", models: [{ id: "gpt-5.3-codex", label: "GPT-5.3 Codex" }], auth: { status: "ready", login_method: "device_code" } },
+];
+const twoMachines = [
+  { id: "m-host", display_name: "Desk PC", role: "host", online: true, harnesses: [] },
+  { id: "m-laptop", display_name: "Work Laptop", role: "remote", online: true, harnesses: [] },
+];
+
+test("Work composer shows only the text box, Send and the folder until there is a second computer", () => {
+  const oneComputer = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 18: [twoMachines[1]] })({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const composer = elements(oneComputer).find(n => n.type === "ChatComposer");
+  assert.equal(composer.props.attach, undefined);
+  assert.equal(composer.props.placeholder, "Ask a question or request a change…");
+  assert.deepEqual(plain(composer.props.more.map(item => item.label)), ["Ask me before making changes", "Change AI model…"]);
+  const footerText = textOf(composer.props.footer);
+  assert.equal(footerText, "Kadan");
+  assert.ok(!textOf(oneComputer).includes("Work Laptop"));
+
+  const twoComputers = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 18: twoMachines })({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const footer = elements(twoComputers).find(n => n.type === "ChatComposer").props.footer;
+  assert.ok(textOf(footer).includes("On Work Laptop"));
+  assert.ok(!JSON.stringify(plain(twoComputers)).includes("/home/someone"));
+});
+
+test("Work task menu offers Move to Later, Mark done and Delete, with presets and Pick a time", async () => {
+  const organizeCalls = [];
+  const main = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 9: true }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const menu = elements(main).find(n => n.props?.role === "menu");
+  assert.deepEqual(elements(menu).filter(n => n.type === "button").map(textOf), ["Move to Later…", "Mark done", "Delete…"]);
+
+  const later = loadWorkView({ 0: slimDetail("snoozed", new Date(Date.now() + 3600000).toISOString()), 1: slimHarnesses, 5: false, 9: true }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const laterMenu = elements(later).find(n => n.props?.role === "menu");
+  assert.deepEqual(elements(laterMenu).filter(n => n.type === "button").map(textOf), ["Move to Later…", "Bring back now", "Mark done", "Delete…"]);
+  assert.ok(textOf(elements(later).find(n => n.type === "header")).includes("Later until"));
+
+  const done = loadWorkView({ 0: slimDetail("settled"), 1: slimHarnesses, 5: false, 9: true }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  assert.ok(elements(elements(done).find(n => n.props?.role === "menu")).some(n => n.type === "button" && textOf(n) === "Reopen"));
+
+  const presets = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 9: true, 23: "later" }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const presetButtons = elements(elements(presets).find(n => n.props?.role === "menu")).filter(n => n.props?.role === "menuitem");
+  assert.deepEqual(presetButtons.map(textOf), ["In 30 minutes", "In 2 hours", "Tomorrow morning", "Pick a time…"]);
+  presetButtons[1].props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(plain(organizeCalls.at(-1)), { action: "snooze", snooze_minutes: 120 });
+
+  const pick = loadWorkView({ 0: slimDetail(), 1: slimHarnesses, 5: false, 9: true, 10: "2000-01-01T09:00", 23: "pick" }, organizeCalls)({ threadId: "thr-slim", onChanged() {}, onDeleted() {} });
+  const pickNodes = elements(elements(pick).find(n => n.props?.role === "menu"));
+  assert.ok(pickNodes.some(n => n.type === "input" && n.props.type === "date"));
+  assert.ok(pickNodes.some(n => n.type === "input" && n.props.type === "time"));
+  assert.ok(textOf(elements(pick).find(n => n.props?.role === "menu")).includes("Pick a later time."));
+  assert.equal(pickNodes.find(n => n.type === "Button").props.disabled, true);
+});
+
+test("Move to Later helpers pick tomorrow morning and reject past times", () => {
+  const now = new Date(2026, 10, 30, 15, 0);
+  assert.deepEqual(plain(work.defaultPickedTime(now)), { date: "2026-12-01", time: "09:00" });
+  assert.equal(work.pickedTimeIso("2026-11-30", "14:00", now), null);
+  assert.equal(work.pickedTimeIso("", "14:00", now), null);
+  assert.equal(work.pickedTimeIso("2026-12-01", "09:00", now), new Date(2026, 11, 1, 9, 0).toISOString());
+  const presets = work.laterPresets(now);
+  assert.deepEqual(plain(presets.map(p => p.label)), ["In 30 minutes", "In 2 hours", "Tomorrow morning"]);
+  assert.equal(presets[2].snoozed_until, new Date(2026, 11, 1, 9, 0).toISOString());
+  assert.equal(work.laterUntilLabel(null, now), "Later");
+  assert.equal(work.laterUntilLabel(new Date(2026, 10, 30, 14, 0).toISOString(), now), "Later");
+  assert.match(work.laterUntilLabel(new Date(2026, 10, 30, 17, 30).toISOString(), now), /^Later until 5:30/);
+  assert.match(work.laterUntilLabel(new Date(2026, 11, 1, 9, 0).toISOString(), now), /^Later until 9:00 AM tomorrow$/);
+  assert.match(work.laterUntilLabel(new Date(2026, 11, 5, 9, 0).toISOString(), now), /^Later until Dec 5/);
+});
+
+test("runsOnLabel names the computer only when there is more than one", () => {
+  const cloud = { auth: { login_method: "device_code" } };
+  const local = { auth: { login_method: "local" } };
+  assert.equal(work.runsOnLabel([twoMachines[0]], cloud, "Desk PC"), null);
+  assert.equal(work.runsOnLabel(twoMachines, null, "Work Laptop"), null);
+  assert.equal(work.runsOnLabel(twoMachines, cloud, "Work Laptop"), "On Work Laptop");
+  assert.equal(work.runsOnLabel(twoMachines, cloud, null), "On this computer");
+  assert.equal(work.runsOnLabel(twoMachines, local, "Work Laptop"), "On Desk PC");
+});
+
+test("ModelPicker opens to a short list naming the current choice, with everything else under More choices", () => {
+  // State order: open, rail, query, highlight, favorites, indicatorTop, showAll
+  const changes = [];
+  const tree = loadModelPicker([false, "codex", "", 0, new Set(["inkling::inkling-2-mini-iq4-nl"]), null, false]).default({
+    harnesses: pickerHarnesses,
+    harnessId: "codex",
+    modelId: "gpt-5.3-codex",
+    options: { effort: "high" },
+    open: true,
+    onOpenChange() {},
+    onChange: (...args) => changes.push(args),
+    onOpenSettings() {},
+  });
+  const nodes = elements(tree);
+  assert.equal(nodes.find(n => n.props?.className?.startsWith?.("model-picker-trigger")), undefined);
+  assert.ok(textOf(nodes.find(n => n.props?.className === "model-picker-current")).includes("Using Codex · GPT-5.3 Codex · High"));
+  const options = nodes.filter(n => n.props?.role === "option");
+  assert.deepEqual(options.map(n => textOf(n.props.children[1])), ["Inkling 2 Mini", "GPT-5.3 Codex", "o3"]);
+  assert.equal(nodes.filter(n => n.props?.className?.startsWith?.("model-picker-rail-btn")).length, 0);
+  assert.ok(!textOf(tree).includes("Thinking"));
+  assert.ok(nodes.some(n => n.type === "button" && textOf(n) === "Show all choices"));
+  options[1].props.onClick();
+  assert.equal(JSON.stringify(changes.at(-1)), JSON.stringify(["codex", "gpt-5.3-codex", { effort: "high" }]));
 });
