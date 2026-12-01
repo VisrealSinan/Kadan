@@ -1,19 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlarmClockOff,
   AlertCircle,
-  Archive,
-  ArchiveRestore,
+  CheckCircle2,
   ChevronDown,
   HeartPulse,
   LayoutGrid,
   Loader2,
+  MoreHorizontal,
+  Plus,
   Puzzle,
-  RefreshCw,
   Repeat,
+  RotateCcw,
   Search,
   Settings,
-  SquarePen,
   X,
 } from "lucide-react";
 import type { GroupChatSummary, NavPreviews } from "./community";
@@ -23,8 +23,8 @@ import { NavTile, SpaceItemTile } from "./NavTile";
 import { ParticipantAvatar, UserAvatar } from "./PetAvatar";
 import PluginIcon from "./PluginIcon";
 import type { UserProfile } from "./profile";
+import { settingsAttention, type SettingsSectionId } from "./settings/sections";
 import { useAgentPet } from "./PetContext";
-import ProviderIcon from "./ProviderIcon";
 import {
   formatPlainScheduleSummary,
   formatRoutineNextRun,
@@ -38,7 +38,9 @@ import {
   type RoutineRunSummary,
   type RoutineView,
 } from "./routines";
+import { aroundLabel, backInLabel, failedRunsLabel } from "./sidebarLabels";
 import type { Agent, Status } from "./types";
+import { Button } from "./ui";
 import {
   groupThreadsByBucket,
   isThreadActive,
@@ -47,7 +49,6 @@ import {
   pendingRequestsFor,
   projectHue,
   projectInitials,
-  relativeTime,
   snoozeRemaining,
   workStatusLabel,
   type WorkProject,
@@ -62,7 +63,7 @@ export type Page =
   | { name: "direct"; participantId: string }
   | { name: "space" }
   | { name: "plugins" }
-  | { name: "settings"; section?: "remote-access"; returnToGroupChat?: boolean }
+  | { name: "settings"; section?: SettingsSectionId; linked?: boolean; returnToGroupChat?: boolean }
   | { name: "work-new"; mode?: "work" | "routine" }
   | { name: "work-thread"; threadId: string }
   | { name: "routine"; routineId: string }
@@ -129,6 +130,64 @@ const STACK = 3;
 /** A lone preview fills the row's full tile; several shrink so they can overlap. */
 const stackSize = (count: number) => (count > 1 ? 22 : 30);
 
+/** The "…" menu on a task row, holding the one way to move it between sections. */
+function TaskRowMenu({ title, label, icon, onSelect }: {
+  title: string;
+  label: string;
+  icon: React.ReactNode;
+  onSelect: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  return (
+    <div className="work-row-menu" ref={box}>
+      <button
+        type="button"
+        className="icon work-row-more"
+        aria-label={`Options for ${title}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpen(!open);
+        }}
+      >
+        <MoreHorizontal size={15} />
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onSelect();
+            }}
+          >
+            {icon}
+            {label}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface Props {
   agent: Agent | null;
   profile: UserProfile;
@@ -142,11 +201,12 @@ interface Props {
   onOpenDirect: (participantId: string) => void;
   page: Page;
   status: Status | null;
-  loading: boolean;
-  disabled: boolean;
   closeRef: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
-  onRefresh: () => void;
+  /** Opens Settings at a section, from the attention line under the Settings button. */
+  onOpenSettings: (section: SettingsSectionId) => void;
+  /** Reloads Kadan's status and the agent after Kadan could not be reached. */
+  onRetry: () => void;
   onPage: (page: Page["name"]) => void;
   desktopHost?: string;
   onServerSettings?: () => void;
@@ -174,7 +234,7 @@ interface Props {
 }
 
 export default function Sidebar(props: Props) {
-  const { agent, page, status, loading, disabled } = props;
+  const { agent, page, status } = props;
   const sheet = useAgentPet(agent?.key ?? "");
   const key = agent?.key ?? "";
   const { recentSpace, plugins } = props.navPreviews;
@@ -272,29 +332,7 @@ export default function Sidebar(props: Props) {
     });
   }
 
-  const serverDot = !status
-    ? ""
-    : status.tsuchi.state !== "ready" || status.hikari.state === "unavailable"
-      ? "down"
-      : status.hikari.state !== "ready"
-        ? "warn"
-        : "ready";
-  const serverStatusText = !status
-    ? "Checking server…"
-    : status.tsuchi.state !== "ready"
-      ? "Server offline"
-      : status.hikari.state === "ready"
-        ? "Server connected"
-        : status.hikari.state === "model_required"
-          ? "Model setup needed"
-          : "Server attention";
-  const serverTooltip = !status
-    ? "Checking Kadan Server"
-    : status.tsuchi.state !== "ready"
-      ? status.tsuchi.message
-      : status.hikari.state !== "ready"
-        ? status.hikari.message
-        : "Change Kadan Server host";
+  const attention = settingsAttention(status);
 
   const selectedWorkId = page.name === "work-thread" ? page.threadId : null;
   const selectedRoutineId = page.name === "routine" ? page.routineId : null;
@@ -305,7 +343,7 @@ export default function Sidebar(props: Props) {
       return (
         <span className="work-row-status is-warn">
           <span className="work-row-dot" aria-hidden="true" />
-          Needs input
+          {workStatusLabel("waiting")}
         </span>
       );
     }
@@ -319,10 +357,10 @@ export default function Sidebar(props: Props) {
     }
     if (thread.bucket === "snoozed") {
       const left = snoozeRemaining(thread.snoozed_until);
-      return <span className="work-row-status">{left ? `Snoozed, ${left} left` : "Waking soon"}</span>;
+      return <span className="work-row-status">{backInLabel(left)}</span>;
     }
     if (thread.run_status === "failed") {
-      return <span className="work-row-status is-error">Failed</span>;
+      return <span className="work-row-status is-error">{workStatusLabel("failed")}</span>;
     }
     return <span className="work-row-status">{workStatusLabel(thread.run_status)}</span>;
   }
@@ -330,68 +368,54 @@ export default function Sidebar(props: Props) {
   function renderThreadRow(thread: WorkThread) {
     const selected = selectedWorkId === thread.id;
     const project = projectById.get(thread.project_id);
-    const projectTitle = project?.title ?? "Project";
+    const projectTitle = project?.title ?? "Folder";
     const computerName = thread.machine_name ?? project?.machine_name ?? null;
     const computerOffline = Boolean(
       thread.machine_id &&
         (thread.machine_online === false ||
           (thread.machine_online === undefined && project?.machine_online === false)),
     );
-    let action: React.ReactNode = null;
+    let menu: React.ReactNode = null;
     if (thread.bucket === "snoozed") {
-      action = (
-        <button
-          type="button"
-          className="work-row-action"
-          aria-label={`Wake ${thread.title}`}
-          title="Wake now"
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onWakeWorkThread?.(thread.id);
-          }}
-        >
-          <AlarmClockOff size={13} />
-        </button>
+      menu = (
+        <TaskRowMenu
+          title={thread.title}
+          label="Bring back now"
+          icon={<AlarmClockOff size={14} />}
+          onSelect={() => props.onWakeWorkThread?.(thread.id)}
+        />
       );
     } else if (thread.bucket === "settled") {
-      action = (
-        <button
-          type="button"
-          className="work-row-action"
-          aria-label={`Unsettle ${thread.title}`}
-          title="Un-settle"
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onUnsettleWorkThread?.(thread.id);
-          }}
-        >
-          <ArchiveRestore size={13} />
-        </button>
+      menu = (
+        <TaskRowMenu
+          title={thread.title}
+          label="Reopen"
+          icon={<RotateCcw size={14} />}
+          onSelect={() => props.onUnsettleWorkThread?.(thread.id)}
+        />
       );
     } else if (props.onSettleWorkThread && thread.bucket === "default") {
-      action = (
-        <button
-          type="button"
-          className="work-row-action"
-          aria-label={`Settle ${thread.title}`}
-          title="Settle"
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onSettleWorkThread?.(thread.id);
-          }}
-        >
-          <Archive size={13} />
-        </button>
+      menu = (
+        <TaskRowMenu
+          title={thread.title}
+          label="Mark done"
+          icon={<CheckCircle2 size={14} />}
+          onSelect={() => props.onSettleWorkThread?.(thread.id)}
+        />
       );
     }
     return (
-      <div key={thread.id} className={`chat-row work-thread-row ${selected ? "selected" : ""}`}>
+      <div
+        key={thread.id}
+        className={`chat-row work-thread-row ${menu ? "has-menu" : ""} ${selected ? "selected" : ""}`}
+      >
         <button
           className="chat-row-open"
           aria-current={selected ? "page" : undefined}
           onClick={() => props.onOpenWorkThread?.(thread.id)}
         >
-          <span className="work-row-top">
+          <span className="work-row-title">{thread.title}</span>
+          <span className="work-row-meta">
             <span
               className="work-project-badge"
               style={{ "--project-h": projectHue(thread.project_id) } as React.CSSProperties}
@@ -405,21 +429,15 @@ export default function Sidebar(props: Props) {
             {multiComputer && computerOffline && (
               <span
                 className="work-machine-dot is-offline"
-                title={`${computerName ?? "Computer"} is offline`}
-                aria-label="Computer offline"
+                title={`${computerName ?? "Computer"} is offline.`}
+                aria-label={`${computerName ?? "Computer"} is offline.`}
               />
             )}
-            <time className="work-row-time" dateTime={thread.updated_at}>
-              {relativeTime(thread.updated_at)}
-            </time>
-          </span>
-          <span className="work-row-title">{thread.title}</span>
-          <span className="work-row-meta">
+            <span className="work-row-sep" aria-hidden="true">·</span>
             {renderStatus(thread)}
-            <ProviderIcon harness={thread.harness} size={14} className="work-row-provider" />
           </span>
         </button>
-        {action}
+        {menu}
       </div>
     );
   }
@@ -444,7 +462,7 @@ export default function Sidebar(props: Props) {
               className={`routine-row-when ${fuzzy ? "is-fuzzy" : ""}`}
               title={plainSchedule}
             >
-              {fuzzy ? `~${nextLabel}` : nextLabel}
+              {fuzzy ? aroundLabel(nextLabel) : nextLabel}
             </span>
             {recurring && (
               <span
@@ -486,7 +504,7 @@ export default function Sidebar(props: Props) {
               {run.source === "heartbeat" ? (
                 <>
                   <HeartPulse size={11} aria-hidden="true" />
-                  Heartbeat
+                  Automatic check-in
                 </>
               ) : (
                 "Routine"
@@ -514,8 +532,8 @@ export default function Sidebar(props: Props) {
             {unreadFailure && (
               <span
                 className="routine-error-dot inline"
-                aria-label="Unread failure"
-                title="Unread failure"
+                aria-label="Not seen yet"
+                title="Not seen yet"
               />
             )}
           </span>
@@ -548,7 +566,7 @@ export default function Sidebar(props: Props) {
                 className="work-show-more"
                 onClick={() => setSettledLimit((n) => n + SETTLED_PAGE)}
               >
-                Show more
+                Show more tasks
               </button>
             )}
           </div>
@@ -577,7 +595,7 @@ export default function Sidebar(props: Props) {
           {showErrorDot && (
             <span
               className="routine-error-dot inline"
-              aria-label={`${unreadFailedCount} failed`}
+              aria-label={failedRunsLabel(unreadFailedCount)}
             />
           )}
           <span className="work-shelf-count">{count}</span>
@@ -587,7 +605,7 @@ export default function Sidebar(props: Props) {
           <div className="work-shelf-list">
             {runs.length === 0 ? (
               <p className="panel-hint work-empty-hint">
-                {searching ? "No matching runs" : "No past runs yet"}
+                {searching ? "No past runs found" : "No past runs yet"}
               </p>
             ) : (
               runs.map((run) => renderRoutineRunRow(run))
@@ -599,7 +617,7 @@ export default function Sidebar(props: Props) {
                 disabled={props.loadingMoreSettledRuns}
                 onClick={() => props.onLoadMoreSettledRuns?.()}
               >
-                {props.loadingMoreSettledRuns ? "Loading…" : "Show more"}
+                {props.loadingMoreSettledRuns ? "Loading…" : "Show more runs"}
               </button>
             )}
           </div>
@@ -619,27 +637,6 @@ export default function Sidebar(props: Props) {
           <X size={18} />
         </button>
       </div>
-      <header className="panel-head">
-        <label className="sidebar-search">
-          <Search size={15} aria-hidden="true" />
-          <input
-            type="search"
-            aria-label={activeMode === "routines" ? "Search routines" : "Search threads"}
-            placeholder={activeMode === "routines" ? "Search routines" : "Search threads"}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-        <button
-          className={`icon sidebar-head-btn ${page.name === "work-new" ? "selected" : ""}`}
-          aria-label={activeMode === "routines" ? "New routine or thread" : "New work thread"}
-          title={activeMode === "routines" ? "New routine or thread" : "New thread"}
-          disabled={!key}
-          onClick={() => props.onNewWorkThread?.(activeMode === "routines" ? "routine" : "work")}
-        >
-          <SquarePen size={17} />
-        </button>
-      </header>
       <nav className="panel-nav" aria-label="Views">
         {props.directChats.map(({ participant }) => {
           const current = page.name === "direct" && page.participantId === participant.id;
@@ -703,13 +700,13 @@ export default function Sidebar(props: Props) {
           <span className="rich-nav-name">Plugins</span>
           {plugins.length > STACK && <span className="member-count">+{plugins.length - STACK}</span>}
           {pluginTrouble && (
-            <span className="unread-dot warn" role="status" aria-label="A plugin needs attention" title="A plugin needs attention" />
+            <span className="unread-dot warn" role="status" aria-label="A plugin needs attention." title="A plugin needs attention." />
           )}
         </button>
       </nav>
 
       <div className="sidebar-mode-bar">
-        <div className="choice sidebar-mode-choice" role="tablist" aria-label="Threads and routines">
+        <div className="choice sidebar-mode-choice" role="tablist" aria-label="Tasks and routines">
           <button
             type="button"
             role="tab"
@@ -717,7 +714,7 @@ export default function Sidebar(props: Props) {
             className={activeMode === "threads" ? "selected" : ""}
             onClick={() => selectMode("threads")}
           >
-            Threads
+            Tasks
           </button>
           <button
             type="button"
@@ -731,29 +728,47 @@ export default function Sidebar(props: Props) {
               <span
                 className="routine-error-dot"
                 role="status"
-                aria-label={`${unreadFailedCount} failed routine ${unreadFailedCount === 1 ? "run" : "runs"}`}
-                title={`${unreadFailedCount} failed routine ${unreadFailedCount === 1 ? "run" : "runs"}`}
+                aria-label={failedRunsLabel(unreadFailedCount)}
+                title={failedRunsLabel(unreadFailedCount)}
               />
             )}
           </button>
         </div>
+        <Button
+          className={`sidebar-new-btn ${page.name === "work-new" ? "selected" : ""}`}
+          disabled={!key}
+          onClick={() => props.onNewWorkThread?.(activeMode === "routines" ? "routine" : "work")}
+        >
+          <Plus size={15} aria-hidden="true" />
+          {activeMode === "routines" ? "New routine" : "New task"}
+        </Button>
       </div>
+      <label className="sidebar-search">
+        <Search size={15} aria-hidden="true" />
+        <input
+          type="search"
+          aria-label={activeMode === "routines" ? "Search routines" : "Search tasks"}
+          placeholder={activeMode === "routines" ? "Search routines" : "Search tasks"}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
 
       {activeMode === "threads" ? (
-        <section className="panel-scroll work-sidebar" aria-label="Work threads">
+        <section className="panel-scroll work-sidebar" aria-label="Tasks">
           <div className="work-active" data-bucket="default">
             {buckets.default.length === 0 ? (
               <p className="panel-hint work-empty-hint">
-                {searching ? "No threads found" : "No active threads"}
+                {searching ? "No tasks found" : "No tasks yet"}
               </p>
             ) : (
               buckets.default.map((thread) => renderThreadRow(thread))
             )}
           </div>
           <div className="work-shelves">
-            {buckets.working.length > 0 && renderShelf("working", "Working", buckets.working)}
-            {buckets.snoozed.length > 0 && renderShelf("snoozed", "Snoozed", buckets.snoozed)}
-            {renderShelf("settled", "Settled", buckets.settled)}
+            {buckets.working.length > 0 && renderShelf("working", "In progress", buckets.working)}
+            {buckets.snoozed.length > 0 && renderShelf("snoozed", "Later", buckets.snoozed)}
+            {renderShelf("settled", "Done", buckets.settled)}
           </div>
         </section>
       ) : (
@@ -764,13 +779,13 @@ export default function Sidebar(props: Props) {
           <div className="routine-bucket-group" data-routine-bucket="upcoming">
             {groupedRoutines.upcoming.length > 0 ? (
               <>
-                <div className="routine-group-label">Upcoming</div>
+                <div className="routine-group-label">Today or tomorrow</div>
                 {groupedRoutines.upcoming.map((routine) => renderRoutineRow(routine))}
               </>
             ) : (
               groupedRoutines.later.length === 0 && (
                 <p className="panel-hint work-empty-hint">
-                  {searching ? "No routines found" : "No routines scheduled"}
+                  {searching ? "No routines found" : "No routines yet"}
                 </p>
               )
             )}
@@ -778,13 +793,13 @@ export default function Sidebar(props: Props) {
 
           {groupedRoutines.later.length > 0 && (
             <div className="routine-bucket-group" data-routine-bucket="later">
-              <div className="routine-group-label">Later</div>
+              <div className="routine-group-label">After tomorrow</div>
               {groupedRoutines.later.map((routine) => renderRoutineRow(routine))}
             </div>
           )}
 
           <div className="work-shelves">
-            {renderRoutineShelf("settled", "Settled", visibleSettledRuns, settledRunsCount)}
+            {renderRoutineShelf("settled", "Past runs", visibleSettledRuns, settledRunsCount)}
           </div>
         </section>
       )}
@@ -795,30 +810,34 @@ export default function Sidebar(props: Props) {
           <span className="profile-link-name">{props.profile.display_name}</span>
           <span className="agent-link-hint">You</span>
         </button>
-        <div className="sidebar-server-row">
+        <div className="sidebar-settings">
           <button
             className={`server-settings-trigger ${page.name === "settings" ? "selected" : ""}`}
             aria-current={page.name === "settings" ? "page" : undefined}
             onClick={() => props.onPage("settings")}
-            title={serverTooltip}
           >
             <Settings size={15} />
-            <span className="server-settings-nav">
-              <span className="server-settings-label">
-                <span>Settings</span>
-                <span className={`dot ${serverDot}`} aria-hidden="true" />
-              </span>
-              {props.desktopHost ? (
-                <small>{props.desktopHost.replace(/^https?:\/\//, "")}</small>
-              ) : (
-                <small>{serverStatusText}</small>
+            <span>Settings</span>
+          </button>
+          {attention && (
+            <div className="sidebar-attention" role="status">
+              <span>{attention.message}</span>
+              {attention.action && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => props.onOpenSettings(attention.action!.section)}
+                >
+                  {attention.action.label}
+                </button>
               )}
-            </span>
-          </button>
-          <button className="icon services-refresh" aria-label="Refresh server status and agent" title="Refresh"
-            disabled={disabled} onClick={props.onRefresh}>
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-          </button>
+              {attention.retry && (
+                <button type="button" className="button" onClick={props.onRetry}>
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </footer>
     </>

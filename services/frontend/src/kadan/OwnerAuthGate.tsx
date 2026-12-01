@@ -59,6 +59,16 @@ export default function OwnerAuthGate({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [state, checkAuth]);
 
+  // Waiting for a Kadan password to be created on the other computer: check by itself.
+  const waitingForPassword = state.kind === "ready" && !state.status.authenticated && !state.status.configured;
+  useEffect(() => {
+    if (!waitingForPassword) return;
+    const timer = setInterval(() => {
+      void checkAuth();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [waitingForPassword, checkAuth]);
+
   useEffect(() => {
     const onAuthEvent = () => {
       void checkAuth();

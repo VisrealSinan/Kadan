@@ -7,6 +7,7 @@ import * as pet from "./pet.ts";
 import * as petImport from "./petImport.ts";
 import * as petCreation from "./petCreation.ts";
 import * as problem from "./problem.ts";
+import * as petLabels from "./petLabels.ts";
 
 const source = ts.transpileModule(
   readFileSync(new URL("./PetEditor.tsx", import.meta.url), "utf8"),
@@ -59,7 +60,7 @@ async function editor(t, jobs = []) {
     useEffect(effect, dependencies) {
       const index = cursor++;
       const previous = slots[index];
-      if (!previous || dependencies.some((value, i) => value !== previous.dependencies[i])) {
+      if (!previous || !dependencies || dependencies.some((value, i) => value !== previous.dependencies[i])) {
         const slot = slots[index] = { dependencies };
         effects.push(() => { previous?.cleanup?.(); slot.cleanup = effect(); });
       }
@@ -70,7 +71,8 @@ async function editor(t, jobs = []) {
     react, "react/jsx-runtime": { jsx, jsxs: jsx }, "lucide-react": {},
     "./pet": pet, "./petImport": petImport, "./petCreation": petCreation,
     "./Pet.tsx": { agentPet: () => ({ url: "hatchling", version: 2 }) },
-    "./PetStage": { default: "PetStage", animationLabel: name => name },
+    "./PetStage": { default: "PetStage" },
+    "./petLabels": petLabels,
     "./PetContext": {
       petSheet: job => job?.manifest ? { url: "saved-sheet", version: job.manifest.sprite_version } : null,
       usePetImage: () => ({ ready: true, failed: false }),
@@ -129,8 +131,9 @@ async function editor(t, jobs = []) {
   const button = label => find(node => node.type === "button" && node.props.children === label);
   const pickerButton = label => find(node => node.type === "button" && node.props.children?.at?.(-1) === label);
   const fileInputs = () => elements().filter(node => node.type === "input" && node.props.type === "file");
-  const clearButton = () => find(node => node.props?.["aria-label"] === "Choose different files");
+  const clearButton = () => find(node => node.props?.["aria-label"] === "Remove selected file or folder");
   const nameInput = () => find(node => node.props?.id === "pet-import-name");
+  const importForm = () => find(node => node.type === "form" && node.props.className?.includes("pet-import"));
   function unmount() {
     if (!mounted) return;
     mounted = false;
@@ -140,7 +143,7 @@ async function editor(t, jobs = []) {
   render();
   await settle();
   render();
-  if (!jobs.length) find(node => node.props?.role === "tab" && node.props.children.at(-1) === " Import").props.onClick();
+  if (!jobs.length) button("Have a pet file?").props.onClick();
   render();
   return {
     probes, urls, revoked, requests, selections, unmount, render, find, button,
@@ -179,7 +182,7 @@ async function editor(t, jobs = []) {
       name: nameInput()?.props.disabled === true,
       files: fileInputs()[0].props.disabled === true,
       folder: fileInputs()[1].props.disabled === true,
-      chooseFiles: pickerButton(" Choose files").props.disabled === true,
+      chooseFiles: pickerButton(" Choose file").props.disabled === true,
       chooseFolder: pickerButton(" Choose folder").props.disabled === true,
     }),
     newPet() { find(node => node.props?.className?.includes("pet-card new")).props.onClick(); render(); },
@@ -192,8 +195,8 @@ async function editor(t, jobs = []) {
       const shown = problem.describeProblem(node.props.error);
       return [shown.detail ? `${shown.message} ${shown.detail}` : shown.message];
     }),
-    onSubmit: () => find(node => node.type === "form").props.onSubmit,
-    async submit() { await find(node => node.type === "form").props.onSubmit(event); render(); },
+    onSubmit: () => importForm().props.onSubmit,
+    async submit() { await importForm().props.onSubmit(event); render(); },
     imports: () => requests.filter(request => request.path.endsWith("/imports")),
     respondWith(value) { importResponse = value; },
     usePet() { button("Use pet").props.onClick(); },
@@ -351,7 +354,7 @@ test("current image failures and unsupported dimensions stay visible and cannot 
   await view.flush();
   view.probes[0].onerror();
   await view.flush();
-  assert.match(view.alerts()[0], /could not be read as an image/);
+  assert.match(view.alerts()[0], /^That doesn't look like a pet file\. Can't open this image\.$/);
   assert.ok(view.revoked.includes(view.probes[0].src));
   assert.equal(view.ready(), false);
   await view.submit();
@@ -360,7 +363,7 @@ test("current image failures and unsupported dimensions stay visible and cannot 
   await view.flush();
   loaded(view.probes[1], 100, 100);
   await view.flush();
-  assert.match(view.alerts()[0].join(""), /100x100/);
+  assert.match(view.alerts()[0], /^That doesn't look like a pet file\. This image is 100 × 100 pixels\./);
   assert.equal(view.ready(), false);
   await view.submit();
   assert.equal(view.imports().length, 0);
@@ -473,7 +476,7 @@ for (const outcome of ["success", "failure"]) {
 test("adding expressions starts a candidate without selecting it", async (t) => {
   const source = { ...imported, origin: "generated", manifest: { sprite_version: 2, base_asset_id: "base" } };
   const view = await editor(t, [source]);
-  const upgrade = view.button("Add new expressions");
+  const upgrade = view.button("Add feelings");
   assert.equal(upgrade.props.disabled, false);
   upgrade.props.onClick();
   await view.flush();
@@ -495,34 +498,74 @@ test("repair includes all expressive and preserved strips on an upgraded pet", a
   assert.equal(names.length, 29);
   assert.ok(names.includes("look-1"));
   assert.ok(names.includes("annoyed"));
-  assert.equal(view.button("Add new expressions"), undefined);
+  assert.equal(view.button("Add feelings"), undefined);
 });
 
-test("preview categories reflect the candidate's sheet version", () => {
-  const stage = ts.transpileModule(
+function stage(sheet) {
+  const source = ts.transpileModule(
     readFileSync(new URL("./PetStage.tsx", import.meta.url), "utf8"),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
   ).outputText;
   const jsx = (type, props) => ({ type, props });
+  const timers = [];
   const modules = {
-    react: { useState: value => [value, () => {}] },
-    "react/jsx-runtime": { jsx, jsxs: jsx }, "./Pet.tsx": { default: "Pet" }, "./pet": pet,
+    react: { useState: value => [value, () => {}], useEffect: effect => effect() },
+    "react/jsx-runtime": { jsx, jsxs: jsx }, "./Pet.tsx": { default: "Pet" }, "./pet": pet, "./petLabels": petLabels,
   };
   const exports = {};
-  runInNewContext(stage, { exports, require: name => modules[name] });
-  function buttons(node) {
-    if (!node || typeof node !== "object") return [];
-    return [
-      ...(node.type === "button" ? [node.props.children] : []),
-      ...[node.props.children].flat(Infinity).flatMap(buttons),
-    ];
-  }
+  runInNewContext(source, {
+    exports, require: name => { assert.ok(name in modules, name); return modules[name]; },
+    window: { setTimeout: (_, ms) => timers.push(ms) }, clearTimeout() {},
+  });
+  const nodes = node => !node || typeof node !== "object" ? []
+    : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)];
+  const tree = nodes(exports.default({ sheet }));
+  return { tree, timers, labels: tree.filter(node => node.type === "button").map(node => node.props.children) };
+}
+
+test("the preview plays by itself and keeps every animation behind See all animations", () => {
   for (const version of [1, 2, 3]) {
-    const labels = buttons(exports.default({ sheet: { url: "pet", version } }));
-    assert.ok(labels.includes("Idle"));
-    assert.equal(labels.includes("Look directions"), version >= 2);
-    assert.equal(labels.includes("Sleep & Activity"), version === 3);
-    assert.equal(labels.includes("Emotions"), version === 3);
-    assert.ok(!labels.includes("Annoyed"));
+    const { tree, timers, labels } = stage({ url: "pet", version });
+    assert.equal(timers.length, 1, "autoplay schedules the next animation");
+    assert.equal(tree.find(node => node.type === "Pet").props.state, "idle");
+    const all = tree.find(node => node.type === "details");
+    assert.equal(all.props.open, undefined, "the full list starts closed");
+    assert.ok(tree.some(node => node.type === "summary" && node.props.children === "See all animations"));
+    assert.ok(labels.includes("Play all"));
+    assert.ok(labels.includes("Resting"));
+    assert.ok(labels.includes("Checking"));
+    assert.equal(labels.includes("Annoyed"), version === 3);
+    assert.equal(labels.length, 1 + petLabels.playlist(version).length);
+    assert.ok(!labels.some(label => /°|Core|Review/.test(label)));
   }
+});
+
+test("creating shows plain progress without stage names or counters", async t => {
+  const view = await editor(t, [{
+    ...imported, origin: "generated", status: "running", stage: "generating_running_right_strip",
+    completed_steps: 3, total_steps: 12, manifest: null,
+  }]);
+  const text = JSON.stringify(view.find(node => node.type === "section"));
+  assert.match(text, /Drawing your pet…/);
+  assert.match(text, /This takes a few minutes\. You can close this window\./);
+  assert.doesNotMatch(text, /generating|3 \/ 12|strip/i);
+  assert.ok(view.find(node => node.type === "Button" && node.props.children === "Stop drawing"));
+});
+
+test("New pet needs a description and one button; a pet file is behind a small link", async t => {
+  const view = await editor(t);
+  assert.ok(view.find(node => node.type === "p" && node.props.children === "Drop your pet file or folder here"));
+  view.button("Describe a pet instead").props.onClick();
+  view.render();
+  const draw = view.find(node => node.type === "Button" && node.props.children === "Draw pet");
+  assert.equal(draw.props.busyLabel, "Starting…");
+  assert.equal(draw.props.type, "submit");
+  assert.ok(view.button("Have a pet file?"));
+  assert.equal(view.find(node => node.props?.id === "pet-import-name"), undefined);
+});
+
+test("the pet in use shows a badge instead of a button", async t => {
+  const view = await editor(t, [{ ...imported }]);
+  assert.equal(view.button("Use pet").props.disabled, false);
+  assert.equal(view.button("In use"), undefined);
 });

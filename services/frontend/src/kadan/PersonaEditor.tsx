@@ -1,255 +1,159 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Eye, Pencil, X } from "lucide-react";
-import { agentPath, api } from "./api";
-import ConfirmDialog from "./ConfirmDialog";
+import { formatWhen, getJson, kadanPath, sendJson, storagePath, useAction } from "../server/api";
 import Markdown from "./Markdown";
 import ProblemMessage from "./ProblemMessage";
 import { retryable } from "./problem";
 import type { Resource } from "./types";
+import { Button, Loading, Notice } from "./ui";
+
+interface Version {
+  version: number;
+  created_at: string;
+  snapshot: Resource;
+}
 
 interface Props {
   agentKey: string;
   agentName: string;
-  onClose: () => void;
 }
 
-const MAX_LENGTH = 16000;
-
-/** Markdown editor modal for an agent's single saved persona. */
-export default function PersonaEditor({ agentKey, agentName, onClose }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const active = useRef(true);
-  const pending = useRef(false);
-  const [saved, setSaved] = useState<Resource | null>(null);
+/** The one place to change how the agent acts and talks: a text box, **Save**, and earlier versions. */
+export default function PersonaEditor({ agentKey, agentName }: Props) {
+  const [persona, setPersona] = useState<Resource | null | undefined>(undefined);
   const [markdown, setMarkdown] = useState("");
-  const [mode, setMode] = useState<"write" | "preview">("write");
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<unknown>("");
+  const [versions, setVersions] = useState<Version[]>([]);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<unknown>("");
   const [notice, setNotice] = useState("");
-  const [latest, setLatest] = useState<Resource | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-
-  const dirty = !loading && markdown !== (saved?.markdown ?? "");
+  const [refresh, setRefresh] = useState(0);
+  const action = useAction();
+  /** The text last loaded or saved; null until the first load. */
+  const savedText = useRef<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const remember = (text: string) => {
+    savedText.current = text;
+    setSaved(text);
+  };
 
   useEffect(() => {
-    active.current = true;
-    dialog.current?.showModal();
-    void loadInitial();
-    return () => {
-      active.current = false;
-    };
-  }, [agentKey]);
+    const controller = new AbortController();
+    getJson<Resource | null>(`${kadanPath(agentKey)}/persona`, controller.signal)
+      .then(async (value) => {
+        if (controller.signal.aborted) return;
+        // A reload keeps whatever the person has typed but not saved.
+        const text = value?.markdown ?? "";
+        const previous = savedText.current;
+        setMarkdown((draft) => (previous === null || draft === previous ? text : draft));
+        remember(text);
+        setPersona(value);
+        setLoadError("");
+        const rows = value
+          ? await getJson<Version[]>(`${storagePath(agentKey)}/resources/${value.id}/versions`, controller.signal)
+          : [];
+        if (!controller.signal.aborted) setVersions([...rows].sort((a, b) => b.version - a.version));
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setLoadError(failure);
+      });
+    return () => controller.abort();
+  }, [agentKey, refresh]);
 
-  async function loadInitial() {
-    setLoading(true);
-    setError("");
-    try {
-      const value = await api<Resource | null>(`${agentPath(agentKey)}/persona`);
-      if (!active.current) return;
-      setSaved(value);
-      setMarkdown(value?.markdown ?? "");
-    } catch (e) {
-      if (active.current) setError(retryable(e, () => void loadInitial()));
-    } finally {
-      if (active.current) setLoading(false);
-    }
-  }
+  const changed = markdown !== (saved ?? "");
+  const reload = () => setRefresh((value) => value + 1);
+  // **Try again** saves what is typed now on top of the version loaded now.
+  const latest = useRef({ markdown, version: persona?.version ?? null });
+  useEffect(() => { latest.current = { markdown, version: persona?.version ?? null }; });
 
-  function close() {
-    if (pending.current) return;
-    if (dirty) {
-      setConfirmDiscard(true);
-      return;
-    }
-    closeNow();
-  }
-
-  function closeNow() {
-    active.current = false;
-    onClose();
-  }
-
-  async function reloadLatest() {
-    if (pending.current) return;
-    pending.current = true;
-    setSaving(true);
-    setError("");
-    try {
-      const value = await api<Resource | null>(`${agentPath(agentKey)}/persona`);
-      if (!active.current) return;
-      setSaved(value);
-      setLatest(value);
-      setNotice("Latest saved version loaded below. Your draft is unchanged.");
-    } catch (e) {
-      if (active.current) setError(retryable(e, () => void reloadLatest()));
-    } finally {
-      pending.current = false;
-      if (active.current) setSaving(false);
-    }
-  }
-
-  async function save(event?: React.FormEvent) {
-    event?.preventDefault();
-    if (pending.current || loading || !markdown.trim()) return;
-    pending.current = true;
-    setSaving(true);
-    setError("");
+  async function save() {
+    const { markdown, version } = latest.current;
+    if (!markdown.trim()) return;
     setNotice("");
-    try {
-      const value = await api<Resource>(
-        `${agentPath(agentKey)}/persona`,
-        {
-          markdown,
-          expected_version: saved?.version ?? null,
-        },
-        "PUT",
-      );
-      if (!active.current) return;
-      setSaved(value);
-      setMarkdown(value.markdown);
-      setLatest(null);
-      setNotice("Saved");
-    } catch (e) {
-      if (active.current) setError(retryable(e, () => void save()));
-    } finally {
-      pending.current = false;
-      if (active.current) setSaving(false);
-    }
+    await action.run(async () => {
+      try {
+        await sendJson<Resource>(`${kadanPath(agentKey)}/persona`, "PUT", {
+          markdown, expected_version: version,
+        });
+      } catch (error) {
+        // Load the version saved elsewhere quietly, so **Try again** saves on top of it.
+        reload();
+        throw retryable(error, () => void save());
+      }
+      setNotice("Saved.");
+      remember(markdown);
+      reload();
+    });
   }
 
-  const busy = loading || saving;
+  async function restore(version: Version) {
+    if (!persona) return;
+    setNotice("");
+    await action.run(async () => {
+      await sendJson(`${storagePath(agentKey)}/resources/${persona.id}/versions/${version.version}/restore`, "POST", {
+        expected_version: persona.version,
+      });
+      setViewing(null);
+      setMarkdown(version.snapshot.markdown);
+      remember(version.snapshot.markdown);
+      setNotice(`Restored version ${version.version}.`);
+      reload();
+    });
+  }
+
+  if (persona === undefined && !loadError) return <Loading>Loading…</Loading>;
+  if (persona === undefined) {
+    return <ProblemMessage error={loadError} about={{ item: "personality" }} onRetry={reload} />;
+  }
 
   return (
-    <dialog
-      ref={dialog}
-      className="persona-modal"
-      aria-labelledby="persona-editor-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        close();
-      }}
-    >
-      <form className="persona-modal-form" onSubmit={save}>
-        <header className="persona-modal-head">
-          <div>
-            <h2 id="persona-editor-title">{agentName}’s persona</h2>
-            <p className="field-hint">
-              Markdown instructions describing how {agentName} should respond and work with you.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="icon"
-            aria-label="Close persona editor"
-            disabled={saving}
-            onClick={close}
-          >
-            <X size={18} />
-          </button>
-        </header>
-
-        <div className="persona-modal-toolbar">
-          <div className="choice" role="group" aria-label="Editor view">
-            <button
-              type="button"
-              aria-pressed={mode === "write"}
-              className={mode === "write" ? "selected" : ""}
-              disabled={loading}
-              onClick={() => setMode("write")}
-            >
-              <Pencil size={14} />
-              Write
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === "preview"}
-              className={mode === "preview" ? "selected" : ""}
-              disabled={loading}
-              onClick={() => setMode("preview")}
-            >
-              <Eye size={14} />
-              Preview
-            </button>
-          </div>
-          <span className="persona-modal-count">
-            {markdown.length.toLocaleString()} / {MAX_LENGTH.toLocaleString()}
-          </span>
-        </div>
-
-        {loading ? (
-          <p className="field-hint" role="status">Loading persona…</p>
-        ) : mode === "write" ? (
-          <label className="persona-modal-field">
-            <span className="sr-only">Persona Markdown instructions</span>
-            <textarea
-              autoFocus
-              required
-              rows={14}
-              maxLength={MAX_LENGTH}
-              value={markdown}
-              disabled={busy}
-              placeholder={`How should ${agentName} talk, think, and work with you?`}
-              onChange={(event) => setMarkdown(event.target.value)}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                  event.preventDefault();
-                  void save();
-                }
-              }}
-            />
-          </label>
-        ) : (
-          <div className="persona-modal-preview">
-            {markdown.trim() ? (
-              <Markdown>{markdown}</Markdown>
-            ) : (
-              <p className="field-hint">No persona instructions yet.</p>
-            )}
-          </div>
+    <div className="persona-editor">
+      <label className="persona-field">
+        <span className="persona-label">
+          Personality
+          <span className="field-hint">How {agentName} acts and talks.</span>
+        </span>
+        <textarea rows={10} value={markdown} disabled={action.busy}
+          onChange={(event) => { setMarkdown(event.target.value); setNotice(""); }} />
+      </label>
+      <ProblemMessage error={loadError} about={{ item: "personality" }} onRetry={reload} />
+      <ProblemMessage error={action.error} about={{ item: "personality" }} retrying={action.busy}
+        onDismiss={() => action.setError("")} />
+      {notice && <Notice tone="success" onDismiss={() => setNotice("")}>{notice}</Notice>}
+      <div className="persona-actions">
+        {changed && (
+          <Button disabled={action.busy} onClick={() => setMarkdown(saved ?? "")}>Undo changes</Button>
         )}
+        <Button variant="primary" busy={action.busy} disabled={!changed || !markdown.trim()} onClick={() => void save()}>
+          Save
+        </Button>
+      </div>
 
-        {error ? (
-          <div className="persona-problem">
-            <ProblemMessage error={error} retrying={busy} />
-            <button type="button" disabled={busy} onClick={() => void reloadLatest()}>
-              Load latest for comparison
-            </button>
-          </div>
-        ) : null}
-
-        {latest && (
-          <details open className="persona-modal-latest">
-            <summary>Saved version · v{latest.version}</summary>
-            <Markdown>{latest.markdown}</Markdown>
-          </details>
-        )}
-
-        {notice && (
-          <p role="status" className="success">
-            {notice}
-          </p>
-        )}
-
-        <div className="form-actions">
-          <button type="button" disabled={saving} onClick={close}>
-            {dirty ? "Discard" : "Close"}
-          </button>
-          <button className="primary" disabled={busy || !markdown.trim()}>
-            <Check size={16} />
-            {saving ? "Saving…" : "Save persona"}
-          </button>
-        </div>
-      </form>
-      {confirmDiscard && (
-        <ConfirmDialog
-          title={`Discard changes to ${agentName}'s personality?`}
-          message="Your changes won't be saved."
-          confirm="Discard"
-          onConfirm={closeNow}
-          onClose={() => setConfirmDiscard(false)}
-        />
+      {versions.length > 1 && (
+        <details className="persona-versions">
+          <summary>Earlier versions</summary>
+          <p className="field-hint">Restoring a version makes it the current one.</p>
+          <ul>
+            {versions.map((version, index) => (
+              <li key={version.version}>
+                <div className="persona-version-row">
+                  <span>
+                    <strong>{index === 0 ? "Current version" : `Version ${version.version}`}</strong>
+                    <small>{formatWhen(version.created_at)}</small>
+                  </span>
+                  <Button onClick={() => setViewing(viewing === version.version ? null : version.version)}>
+                    {viewing === version.version ? "Hide" : "View"}
+                  </Button>
+                  {index > 0 && (
+                    <Button disabled={action.busy} onClick={() => void restore(version)}>Restore</Button>
+                  )}
+                </div>
+                {viewing === version.version && (
+                  <div className="persona-version-preview"><Markdown>{version.snapshot.markdown}</Markdown></div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
-    </dialog>
+    </div>
   );
 }
