@@ -19,13 +19,13 @@ function loadHelpers() {
 
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).flatMap(child => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).map(textOf).join("");
 }
 
 function renderGroupChat({ stateValues = [], props = {}, desktop } = {}) {
@@ -74,6 +74,7 @@ function renderGroupChat({ stateValues = [], props = {}, desktop } = {}) {
     "./PetEditor": { default: "PetEditor" },
     "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
     "./ConfirmDialog": { default: "ConfirmDialog" },
@@ -318,14 +319,14 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   const fullText = textOf(tree);
 
   // Turn-cap notice is displayed clearly.
-  assert.ok(fullText.includes("Agent replies are paused"));
+  assert.ok(fullText.includes("The agents paused so you can catch up. Send a message to continue."));
 
   // Messages, sender badges, and handoff/suppressed indicators render.
   const articles = all.filter(node => node.type === "article");
   assert.equal(articles.length, 2);
   assert.ok(textOf(articles[0]).includes("Tagged @dot"));
   assert.ok(textOf(articles[1]).includes("External"));
-  assert.ok(textOf(articles[1]).includes("Handoff paused"));
+  assert.ok(textOf(articles[1]).includes("Reply paused"));
 
   // Discord-style rows: each sender block opens with an avatar and name; the user shows their profile name.
   assert.ok(articles.every(node => node.props.className.includes("starts-block")));
@@ -492,7 +493,7 @@ test("a private chat shows only its agent, always asks it to reply, and hides ro
   assert.ok(text.includes("Dot will be asked to reply"));
   assert.equal(all.some(node => node.props?.className === "gc-tag-bar"), false);
   assert.equal(text.includes("Participants & Connections"), false);
-  assert.equal(all.find(node => node.type === "textarea").props.placeholder, "Message Dot");
+  assert.equal(all.find(node => node.type === "ChatComposer").props.placeholder, "Message Dot");
   assert.ok(all.some(node => node.type === "button" && textOf(node) === "Edit pet"));
 });
 
@@ -676,4 +677,18 @@ test("Connect ChatGPT drawer gates download behind Remote access setup in host a
     false,
   );
   assert.ok(remoteAll.some(node => node.type === "button" && textOf(node).includes("View remote access status")));
+});
+
+test("a Group Chat message that didn't send shows in the shared composer, with problems above it", () => {
+  const stateValues = [];
+  stateValues[3] = false;
+  stateValues[5] = new Error("offline");
+  stateValues[10] = { client_request_id: "req-1", content: "Hello all", handoff_to_participant_ids: [], reply_to_message_id: null };
+  const all = elements(renderGroupChat({ stateValues }));
+  const composer = all.find(node => node.type === "ChatComposer");
+  assert.equal(composer.props.unsent.content, "Hello all");
+  for (const action of ["onRetry", "onEdit", "onDiscard"]) assert.equal(typeof composer.props.unsent[action], "function");
+  assert.equal(composer.props.problem.type, "ProblemMessage");
+  assert.equal(all.filter(node => node.type === "ProblemMessage" && node.props.error === stateValues[5]).length, 1);
+  assert.equal(all.some(node => typeof node.props?.children === "string" && node.props.children.includes("may not have been sent")), false);
 });

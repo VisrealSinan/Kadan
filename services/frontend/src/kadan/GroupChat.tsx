@@ -2,7 +2,6 @@ import type { AgentHeartbeatView } from "./routines";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowDown,
-  ArrowUp,
   AtSign,
   Check,
   CheckCircle2,
@@ -37,6 +36,7 @@ import {
   pluginReadinessSummary,
   resolveTaggedParticipantIds,
   turnCapNotice,
+  TURN_PAUSED,
   type ActiveMention,
   type ChatGptPluginReadiness,
   type GroupChatCreateParticipantResponse,
@@ -50,6 +50,7 @@ import Markdown from "./Markdown";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import { retryable } from "./problem";
 import { Notice, StatusPill } from "./ui";
+import ChatComposer, { useUndoDiscard } from "./ChatComposer";
 import Pet, { useMood } from "./Pet.tsx";
 import { ParticipantAvatar, UserAvatar } from "./PetAvatar";
 import { useAgentPet, usePetRefJob } from "./PetContext";
@@ -204,6 +205,7 @@ export default function GroupChat({
   const [replyTo, setReplyTo] = useState<GroupChatMessage | null>(null);
   const [checkingReadiness, setCheckingReadiness] = useState(false);
   const [confirmNewCode, setConfirmNewCode] = useState<GroupChatParticipant | null>(null);
+  const discardedMessage = useUndoDiscard<PendingGroupChatMessage>(restorePending);
 
   const activeRef = useRef(true);
   const storageReady = status?.tsuchi.state !== "unavailable";
@@ -326,13 +328,6 @@ export default function GroupChat({
     if (followLatest.current) scrollToLatest();
   }, [messages.length, scrollToLatest]);
 
-  useLayoutEffect(() => {
-    const node = composerRef.current;
-    if (!node) return;
-    node.style.height = "auto";
-    node.style.height = `${Math.min(node.scrollHeight, 200)}px`;
-  }, [draft]);
-
   async function loadOlderMessages() {
     if (loadingOlder || !messages.length) return;
     setLoadingOlder(true);
@@ -389,8 +384,41 @@ export default function GroupChat({
     );
   }
 
+  function storePending(payload: PendingGroupChatMessage | null) {
+    setPendingOutbox(payload);
+    try {
+      if (payload) sessionStorage.setItem(outboxKey, JSON.stringify(payload));
+      else sessionStorage.removeItem(outboxKey);
+    } catch {
+      // Ignore storage error.
+    }
+  }
+
+  function restorePending(payload: PendingGroupChatMessage) {
+    setPendingOutbox((current) => {
+      if (current) return current;
+      try {
+        sessionStorage.setItem(outboxKey, JSON.stringify(payload));
+      } catch {
+        // Ignore storage error.
+      }
+      return payload;
+    });
+  }
+
+  function editPending(payload: PendingGroupChatMessage) {
+    setDraft(payload.content);
+    setSelectedTags(payload.handoff_to_participant_ids);
+    setReplyTo(
+      payload.reply_to_message_id ? messagesById.get(payload.reply_to_message_id) ?? null : null,
+    );
+    storePending(null);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }
+
   async function submitMessage(payload: PendingGroupChatMessage) {
     if (sending) return;
+    discardedMessage.clear();
     setSending(true);
     setError("");
     setPendingOutbox(payload);
@@ -447,8 +475,7 @@ export default function GroupChat({
     }
   }
 
-  function handleSend(event?: React.FormEvent) {
-    event?.preventDefault();
+  function handleSend() {
     const trimmed = draft.trim();
     if (!trimmed || sending || !storageReady) return;
     void submitMessage({
@@ -686,50 +713,12 @@ export default function GroupChat({
       </header>
       )}
 
-      <ProblemMessage error={error} about={{ item: "chat" }} onDismiss={() => setError("")} />
-
       {notice && (
         <Notice tone="success" className="group-chat-notice" onDismiss={() => setNotice("")}>{notice}</Notice>
       )}
 
       {capBanner && (
         <Notice tone="warning" className="group-chat-notice">{capBanner}</Notice>
-      )}
-
-      {pendingOutbox && !sending && (
-        <Notice
-          tone="warning"
-          className="group-chat-notice"
-          actions={
-            <>
-              <button type="button" onClick={() => void submitMessage(pendingOutbox)}>
-                Try again
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraft(pendingOutbox.content);
-                  setSelectedTags(pendingOutbox.handoff_to_participant_ids);
-                  setReplyTo(
-                    pendingOutbox.reply_to_message_id
-                      ? messagesById.get(pendingOutbox.reply_to_message_id) ?? null
-                      : null,
-                  );
-                  setPendingOutbox(null);
-                  try {
-                    sessionStorage.removeItem(outboxKey);
-                  } catch {
-                    // Ignore storage error.
-                  }
-                }}
-              >
-                Edit
-              </button>
-            </>
-          }
-        >
-          Your last message may not have been sent.
-        </Notice>
       )}
 
       <div className={`group-chat-body ${drawerOpen ? "with-drawer" : ""}`}>
@@ -869,7 +858,7 @@ export default function GroupChat({
                             )}
                             {msg.handoff_suppressed && (
                               <span className="gc-handoff-chip suppressed">
-                                Handoff paused (agent turn limit reached)
+                                {TURN_PAUSED}
                               </span>
                             )}
                           </footer>
@@ -898,134 +887,131 @@ export default function GroupChat({
           )}
 
           <div className="gc-composer-wrap">
-            {replier && replierReplying && (
-              <div className="gc-replying" role="status">
-                <ParticipantAvatar participant={replier} size={20} state={localPet ? petMood : "running"} />
-                <span>
-                  <strong>{replier.display_name}</strong> is replying
-                </span>
-                <span className="gc-replying-dots" aria-hidden="true"><i /><i /><i /></span>
-              </div>
-            )}
-            {replyTo && (
-              <div className="gc-replying-to">
-                <CornerUpLeft size={14} aria-hidden="true" />
-                <span className="gc-replying-to-text">
-                  Replying to <strong>{senderOf(replyTo).name}</strong>
-                  <span className="quiet"> {messageSnippet(replyTo.content, 60)}</span>
-                </span>
-                <button type="button" className="icon" aria-label="Cancel reply" onClick={() => setReplyTo(null)}>
-                  <X size={14} />
-                </button>
-              </div>
-            )}
-            {!direct && activeParticipants.length > 0 && (
-              <div className="gc-tag-bar" aria-label="Ask an agent to reply">
-                <span className="quiet gc-tag-label">
-                  <AtSign size={13} aria-hidden="true" />
-                  Ask to reply:
-                </span>
-                {activeParticipants.map((participant) => {
-                  const selected = effectiveTags.includes(participant.id);
-                  return (
-                    <button
-                      key={participant.id}
-                      type="button"
-                      className={`gc-chip ${selected ? "selected" : ""}`}
-                      aria-pressed={selected}
-                      onClick={() => toggleParticipantChip(participant)}
-                    >
-                      <ParticipantAvatar participant={participant} size={18} />
-                      <span>{participant.display_name}</span>
-                      <small>@{participant.handle}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {mention && mentionCandidates.length > 0 && (
-              <ul className="gc-mention-menu" role="listbox" aria-label="Mention a participant">
-                {mentionCandidates.map((candidate, index) => (
-                  <li key={candidate.id} role="option" aria-selected={index === safeMentionIndex}>
-                    <button
-                      type="button"
-                      className={index === safeMentionIndex ? "active" : ""}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        selectMention(candidate);
-                      }}
-                    >
-                      <ParticipantAvatar participant={candidate} size={22} />
-                      <strong>{candidate.display_name}</strong>
-                      <span className="quiet">@{candidate.handle}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <form className="composer gc-composer" onSubmit={handleSend}>
-              <label className="sr-only" htmlFor="group-chat-input">
-                Message Group Chat
-              </label>
-              <textarea
-                id="group-chat-input"
-                ref={composerRef}
-                rows={1}
-                maxLength={16000}
-                disabled={!storageReady || sending}
-                placeholder={
-                  direct
-                    ? `Message ${directAgent?.display_name ?? "this agent"}`
-                    : "Write a message… use @ to tag an agent or click a chip above"
-                }
-                value={draft}
-                onChange={(event) =>
-                  updateDraft(event.target.value, event.target.selectionStart ?? undefined)
-                }
-                onKeyDown={(event) => {
-                  if (mention && mentionCandidates.length > 0) {
-                    if (event.key === "ArrowDown") {
-                      event.preventDefault();
-                      setMentionIndex((idx) => (idx + 1) % mentionCandidates.length);
-                      return;
-                    }
-                    if (event.key === "ArrowUp") {
-                      event.preventDefault();
-                      setMentionIndex(
-                        (idx) =>
-                          (idx - 1 + mentionCandidates.length) % mentionCandidates.length,
-                      );
-                      return;
-                    }
-                    if (event.key === "Enter" || event.key === "Tab") {
-                      event.preventDefault();
-                      selectMention(mentionCandidates[safeMentionIndex]);
-                      return;
-                    }
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setMention(null);
-                      return;
-                    }
-                  }
-                  if (event.key === "Escape" && replyTo) {
+            <ChatComposer
+              id="group-chat-input"
+              className="gc-composer"
+              inputRef={composerRef}
+              label={direct ? `Message ${directAgent?.display_name ?? "this agent"}` : "Message Group Chat"}
+              placeholder={
+                direct
+                  ? `Message ${directAgent?.display_name ?? "this agent"}`
+                  : "Write a message… use @ to tag an agent or click a chip above"
+              }
+              value={draft}
+              onChange={updateDraft}
+              onSubmit={handleSend}
+              canSend={!!draft.trim() && !sending && storageReady}
+              disabled={!storageReady || sending}
+              sending={sending}
+              onKeyDown={(event) => {
+                if (mention && mentionCandidates.length > 0) {
+                  if (event.key === "ArrowDown") {
                     event.preventDefault();
-                    setReplyTo(null);
+                    setMentionIndex((idx) => (idx + 1) % mentionCandidates.length);
                     return;
                   }
-                  if (
-                    event.key === "Enter" &&
-                    !event.shiftKey &&
-                    !event.nativeEvent.isComposing
-                  ) {
+                  if (event.key === "ArrowUp") {
                     event.preventDefault();
-                    handleSend();
+                    setMentionIndex(
+                      (idx) => (idx - 1 + mentionCandidates.length) % mentionCandidates.length,
+                    );
+                    return;
                   }
-                }}
-              />
-              <div className="composer-bar">
+                  if (event.key === "Enter" || event.key === "Tab") {
+                    event.preventDefault();
+                    selectMention(mentionCandidates[safeMentionIndex]);
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setMention(null);
+                    return;
+                  }
+                }
+                if (event.key === "Escape" && replyTo) {
+                  event.preventDefault();
+                  setReplyTo(null);
+                }
+              }}
+              problem={<ProblemMessage error={error} about={{ item: "chat" }} onDismiss={() => setError("")} />}
+              unsent={pendingOutbox && !sending ? {
+                content: pendingOutbox.content,
+                onRetry: () => void submitMessage(pendingOutbox),
+                onEdit: () => editPending(pendingOutbox),
+                onDiscard: () => {
+                  storePending(null);
+                  discardedMessage.discard(pendingOutbox);
+                },
+              } : null}
+              discarded={discardedMessage.notice}
+              notices={<>
+                {!direct && activeParticipants.length > 0 && (
+                  <div className="gc-tag-bar" aria-label="Ask an agent to reply">
+                    <span className="quiet gc-tag-label">
+                      <AtSign size={13} aria-hidden="true" />
+                      Ask to reply:
+                    </span>
+                    {activeParticipants.map((participant) => {
+                      const selected = effectiveTags.includes(participant.id);
+                      return (
+                        <button
+                          key={participant.id}
+                          type="button"
+                          className={`gc-chip ${selected ? "selected" : ""}`}
+                          aria-pressed={selected}
+                          onClick={() => toggleParticipantChip(participant)}
+                        >
+                          <ParticipantAvatar participant={participant} size={18} />
+                          <span>{participant.display_name}</span>
+                          <small>@{participant.handle}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {mention && mentionCandidates.length > 0 && (
+                  <ul className="gc-mention-menu" role="listbox" aria-label="Mention a participant">
+                    {mentionCandidates.map((candidate, index) => (
+                      <li key={candidate.id} role="option" aria-selected={index === safeMentionIndex}>
+                        <button
+                          type="button"
+                          className={index === safeMentionIndex ? "active" : ""}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            selectMention(candidate);
+                          }}
+                        >
+                          <ParticipantAvatar participant={candidate} size={22} />
+                          <strong>{candidate.display_name}</strong>
+                          <span className="quiet">@{candidate.handle}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>}
+              status={replier && replierReplying && (
+                <div className="gc-replying" role="status">
+                  <ParticipantAvatar participant={replier} size={20} state={localPet ? petMood : "running"} />
+                  <span>
+                    <strong>{replier.display_name}</strong> is replying
+                  </span>
+                  <span className="gc-replying-dots" aria-hidden="true"><i /><i /><i /></span>
+                </div>
+              )}
+              context={replyTo && (
+                <div className="gc-replying-to">
+                  <CornerUpLeft size={14} aria-hidden="true" />
+                  <span className="gc-replying-to-text">
+                    Replying to <strong>{senderOf(replyTo).name}</strong>
+                    <span className="quiet"> {messageSnippet(replyTo.content, 60)}</span>
+                  </span>
+                  <button type="button" className="icon" aria-label="Cancel reply" onClick={() => setReplyTo(null)}>
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+              hint={
                 <span className="quiet gc-composer-hint">
                   {effectiveTags.length > 0 ? (
                     <>
@@ -1043,16 +1029,8 @@ export default function GroupChat({
                     "No one tagged. Your message is posted without asking anyone to reply."
                   )}
                 </span>
-                <button
-                  type="submit"
-                  className="send"
-                  disabled={!draft.trim() || sending || !storageReady}
-                  aria-label="Send message"
-                >
-                  <ArrowUp size={18} />
-                </button>
-              </div>
-            </form>
+              }
+            />
           </div>
         </div>
 

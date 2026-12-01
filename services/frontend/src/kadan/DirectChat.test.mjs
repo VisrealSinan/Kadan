@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as chatActions from "./chatActions.ts";
 
 function transpile(file) {
   return ts.transpileModule(
@@ -13,13 +14,13 @@ function transpile(file) {
 
 function elements(node) {
   if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap((child) => elements(child ?? null))];
+  return [node, ...[node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).flatMap((child) => elements(child ?? null))];
 }
 
 function textOf(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
-  return [node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).map(textOf).join("");
+  return [node.props?.children, node.props?.actions, node.props?.action, node.props?.problem, node.props?.notices, node.props?.status, node.props?.context, node.props?.footer, node.props?.tools, node.props?.hint].flat(Infinity).map(textOf).join("");
 }
 
 const DOT = {
@@ -65,7 +66,7 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
     "./AgentCard": { default: "AgentCard" },
     "./api": { api: async () => ({}) },
-    "./ChatExport.tsx": { default: "ChatExport" },
+    "./ChatMenu": { default: "ChatMenu" }, "./ChatWelcome": { default: "ChatWelcome" }, "./chatActions": chatActions,
     "./Composer": { readiness: (s) => ({ storage: s?.tsuchi?.state === "ready", chat: s?.tsuchi?.state === "ready" && s?.hikari?.state === "ready" }) },
     "./groupChat": helpers,
     "./Markdown": { default: ({ children }) => ({ type: "Markdown", props: { children } }) },
@@ -73,7 +74,10 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
     "./PetContext": { usePetRefJob: () => null, usePetRefSheet: () => ({ url: "/default.png", version: 2, pixelated: true }) },
     "./PetEditor": { default: "PetEditor" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ChatStatusLine": { default: "ChatStatusLine" },
+    "./agentRuns": { needsHelp: (name) => `${name} needs your help to reply.`, replying: (name) => `${name} is replying…` },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": { isRetryable: () => false, PlainError: class extends Error {}, retryable: (cause, retry) => ({ cause, retry }) },
     "./uuid": { randomUuid: () => "00000000-0000-0000-0000-000000000099" },
@@ -99,7 +103,7 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
   });
 }
 
-test("empty DirectChat renders Kadan's home stage with grounded Pet, Edit pet, and Message Dot composer", () => {
+test("empty DirectChat greets with Say hello, the privacy line and starters, and leaves Edit pet to the agent card", () => {
   const now = new Date().toISOString();
   const snapshot = {
     room: { id: "dm", title: "Dot", kind: "direct", direct_participant_id: "p-dot", consecutive_agent_turns: 0, max_consecutive_agent_turns: 6, version: 1, created_at: now, updated_at: now },
@@ -124,11 +128,14 @@ test("empty DirectChat renders Kadan's home stage with grounded Pet, Edit pet, a
   assert.equal(tree.props["aria-label"], "Chat with Dot");
   assert.ok(all.some((node) => node.props?.className === "home-stage"));
   assert.ok(all.some((node) => node.type === "Pet" && node.props?.size === 192 && node.props?.grounded === true));
-  assert.ok(text.includes("Only you and Dot can see this chat."));
-  assert.ok(all.some((node) => node.type === "button" && textOf(node) === "Edit pet"));
+  const welcome = all.find((node) => node.type === "ChatWelcome");
+  assert.equal(welcome.props.name, "Dot");
+  assert.equal(welcome.props.hint, "Only you and Dot can see this chat.");
+  assert.equal(typeof welcome.props.onPick, "function");
+  assert.equal(all.some((node) => node.type === "button" && textOf(node) === "Edit pet"), false);
   assert.equal(all.some((node) => node.props?.className === "gc-tag-bar"), false);
   assert.equal(text.includes("Participants & Connections"), false);
-  assert.equal(all.find((node) => node.type === "textarea").props.placeholder, "Message Dot");
+  assert.equal(all.find((node) => node.type === "ChatComposer").props.placeholder, "Message Dot");
 });
 
 test("DirectChat renders lookout pet, Kadan message bubbles, timestamp breaks, reply refs, receipt, typing indicator, and AgentCard", () => {
@@ -181,7 +188,11 @@ test("DirectChat renders lookout pet, Kadan message bubbles, timestamp breaks, r
   assert.equal(textOf(receipt), "Delivered");
 
   assert.ok(all.some((node) => node.props?.className === "typing"));
-  assert.ok(text.includes("Dot is replying…"));
+  const statusLines = all.filter((node) => node.type === "ChatStatusLine");
+  assert.equal(statusLines.length, 1, "the reply status shows once, in the composer");
+  assert.equal(statusLines[0].props.status.text, "Dot is replying…");
+  assert.equal(statusLines[0].props.status.tone, "busy");
+  assert.equal(text.includes("Dot is replying…"), false, "no second status line in the messages");
 
   const card = all.find((node) => node.type === "AgentCard");
   assert.ok(card);
@@ -189,4 +200,15 @@ test("DirectChat renders lookout pet, Kadan message bubbles, timestamp breaks, r
   assert.equal(card.props.onOpenSettings, undefined);
   assert.equal(typeof card.props.onEditPet, "function");
   assert.equal(card.props.onDelete, undefined);
+});
+
+test("a private chat message that didn't send shows in the shared composer with Try again and Edit", () => {
+  const stateValues = [];
+  stateValues[3] = false;
+  stateValues[7] = { client_request_id: "req-1", content: "Are you there?", handoff_to_participant_ids: ["p-dot"], reply_to_message_id: null };
+  const composer = elements(renderDirectChat({ stateValues })).find((node) => node.type === "ChatComposer");
+  assert.equal(composer.props.unsent.content, "Are you there?");
+  for (const action of ["onRetry", "onEdit", "onDiscard"]) assert.equal(typeof composer.props.unsent[action], "function");
+  assert.equal(composer.props.voice, true);
+  assert.equal(composer.props.discarded, null);
 });

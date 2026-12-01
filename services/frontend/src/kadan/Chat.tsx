@@ -1,25 +1,29 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, ArrowDown, ArrowUpRight, Search, X } from "lucide-react";
+import { ArrowUp, ArrowDown, ArrowUpRight } from "lucide-react";
 import Markdown from "./Markdown";
 import Composer, { readiness } from "./Composer";
 import Pet, { useMood } from "./Pet.tsx";
 import AgentCard from "./AgentCard";
 import type { AgentSettingsView } from "./agentSettings";
-import ChatExport from "./ChatExport.tsx";
+import ChatMenu from "./ChatMenu";
+import ChatWelcome from "./ChatWelcome";
 import { activeLabel } from "./presence";
 import { useAgentPet } from "./PetContext";
 import { agentPath, api } from "./api";
 import { isRetryable, retryable } from "./problem";
 import type { PetState } from "./pet";
 import type { AgentRun, Asset, ImageJob, Message, PetExpressionState, Resource, RunSnapshot, Status } from "./types";
-import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns";
+import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, readinessStatus, REPLY_STOPPED, replyStatus, visibleImageJobs } from "./agentRuns";
+import ChatStatusLine from "./ChatStatusLine";
 import { randomUuid } from "./uuid";
 import { ChatAttachments } from "./attachments";
 import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPending, queueSend, readPending, type PendingMessage } from "./outbox";
 import { resolveChatPetRestingMood } from "./routines";
 import SaveChatResult from "./SaveChatResult";
 import ProblemMessage from "./ProblemMessage";
-import { Notice, StatusPill } from "./ui";
+import { StatusPill } from "./ui";
+import { useUndoDiscard, type UnsentMessage } from "./ChatComposer";
+import { CLOSE_SEARCH, CLOSE_SEARCH_AND_JUMP, JUMP_TO_LATEST, matchLabel, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
 
 interface Props {
   agentKey: string;
@@ -38,6 +42,10 @@ interface Props {
   onUnreadFailedRoutineRuns?: (count: number) => void;
   blocked: boolean;
   refreshStatus: () => Promise<void>;
+  /** Opens Settings, where chat gets set up. */
+  onOpenSettings?: () => void;
+  /** Opens Space, where saved replies live. */
+  onOpenSpace?: () => void;
 }
 /** Messages further apart than 30 minutes get a full-width timestamp divider bar. */
 const BREAK_MS = 30 * 60 * 1000;
@@ -46,7 +54,7 @@ const PAGE = 200;
 const NEAR_LATEST = 80;
 const ACTIVE_POLL_MS = 350;
 const IDLE_POLL_MS = 2000;
-const ROLE = { user: "You", assistant: "Assistant", system: "System", tool: "Tool" } as const;
+const ROLE = { user: "You", system: "Kadan", tool: "Tool" } as const;
 
 function breakLabel(value: string) {
   const date = new Date(value);
@@ -83,8 +91,9 @@ function Attachment({ agentKey, id }: { agentKey: string; id: string }) {
     }).catch(() => { if (!closed) setFailed(true); });
     return () => { closed = true; };
   }, [path, attempt]);
-  if (failed) return <button className="attachment-link" onClick={() => setAttempt(attempt + 1)}>Reload attachment</button>;
-  if (!asset) return <span className="attachment-link">Loading attachment…</span>;
+  if (failed) return <span className="attachment-link">Can't load this file.
+    <button type="button" className="text-link" onClick={() => setAttempt(attempt + 1)}>Try again</button></span>;
+  if (!asset) return <span className="attachment-link">Loading file…</span>;
   const content = `/kadan/api${path}/content`;
   return isImageAsset(asset) ? (
     <a className="message-image" href={content} target="_blank" rel="noreferrer">
@@ -109,6 +118,8 @@ export default function Chat({
   onUnreadFailedRoutineRuns,
   blocked,
   refreshStatus,
+  onOpenSettings,
+  onOpenSpace,
 }: Props) {
   const petSheet = useAgentPet(agentKey);
   const { draft: draftKey, pending: pendingKey } = chatStorageKeys(agentKey, chain.id);
@@ -174,7 +185,7 @@ export default function Chat({
   const [snapshotHeartbeatPulsing, setSnapshotHeartbeatPulsing] = useState<boolean | null>(null);
   // Hikari loads the model on demand; the first reply waits for it without a deadline.
   const modelLoading = generating && status?.hikari.state === "ready" && status.hikari.model_state === "loading";
-  const progress = responseProgress(runs, status?.hikari);
+  const progress = replyStatus(agentName, runs, status?.hikari);
   const typing = runs.some((run) => run.status === "running") && !modelLoading;
   const conversationRuns = runs.filter((run) => run.conversation_id === chain.id);
   const streamingRun = [...conversationRuns]
@@ -202,6 +213,14 @@ export default function Chat({
   );
   const items = outgoing ? [...saved, outgoing] : saved;
   const previousItems = useRef({ scope, count: items.length });
+  const discardedMessage = useUndoDiscard<{ earlier: boolean; message: PendingMessage }>(({ earlier, message }) => {
+    if (earlier) {
+      sessionStorage.setItem(`${draftKey}.pending`, JSON.stringify(message));
+      setUnassigned(message);
+    } else if (!pending.current) {
+      savePending(message);
+    }
+  });
   const query = find.open ? find.query.trim().toLowerCase() : "";
   const addedItems = previousItems.current.scope === scope ? Math.max(0, items.length - previousItems.current.count) : 0;
   const shownCount = shown + ((!followLatest.current || query) ? addedItems : 0);
@@ -363,12 +382,16 @@ export default function Chat({
     }
     syncPending(currentChain.current.messages);
     if (pending.current && (!retry || retry.id !== pending.current.id)) {
-      setError("Send or discard your unsent message before writing another.");
+      setError("Try again, edit, or discard your unsent message first.");
       return;
     }
     const message = queueSend(pending.current, retry ?? {
       id: randomUuid(), content: text, generate, attachment_ids: attachments.ids(),
+      ...(attachments.entries.length > 0 && {
+        attachments: attachments.entries.map(({ id, name, size }) => ({ id, name, size })),
+      }),
     });
+    discardedMessage.clear();
     const messageId = message.id;
     if (!query) {
       followLatest.current = true;
@@ -432,6 +455,54 @@ export default function Chat({
       mutation.current++;
     }
   }
+  function unsentMessage(): UnsentMessage | null {
+    if (recovery) {
+      if (sending) return null;
+      return {
+        content: recovery.content,
+        details: recovery.attachment_ids?.map(id => <Attachment key={id} agentKey={agentKey} id={id} />),
+        retryDisabled: !ready.storage || (recovery.generate && !ready.chat),
+        disabled: blocked,
+        onRetry: () => void send(recovery.generate, recovery),
+        onEdit: () => {
+          try {
+            setDraft(copyPendingToDraft(draft, recovery));
+            if (recovery.attachments) attachments.restore(recovery.attachments);
+            savePending(null);
+          } catch (error) { setError(error); }
+        },
+        onDiscard: () => {
+          savePending(null);
+          discardedMessage.discard({ earlier: false, message: recovery });
+        },
+      };
+    }
+    if (!unassigned) return null;
+    // Its chat was never saved, so Try again sends the text here as a new message.
+    const forget = () => {
+      discardUnassignedPending(sessionStorage, agentKey);
+      setUnassigned(null);
+    };
+    return {
+      content: unassigned.content,
+      retryDisabled: sending || dictating || !ready.storage || (unassigned.generate && !ready.chat),
+      disabled: blocked,
+      onRetry: () => {
+        forget();
+        void send(unassigned.generate, { id: randomUuid(), content: unassigned.content, generate: unassigned.generate });
+      },
+      onEdit: () => {
+        try {
+          setDraft(copyPendingToDraft(draft, unassigned));
+          forget();
+        } catch (error) { setError(error); }
+      },
+      onDiscard: () => {
+        forget();
+        discardedMessage.discard({ earlier: true, message: unassigned });
+      },
+    };
+  }
   function reload() {
     setSending(true);
     onBusy(true);
@@ -469,12 +540,14 @@ export default function Chat({
     finally { setStopping(false); mutation.current++; }
   }
   const outcome = !sending && currentResponseOutcome(chain, conversationRuns);
-  const perchStatus = modelLoading
-    ? "Loading model…"
-    : typing ? "Response pending…"
-      : generating ? "Waiting to respond…"
-        : imagePending ? "Image pending…"
-          : !ready.chat ? "Notes only" : agentName;
+  const imageJob = visibleImageJobs(chain, images).at(-1);
+  const pictureStatus = imageJob && imageStatus(imageJob);
+  const composerField = useRef<HTMLTextAreaElement>(null);
+  function pickStarter(text: string) {
+    setDraft(text);
+    composerField.current?.focus();
+  }
+  const statusLine = readinessStatus(agentName, status) ?? progress ?? pictureStatus ?? (outcome ? REPLY_STOPPED : null);
   const empty = items.length === 0 && !streamingDraft;
   const working = modelLoading || typing || generating || imagePending;
   const agentCard = card && (
@@ -482,7 +555,7 @@ export default function Chat({
       agentName={agentName}
       sheet={petSheet}
       mood={mood}
-      presence={working ? perchStatus : activeLabel(saved)}
+      presence={working && statusLine ? statusLine.text : activeLabel(saved)}
       onClose={closeCard}
       onOpenSettings={() => {
         setCard(false);
@@ -491,6 +564,10 @@ export default function Chat({
       onSeeMemories={() => {
         setCard(false);
         onOpenAgentSettings("memories");
+      }}
+      onEditPet={() => {
+        setCard(false);
+        onEditPet();
       }}
     />
   );
@@ -532,45 +609,41 @@ export default function Chat({
             title={agentName} aria-expanded={card} aria-haspopup="dialog" onClick={toggleCard}>
             <Pet sheet={petSheet} state={mood} size={96} look={mood === "idle"} className="hero-pet" />
           </button>
-          <span className="lookout-ledge" role="status" aria-live="polite">
+          <span className="lookout-ledge">
             {(generating || imagePending) && <i aria-hidden="true" />}
-            {perchStatus}
+            {agentName}
           </span>
           {agentCard}
         </div>
       )}
-      <ChatExport chain={chain} agentName={agentName} />
-      <div className={`conversation-find ${find.open ? "is-open" : ""}`} onKeyDown={(event) => {
-        if (find.open && event.key === "Escape") { event.preventDefault(); closeFind(); }
-      }}>
-        <button ref={findButton} type="button" disabled={!saved.length && !find.open} aria-expanded={find.open}
-          aria-label={find.open ? "Close find" : "Find in conversation"} title={find.open ? "Close find" : "Find in conversation"}
-          onClick={() => find.open ? closeFind() : setFind({ ...closedFind, open: true })}>
-          {find.open ? <X size={16} /> : <Search size={16} />}
-        </button>
-        {find.open && (
-          <form role="search" aria-label="Find in conversation" onSubmit={(event) => {
+      <ChatMenu chain={chain} agentName={agentName} buttonRef={findButton}
+        searchDisabled={!saved.length && !find.open} onSearch={() => setFind(find.open ? find : { ...closedFind, open: true })} />
+      {find.open && (
+        <div className="conversation-find" onKeyDown={(event) => {
+          if (event.key === "Escape") { event.preventDefault(); closeFind(); }
+        }}>
+          <form role="search" aria-label={SEARCH_LABEL} onSubmit={(event) => {
             event.preventDefault();
             moveMatch(1);
           }}>
             <label className="search-field">
-              <span className="sr-only">Find in saved text</span>
-              <input type="search" autoFocus placeholder="Find in saved text" value={find.query}
+              <span className="sr-only">{SEARCH_LABEL}</span>
+              <input type="search" autoFocus placeholder={SEARCH_LABEL} value={find.query}
                 onChange={(event) => setFind({ ...find, query: event.target.value, messageId: "" })}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && event.shiftKey) { event.preventDefault(); moveMatch(-1); }
                 }} />
             </label>
-            <span className="find-count" role="status" aria-live="polite">
-              {query ? matches.length ? `${matchIndex + 1} of ${matches.length} messages` : "No matching messages" : "Saved text only"}
-            </span>
-            <button type="button" disabled={!matches.length} aria-label="Previous matching message" title="Previous (Shift+Enter)"
-              onClick={() => moveMatch(-1)}><ArrowUp size={16} /></button>
-            <button type="submit" disabled={!matches.length} aria-label="Next matching message" title="Next (Enter)"><ArrowDown size={16} /></button>
+            <span className="find-count" role="status" aria-live="polite">{searchCount(query, matchIndex, matches.length)}</span>
+            <button type="button" className="icon" disabled={!matches.length} aria-label={PREVIOUS_MATCH} title={PREVIOUS_MATCH}
+              onClick={() => moveMatch(-1)}><ArrowUp size={16} aria-hidden="true" /></button>
+            <button type="submit" className="icon" disabled={!matches.length} aria-label={NEXT_MATCH} title={NEXT_MATCH}>
+              <ArrowDown size={16} aria-hidden="true" /></button>
+            <button type="button" aria-label={CLOSE_SEARCH} onClick={closeFind}>Close</button>
           </form>
-        )}
-      </div>
-      <div className="messages" ref={messages} role="region" aria-label="Conversation messages" tabIndex={-1}
+        </div>
+      )}
+      <div className="messages" ref={messages} role="region" aria-label="Chat messages" tabIndex={-1}
         onScroll={(event) => {
           const element = event.currentTarget;
           const near = element.scrollHeight - element.clientHeight - element.scrollTop <= NEAR_LATEST;
@@ -587,8 +660,7 @@ export default function Chat({
                 </button>
                 {agentCard}
               </div>
-              <h2>{agentName}</h2>
-              <button className="pet-edit-link" onClick={onEditPet}>Edit pet</button>
+              <ChatWelcome name={agentName} onPick={ready.chat && !blocked ? pickStarter : undefined} />
             </div>
           ) : (
             hidden > 0 && (
@@ -605,7 +677,6 @@ export default function Chat({
             const split = gap(previous, message);
             const first = split || previous?.role !== message.role;
             const last = gap(message, next) || next?.role !== message.role;
-            const tags = message.resource_ids?.length > 0;
             const sources = message.sources?.length > 0;
             return (
               <Fragment key={message.id}>
@@ -620,30 +691,22 @@ export default function Chat({
                     else messageElements.current.delete(message.id);
                   }}
                   className={`message ${message.role} ${first ? "first" : ""} ${last ? "last" : ""} ${message === outgoing ? "sending" : ""} ${message.id === match?.id ? "find-match" : ""}`}
-                  aria-label={message.id === match?.id ? `Matching message ${matchIndex + 1} of ${matches.length}` : undefined}
+                  aria-label={message.id === match?.id ? matchLabel(matchIndex, matches.length) : undefined}
                   title={stamp(message.created_at)}
                 >
                   <h3 className={message.role === "user" || message.role === "assistant" ? "sr-only" : "role"}>
-                    {ROLE[message.role]}
+                    {message.role === "assistant" ? agentName : ROLE[message.role]}
                   </h3>
                   {message.content && <div className="body">
                     <Markdown>{message.content}</Markdown>
                   </div>}
                   {message.role === "assistant" && message.content.trim() &&
                     <SaveChatResult key={`${agentKey}:${chain.id}:${message.id}`} agentKey={agentKey} conversationId={chain.id}
-                      message={message} disabled={blocked || !ready.storage} />}
+                      message={message} disabled={blocked || !ready.storage} onOpenSpace={onOpenSpace} />}
                   {message.attachment_ids?.map((id) => <Attachment key={id} agentKey={agentKey} id={id} />)}
-                  {(tags || sources) && (
+                  {sources && (
                     <footer>
-                      {message.resource_ids.map((id) => (
-                        <StatusPill key={id}>
-                          {`Resource ${id.slice(0, 8)}`}
-                        </StatusPill>
-                      ))}
-                      {message.sources?.length > 0 &&
-                        <StatusPill>
-                          Attachments saved on server
-                        </StatusPill>}
+                      <StatusPill>Attachments saved</StatusPill>
                     </footer>
                   )}
                 </article>
@@ -657,7 +720,7 @@ export default function Chat({
           })}
           {streamingDraft ? (
             <article className="message assistant first last streaming" aria-live="polite">
-              <h3 className="sr-only">{ROLE.assistant}</h3>
+              <h3 className="sr-only">{agentName}</h3>
               <div className="body">
                 <Markdown>{streamingDraft}</Markdown>
               </div>
@@ -669,54 +732,11 @@ export default function Chat({
               <i />
             </div>
           )}
-          {progress && (
-            <p className="chat-status-line" role="status">
-              {progress}
-            </p>
-          )}
-          {outcome && <p className="chat-status-line" role="status">
-            Response stopped
-          </p>}
-          {visibleImageJobs(chain, images).map((job) => (
-            <div className="image-job chat-status-line" key={job.id} role="status">
-              <span>{imageStatus(job)}</span>
-              {cancellableImage(job) && <button disabled={stopping} onClick={() => void cancelImage(job)}>Stop image</button>}
-            </div>
-          ))}
         </div>
       </div>
       {(away || query) && <button type="button" className="jump-latest" onClick={jumpToLatest}>
-        <ArrowDown size={14} />{find.open ? "Close find and jump to latest" : "Jump to latest"}
+        <ArrowDown size={14} aria-hidden="true" />{find.open ? CLOSE_SEARCH_AND_JUMP : JUMP_TO_LATEST}
       </button>}
-      <ProblemMessage error={error || pollError} about={{ item: "chat" }}
-        onRetry={isRetryable(error) ? undefined : reload} retrying={sending || blocked} />
-      {recovery && !sending && (
-        <Notice tone="warning" className="chat-inline-notice" actions={<>
-          <button disabled={blocked || !ready.storage || (recovery.generate && !ready.chat)}
-            onClick={() => void send(recovery.generate, recovery)}>Try again</button>
-          <button disabled={blocked} onClick={() => savePending(null)}>Discard</button>
-        </>}>
-          <strong>This message didn't send.</strong>
-          <p>{recovery.content}</p>
-          {recovery.attachment_ids?.map(id => <Attachment key={id} agentKey={agentKey} id={id} />)}
-        </Notice>
-      )}
-      {unassigned && (
-        <Notice tone="warning" className="chat-inline-notice" actions={<>
-          <button disabled={blocked || sending || dictating} onClick={() => {
-            try { setDraft(copyPendingToDraft(draft, unassigned)); }
-            catch (error) { setError(error); }
-          }}>Copy to draft</button>
-          <button disabled={blocked} onClick={() => {
-            discardUnassignedPending(sessionStorage, agentKey);
-            setUnassigned(null);
-          }}>Discard</button>
-        </>}>
-          <strong>Earlier unsent message</strong>
-          <p>{unassigned.content}</p>
-          <p>Its chat wasn't saved. Copy it to your draft to send it as a new message.</p>
-        </Notice>
-      )}
       <Composer
         agentName={agentName}
         attachments={attachments}
@@ -728,9 +748,17 @@ export default function Chat({
         sending={sending}
         blocked={blocked}
         status={status}
+        statusLine={<ChatStatusLine status={statusLine} onFix={onOpenSettings}
+          action={statusLine === pictureStatus && imageJob && cancellableImage(imageJob) &&
+            <button type="button" disabled={stopping} onClick={() => void cancelImage(imageJob)}>Stop picture</button>} />}
         pet={null}
         autoFocus
+        inputRef={composerField}
         onDictating={setDictating}
+        problem={<ProblemMessage error={error || pollError} about={{ item: "chat" }}
+          onRetry={isRetryable(error) ? undefined : reload} retrying={sending || blocked} />}
+        unsent={unsentMessage()}
+        discarded={discardedMessage.notice}
       />
     </section>
   );

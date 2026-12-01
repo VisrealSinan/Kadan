@@ -7,20 +7,18 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
 } from "react";
 import {
   ArrowDown,
   ArrowUp,
   CornerUpLeft,
-  Mic,
-  Search,
-  Square,
   X,
 } from "lucide-react";
 import AgentCard from "./AgentCard";
 import { api } from "./api";
-import ChatExport from "./ChatExport.tsx";
+import ChatMenu from "./ChatMenu";
+import ChatWelcome from "./ChatWelcome";
+import { CLOSE_SEARCH, CLOSE_SEARCH_AND_JUMP, JUMP_TO_LATEST, matchLabel, NEXT_MATCH, PREVIOUS_MATCH, SEARCH_LABEL, searchCount } from "./chatActions";
 import { readiness } from "./Composer";
 import {
   formatLastSeen,
@@ -29,6 +27,7 @@ import {
   messageSnippet,
   participantStatusBadge,
   turnCapNotice,
+  TURN_PAUSED,
   type GroupChatMessage,
   type GroupChatParticipant,
   type GroupChatSnapshot,
@@ -38,14 +37,16 @@ import {
 import Markdown from "./Markdown";
 import ProblemMessage from "./ProblemMessage";
 import { Notice, StatusPill } from "./ui";
-import { isRetryable, PlainError, retryable } from "./problem";
+import { isRetryable, retryable } from "./problem";
 import Pet, { useMood } from "./Pet.tsx";
 import { usePetRefJob, usePetRefSheet } from "./PetContext";
 import PetEditor from "./PetEditor";
 import type { PetRef } from "./profile";
 import type { Message, Resource, Status } from "./types";
 import { randomUuid } from "./uuid";
-import { microphoneUnavailable, VoiceInput, type VoiceState } from "./voiceInput";
+import ChatComposer, { useUndoDiscard } from "./ChatComposer";
+import ChatStatusLine from "./ChatStatusLine";
+import { needsHelp, replying, type ChatStatus } from "./agentRuns";
 
 interface Props {
   participantId: string;
@@ -55,6 +56,8 @@ interface Props {
   heartbeat?: AgentHeartbeatView | null;
   onReply?: () => void;
   onSnapshot?: (snapshot: GroupChatSnapshot) => void;
+  /** Opens Settings, where chat gets set up. */
+  onOpenSettings?: () => void;
 }
 
 /** Messages further apart than 30 minutes get a full-width timestamp divider bar. */
@@ -160,6 +163,7 @@ export default function DirectChat({
   heartbeat,
   onReply,
   onSnapshot,
+  onOpenSettings,
 }: Props) {
   const draftKey = DRAFT_KEY_PREFIX + participantId;
   const outboxKey = OUTBOX_KEY_PREFIX + participantId;
@@ -188,8 +192,7 @@ export default function DirectChat({
   const [petFor, setPetFor] = useState<GroupChatParticipant | null>(null);
   const [away, setAway] = useState(false);
   const [find, setFind] = useState({ open: false, query: "", messageId: "" });
-  const [voice, setVoice] = useState<VoiceState | null>(null);
-  const [voiceError, setVoiceError] = useState<unknown>("");
+  const [dictating, setDictating] = useState(false);
 
   const activeRef = useRef(true);
   const listRef = useRef<HTMLDivElement>(null);
@@ -198,7 +201,6 @@ export default function DirectChat({
   const messageElements = useRef(new Map<string, HTMLElement>());
   const followLatest = useRef(true);
   const jumpRequested = useRef(false);
-  const microphone = useRef<VoiceInput | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
@@ -328,15 +330,6 @@ export default function DirectChat({
     };
   }, [refresh]);
 
-  useEffect(() => () => microphone.current?.cancel(), []);
-  useEffect(() => {
-    if (sending || !ready.chat) {
-      microphone.current?.cancel();
-      microphone.current = null;
-      setVoice(null);
-    }
-  }, [sending, ready.chat]);
-
   useEffect(() => {
     try {
       if (draft) sessionStorage.setItem(draftKey, draft);
@@ -362,13 +355,6 @@ export default function DirectChat({
     if (node) node.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [match?.id, find.query]);
 
-  useLayoutEffect(() => {
-    const node = composerRef.current;
-    if (!node) return;
-    node.style.height = "auto";
-    node.style.height = `${Math.min(node.scrollHeight, 240)}px`;
-  }, [draft]);
-
   async function loadOlderMessages() {
     if (loadingOlder || !messages.length) return;
     setLoadingOlder(true);
@@ -393,6 +379,7 @@ export default function DirectChat({
 
   async function submitMessage(payload: PendingDirectMessage) {
     if (sending) return;
+    discardedMessage.clear();
     setSending(true);
     setError("");
     setPendingOutbox(payload);
@@ -466,10 +453,40 @@ export default function DirectChat({
     }
   }
 
-  function handleSend(event?: FormEvent) {
-    event?.preventDefault();
+  function storePending(payload: PendingDirectMessage | null) {
+    setPendingOutbox(payload);
+    try {
+      if (payload) sessionStorage.setItem(outboxKey, JSON.stringify(payload));
+      else sessionStorage.removeItem(outboxKey);
+    } catch {
+      // Ignore storage error.
+    }
+  }
+
+  function restorePending(payload: PendingDirectMessage) {
+    setPendingOutbox((current) => {
+      if (current) return current;
+      try {
+        sessionStorage.setItem(outboxKey, JSON.stringify(payload));
+      } catch {
+        // Ignore storage error.
+      }
+      return payload;
+    });
+  }
+
+  function editPending(payload: PendingDirectMessage) {
+    setDraft(payload.content);
+    setReplyTo(
+      payload.reply_to_message_id ? messagesById.get(payload.reply_to_message_id) ?? null : null,
+    );
+    storePending(null);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }
+
+  function handleSend() {
     const trimmed = draft.trim();
-    if (!trimmed || sending || !storageReady || voice !== null) return;
+    if (!trimmed || sending || !storageReady || dictating) return;
     void submitMessage({
       client_request_id: randomUuid(),
       content: trimmed,
@@ -493,33 +510,6 @@ export default function DirectChat({
     } finally {
       await refresh(true);
     }
-  }
-
-  function recordVoice() {
-    if (microphone.current) {
-      microphone.current.finish();
-      return;
-    }
-    setVoiceError("");
-    const session = new VoiceInput(
-      (text) => {
-        const next = draftRef.current ? `${draftRef.current}\n${text}` : text;
-        if (next.length > 16000) {
-          throw new PlainError(
-            "Shorten your draft to make room for what you said.",
-          );
-        }
-        setDraft(next);
-      },
-      setVoice,
-      (err) => {
-        microphone.current = null;
-        setVoice(null);
-        setVoiceError(err ?? "");
-      },
-    );
-    microphone.current = session;
-    void session.start();
   }
 
   function jumpToMessage(id: string) {
@@ -565,6 +555,11 @@ export default function DirectChat({
     jumpRequested.current = true;
   }
 
+  function pickStarter(text: string) {
+    setDraft(text);
+    composerRef.current?.focus();
+  }
+
   const canEditPet = !!directAgent && directAgent.revoked_at === null;
   const openPetEditor = () => {
     if (!directAgent || directAgent.revoked_at !== null) return;
@@ -572,9 +567,11 @@ export default function DirectChat({
     setPetFor(directAgent);
   };
 
-  const perchStatus = replierReplying ? `${displayName} is replying…` : displayName;
+  const statusLine: ChatStatus | null = !storageReady
+    ? { text: needsHelp(displayName), tone: "warn", detail: status?.tsuchi.message, fix: "settings" }
+    : replierReplying ? { text: replying(displayName), tone: "busy" } : null;
   const cardPresence = replierReplying
-    ? `${displayName} is replying…`
+    ? replying(displayName)
     : directAgent
       ? `${participantStatusBadge(directAgent).label} · ${formatLastSeen(directAgent.last_seen_at)}`
       : "External agent";
@@ -595,7 +592,7 @@ export default function DirectChat({
   );
 
   const empty = !loading && items.length === 0;
-  const locked = sending || voice !== null;
+  const discardedMessage = useUndoDiscard<PendingDirectMessage>(restorePending);
 
   return (
     <section
@@ -615,51 +612,46 @@ export default function DirectChat({
           >
             <Pet sheet={agentSheet} state={mood} size={96} look={mood === "idle"} className="hero-pet" />
           </button>
-          <span className="lookout-ledge" role="status" aria-live="polite">
+          <span className="lookout-ledge">
             {working && <i aria-hidden="true" />}
-            {perchStatus}
+            {displayName}
           </span>
           {agentCard}
         </div>
       )}
 
-      <ChatExport chain={exportResource} agentName={displayName} />
+      <ChatMenu
+        chain={exportResource}
+        agentName={displayName}
+        buttonRef={findButton}
+        searchDisabled={!messages.length && !find.open}
+        onSearch={() => setFind((current) => current.open ? current : { open: true, query: "", messageId: "" })}
+      />
 
-      <div
-        className={`conversation-find ${find.open ? "is-open" : ""}`}
-        onKeyDown={(event) => {
-          if (find.open && event.key === "Escape") {
-            event.preventDefault();
-            closeFind();
-          }
-        }}
-      >
-        <button
-          ref={findButton}
-          type="button"
-          disabled={!messages.length && !find.open}
-          aria-expanded={find.open}
-          aria-label={find.open ? "Close find" : "Find in conversation"}
-          title={find.open ? "Close find" : "Find in conversation"}
-          onClick={() => (find.open ? closeFind() : setFind({ open: true, query: "", messageId: "" }))}
+      {find.open && (
+        <div
+          className="conversation-find"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeFind();
+            }
+          }}
         >
-          {find.open ? <X size={16} /> : <Search size={16} />}
-        </button>
-        {find.open && (
           <form
             role="search"
-            aria-label="Find in conversation"
+            aria-label={SEARCH_LABEL}
             onSubmit={(event) => {
               event.preventDefault();
               moveMatch(1);
             }}
           >
             <label className="search-field">
-              <span className="sr-only">Find in saved text</span>
+              <span className="sr-only">{SEARCH_LABEL}</span>
               <input
                 type="search"
                 autoFocus
-                placeholder="Find in saved text"
+                placeholder={SEARCH_LABEL}
                 value={find.query}
                 onChange={(event) =>
                   setFind((current) => ({
@@ -677,38 +669,39 @@ export default function DirectChat({
               />
             </label>
             <span className="find-count" role="status" aria-live="polite">
-              {query
-                ? matches.length
-                  ? `${matchIndex + 1} of ${matches.length} messages`
-                  : "No matching messages"
-                : "Saved text only"}
+              {searchCount(query, matchIndex, matches.length)}
             </span>
             <button
               type="button"
+              className="icon"
               disabled={!matches.length}
-              aria-label="Previous matching message"
-              title="Previous (Shift+Enter)"
+              aria-label={PREVIOUS_MATCH}
+              title={PREVIOUS_MATCH}
               onClick={() => moveMatch(-1)}
             >
-              <ArrowUp size={16} />
+              <ArrowUp size={16} aria-hidden="true" />
             </button>
             <button
               type="submit"
+              className="icon"
               disabled={!matches.length}
-              aria-label="Next matching message"
-              title="Next (Enter)"
+              aria-label={NEXT_MATCH}
+              title={NEXT_MATCH}
             >
-              <ArrowDown size={16} />
+              <ArrowDown size={16} aria-hidden="true" />
+            </button>
+            <button type="button" aria-label={CLOSE_SEARCH} onClick={closeFind}>
+              Close
             </button>
           </form>
-        )}
-      </div>
+        </div>
+      )}
 
       <div
         className="messages"
         ref={listRef}
         role="region"
-        aria-label="Conversation messages"
+        aria-label="Chat messages"
         tabIndex={-1}
         onScroll={(event) => {
           const element = event.currentTarget;
@@ -743,15 +736,11 @@ export default function DirectChat({
                 </button>
                 {agentCard}
               </div>
-              <h2>{displayName}</h2>
-              <p className="direct-home-hint">
-                Only you and {displayName} can see this chat.
-              </p>
-              {canEditPet && (
-                <button type="button" className="pet-edit-link" onClick={openPetEditor}>
-                  Edit pet
-                </button>
-              )}
+              <ChatWelcome
+                name={displayName}
+                hint={`Only you and ${displayName} can see this chat.`}
+                onPick={storageReady ? pickStarter : undefined}
+              />
             </div>
           ) : (
             hasOlder && (
@@ -796,7 +785,7 @@ export default function DirectChat({
                   className={`message ${role} ${first ? "first" : ""} ${last ? "last" : ""} ${isPending ? "sending" : ""} ${msg.id === match?.id ? "find-match" : ""}`}
                   aria-label={
                     msg.id === match?.id
-                      ? `Matching message ${matchIndex + 1} of ${matches.length}`
+                      ? matchLabel(matchIndex, matches.length)
                       : undefined
                   }
                   title={stamp(msg.created_at)}
@@ -839,7 +828,7 @@ export default function DirectChat({
                   </div>
                   {msg.handoff_suppressed && (
                     <footer>
-                      <StatusPill tone="warn">Reply paused (turn limit reached)</StatusPill>
+                      <StatusPill tone="warn">{TURN_PAUSED}</StatusPill>
                     </footer>
                   )}
                 </article>
@@ -853,82 +842,58 @@ export default function DirectChat({
           })}
 
           {replierReplying && (
-            <>
-              <div className="typing" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </div>
-              <p className="chat-status-line" role="status">
-                {displayName} is replying…
-              </p>
-            </>
+            <div className="typing" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </div>
           )}
         </div>
       </div>
 
       {(away || query) && (
         <button type="button" className="jump-latest" onClick={jumpToLatest}>
-          <ArrowDown size={14} />
-          {find.open ? "Close find and jump to latest" : "Jump to latest"}
+          <ArrowDown size={14} aria-hidden="true" />
+          {find.open ? CLOSE_SEARCH_AND_JUMP : JUMP_TO_LATEST}
         </button>
       )}
 
-      <ProblemMessage error={error} about={{ item: "chat" }}
-        onRetry={isRetryable(error) ? undefined : () => void refresh(false)} retrying={sending} />
-
-      {capBanner && (
-        <Notice tone="warning" className="chat-inline-notice">{capBanner}</Notice>
-      )}
-
-      {pendingOutbox && !sending && (
-        <Notice tone="warning" className="chat-inline-notice" actions={<>
-          <button type="button" disabled={!storageReady} onClick={() => void submitMessage(pendingOutbox)}>
-            Try again
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDraft(pendingOutbox.content);
-              setReplyTo(
-                pendingOutbox.reply_to_message_id
-                  ? messagesById.get(pendingOutbox.reply_to_message_id) ?? null
-                  : null,
-              );
-              setPendingOutbox(null);
-              try {
-                sessionStorage.removeItem(outboxKey);
-              } catch {
-                // Ignore storage error.
-              }
-            }}
-          >
-            Edit
-          </button>
-        </>}>
-          <strong>This message didn't send.</strong>
-          <p>{pendingOutbox.content}</p>
-        </Notice>
-      )}
-
-      <div className="composer-wrap">
-        <ProblemMessage error={voiceError} onDismiss={() => setVoiceError("")} />
-        {voice && (
-          <p role="status">
-            {voice === "requesting"
-              ? "Waiting for microphone permission…"
-              : voice === "recording"
-                ? "Recording · up to 20 seconds. Stop to transcribe."
-                : "Transcribing…"}
-          </p>
-        )}
-        {!storageReady && (
-          <p className="attention" role="status" title={status?.tsuchi.message}>
-            <span className="dot warn" />
-            Storage offline · check Kadan Server
-          </p>
-        )}
-        {replyTo && (
+      <ChatComposer
+        id="message"
+        inputRef={composerRef}
+        autoFocus
+        label={`Message ${displayName}`}
+        placeholder={`Message ${displayName}`}
+        value={draft}
+        onChange={setDraft}
+        onSubmit={handleSend}
+        canSend={!sending && !!draft.trim() && storageReady}
+        disabled={!storageReady}
+        sending={sending}
+        voice={ready.chat}
+        onDictating={setDictating}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && replyTo) {
+            event.preventDefault();
+            setReplyTo(null);
+          }
+        }}
+        problem={<ProblemMessage error={error} about={{ item: "chat" }}
+          onRetry={isRetryable(error) ? undefined : () => void refresh(false)} retrying={sending} />}
+        unsent={pendingOutbox && !sending ? {
+          content: pendingOutbox.content,
+          retryDisabled: !storageReady,
+          onRetry: () => void submitMessage(pendingOutbox),
+          onEdit: () => editPending(pendingOutbox),
+          onDiscard: () => {
+            storePending(null);
+            discardedMessage.discard(pendingOutbox);
+          },
+        } : null}
+        discarded={discardedMessage.notice}
+        notices={capBanner && <Notice tone="warning">{capBanner}</Notice>}
+        status={<ChatStatusLine status={statusLine} onFix={onOpenSettings} />}
+        context={replyTo && (
           <div className="gc-replying-to direct-replying-to">
             <CornerUpLeft size={14} aria-hidden="true" />
             <span className="gc-replying-to-text">
@@ -945,84 +910,7 @@ export default function DirectChat({
             </button>
           </div>
         )}
-        <form className={`composer ${sending ? "is-sending" : ""}`} onSubmit={handleSend}>
-          <label className="sr-only" htmlFor="message">
-            Message {displayName}
-          </label>
-          <textarea
-            id="message"
-            ref={composerRef}
-            autoFocus
-            rows={1}
-            maxLength={16000}
-            disabled={!storageReady}
-            placeholder={`Message ${displayName}`}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && replyTo) {
-                event.preventDefault();
-                setReplyTo(null);
-                return;
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                handleSend();
-              }
-            }}
-          />
-          <div className="composer-bar">
-            <span />
-            <div className="send-actions">
-              {ready.chat && (
-                <button
-                  className="icon"
-                  type="button"
-                  aria-label={
-                    voice === "recording" ? "Stop recording and transcribe" : "Record a voice message"
-                  }
-                  title={
-                    microphoneUnavailable() ??
-                    "Record a voice message · review the text before sending"
-                  }
-                  disabled={
-                    sending ||
-                    voice === "requesting" ||
-                    voice === "transcribing" ||
-                    !!microphoneUnavailable()
-                  }
-                  onClick={recordVoice}
-                >
-                  {voice === "recording" ? <Square size={16} /> : <Mic size={16} />}
-                </button>
-              )}
-              {voice && (
-                <button
-                  className="icon"
-                  type="button"
-                  aria-label="Discard recording"
-                  onClick={() => {
-                    microphone.current?.cancel();
-                    microphone.current = null;
-                    setVoice(null);
-                  }}
-                >
-                  <X size={16} />
-                </button>
-              )}
-              <button
-                type="submit"
-                className="send"
-                disabled={locked || !draft.trim() || !storageReady}
-                aria-label="Send message"
-                title="Send · Enter"
-              >
-                <ArrowUp size={18} />
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
+      />
 
       {petFor && (
         <PetEditor

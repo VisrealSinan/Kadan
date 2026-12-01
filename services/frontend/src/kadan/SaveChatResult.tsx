@@ -1,65 +1,92 @@
 import { useRef, useState } from "react";
+import ActionMenu from "./ActionMenu";
 import { agentPath, api } from "./api";
+import { ALREADY_IN_SPACE, IN_TRASH, REPLY_MENU_LABEL, replyTitle, SAVE_FAILED, SAVE_TO_SPACE, SAVED_TO_SPACE } from "./chatActions";
 import ProblemMessage from "./ProblemMessage";
-import { describeProblem } from "./problem";
+import { isRetryable, PlainError, retryable } from "./problem";
 import type { Message, Resource } from "./types";
 
-export default function SaveChatResult({ agentKey, conversationId, message, disabled }: {
+/** A page this much older than the click was saved before, so Undo must not remove it. */
+const SAVED_BEFORE_MS = 60_000;
+
+type Saved = { page: Resource; undoable: boolean };
+
+/** The reply's "…" menu. Save to Space takes one click and confirms with Open and Undo. */
+export default function SaveChatResult({ agentKey, conversationId, message, disabled, onOpenSpace }: {
   agentKey: string;
   conversationId: string;
   message: Message;
   disabled: boolean;
+  onOpenSpace?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState(() => Array.from(
-    message.content.trim().split("\n")[0].replace(/^#+\s*/, ""),
-  ).slice(0, 100).join("") || "Saved reply");
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState<Resource | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<Saved | null>(null);
   const [error, setError] = useState<unknown>("");
+  /** The page Undo moved to Trash, so saving again brings it back. */
+  const [trashed, setTrashed] = useState("");
   const locked = useRef(false);
+  const space = `${agentPath(agentKey)}/space/items`;
 
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    if (locked.current || disabled || !title.trim()) return;
+  async function run(action: () => Promise<void>) {
+    if (locked.current || disabled) return;
     locked.current = true;
-    setSaving(true);
+    setBusy(true);
     setError("");
-    try {
-      const document = await api<Resource>(
-        `${agentPath(agentKey)}/conversations/${conversationId}/messages/${message.id}/document`,
-        { title: title.trim() },
-      );
-      setSaved(document);
-    } catch (e) {
-      const problem = describeProblem(e);
-      setError({ message: "Can't confirm that this page was saved.", detail: problem.detail ?? problem.message });
-    } finally {
-      locked.current = false;
-      setSaving(false);
-    }
+    try { await action(); }
+    finally { locked.current = false; setBusy(false); }
   }
 
-  if (saved) return <p className="field-hint" role="status">
-    Saved to Space as a page: <strong>{saved.title}</strong>. Open Space to read or edit it.
-  </p>;
-  return <div className="save-chat-result">
-    <button type="button" className="text-link" disabled={saving || disabled}
-      aria-expanded={open} onClick={() => setOpen(!open)}>
-      {open ? "Close save form" : "Save to Space"}
-    </button>
-    {open && <form onSubmit={save}>
-      <label>Page title
-        <input value={title} maxLength={500} required disabled={saving || disabled}
-          onChange={event => setTitle(event.target.value)} />
-      </label>
-      <p className="field-hint">Saves the stored reply and its linked files as an editable page in Space.
-        One document per reply; saving again returns that document and preserves any later edits.
-        This does not schedule work or add the document to future chat context.</p>
-      <ProblemMessage error={error} />
-      <button type="submit" className="button" disabled={saving || disabled || !title.trim()}>
-        {saving ? "Saving…" : error ? "Try again" : "Save page"}
-      </button>
-    </form>}
-  </div>;
+  const save = () => run(async () => {
+    const started = Date.now();
+    try {
+      if (trashed) {
+        await api<Resource>(`${space}/${encodeURIComponent(trashed)}/restore`, {}, "POST");
+        setTrashed("");
+      }
+      const page = await api<Resource>(
+        `${agentPath(agentKey)}/conversations/${conversationId}/messages/${message.id}/document`,
+        { title: replyTitle(message.content) },
+      );
+      const created = Date.parse(page.created_at);
+      setSaved({ page, undoable: Boolean(trashed) || !(created < started - SAVED_BEFORE_MS) });
+    } catch (e) {
+      const status = (e as { status?: unknown })?.status;
+      setError(status === 409
+        ? { message: IN_TRASH }
+        : retryable(new PlainError(SAVE_FAILED), () => void save()));
+    }
+  });
+
+  const undo = () => run(async () => {
+    if (!saved) return;
+    try {
+      await api<void>(`${space}/${encodeURIComponent(saved.page.id)}`, undefined, "DELETE");
+      setTrashed(saved.page.id);
+      setSaved(null);
+    } catch (e) {
+      setError(retryable(e, () => void undo()));
+    }
+  });
+
+  const openSpace = onOpenSpace && <button type="button" className="text-link" onClick={onOpenSpace}>Open</button>;
+  return (
+    <div className="reply-actions">
+      {saved ? (
+        <p className="reply-saved" role="status">
+          {saved.undoable ? SAVED_TO_SPACE : ALREADY_IN_SPACE}
+          {openSpace}
+          {saved.undoable && <button type="button" className="text-link" disabled={busy || disabled} onClick={() => void undo()}>Undo</button>}
+        </p>
+      ) : busy ? (
+        <p className="reply-saved" role="status">Saving…</p>
+      ) : (
+        <ActionMenu label={REPLY_MENU_LABEL} className="reply-menu" items={[
+          { label: SAVE_TO_SPACE, disabled, onSelect: () => void save() },
+        ]} />
+      )}
+      <ProblemMessage error={error} onDismiss={() => setError("")}
+        actions={Boolean(error) && !isRetryable(error) && onOpenSpace &&
+          <button type="button" onClick={onOpenSpace}>Open Space</button>} />
+    </div>
+  );
 }

@@ -770,6 +770,7 @@ export default function App() {
             heartbeat={heartbeat?.agent_key === key ? heartbeat : null}
             onReply={() => requestHeartbeat.current()}
             onSnapshot={directChats.onSnapshot}
+            onOpenSettings={() => show({ name: "settings" })}
           />
         ) : page.name === "group-chat" ? (
           <GroupChat agentKey={key} agentName={agent?.name || key} status={status} profile={profile}
@@ -893,6 +894,8 @@ export default function App() {
             onUnreadFailedRoutineRuns={setUnreadFailedRoutineRuns}
             blocked={loading}
             refreshStatus={refreshStatus}
+            onOpenSettings={() => show({ name: "settings" })}
+            onOpenSpace={() => show({ name: "space" })}
           />
         ) : (
           <Loading fill>Loading messages…</Loading>

@@ -84,3 +84,13 @@ for (const fence of ["```", "~~~"]) {
     }
   });
 }
+
+test("download names use the agent and the local date, safe on every platform", async () => {
+  const { chatFileName } = await import("./chatExport.ts");
+  const day = new Date(2026, 11, 1, 23, 30);
+  assert.equal(chatFileName("Haru", day), "Haru chat 2026-12-01.md");
+  assert.equal(chatFileName('  Ha/ru: "the" <best>?  ', day), "Ha ru the best chat 2026-12-01.md");
+  assert.equal(chatFileName("Dot...", day), "Dot chat 2026-12-01.md");
+  assert.equal(chatFileName("\\/:*", day), "Kadan chat 2026-12-01.md");
+  assert.equal(chatFileName("x".repeat(200), day), `${"x".repeat(80)} chat 2026-12-01.md`);
+});

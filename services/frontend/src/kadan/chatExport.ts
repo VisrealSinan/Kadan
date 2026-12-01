@@ -41,3 +41,14 @@ export function conversationMarkdown(chain: Resource, agentName: string, origin:
   }
   return `${lines.join("\n")}\n`;
 }
+
+/** Characters Windows, macOS or Linux refuse in a file name. */
+const UNSAFE_NAME = /[<>:"/\\|?*\u0000-\u001f\u007f]+/g;
+
+/** A friendly download name: "{agent} chat {YYYY-MM-DD}.md", safe on every platform. */
+export function chatFileName(agentName: string, date: Date): string {
+  const name = agentName.replace(UNSAFE_NAME, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 80).trim();
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part, index) => String(part).padStart(index ? 2 : 4, "0")).join("-");
+  return `${name || "Kadan"} chat ${day}.md`;
+}

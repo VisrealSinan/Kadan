@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as chatActions from "./chatActions.ts";
 import * as agentRuns from "./agentRuns.ts";
 import * as outbox from "./outbox.ts";
 import * as problem from "./problem.ts";
@@ -89,7 +90,7 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       return [state, recordReaction, state];
     } },
     "./AgentCard": { default: "AgentCard" },
-    "./ChatExport.tsx": { default: "ChatExport" },
+    "./ChatMenu": { default: "ChatMenu" }, "./ChatWelcome": { default: "ChatWelcome" }, "./chatActions": chatActions,
     "./PetContext": { useAgentPet: () => null },
     "./presence": { activeLabel: () => "Not active yet" },
     "./agentRuns": agentRuns,
@@ -98,6 +99,15 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     "./attachments": { ChatAttachments: class { constructor() { return attachments; } } },
     "./uuid": { randomUuid: () => "sent-message" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ChatStatusLine": { default: "ChatStatusLine" },
+    "./ChatComposer": { useUndoDiscard: restore => {
+      const [held, hold] = react.useState(null);
+      return {
+        discard: value => hold({ value }),
+        clear: () => hold(null),
+        notice: held ? { onUndo: () => { hold(null); restore(held.value); }, onDismiss: () => hold(null) } : null,
+      };
+    } },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
     "./problem": problem,
@@ -140,13 +150,13 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       agentKey: "guide", agentName: "Guide", chain: selectedChain, status: currentStatus,
       entrance: "idle", onChange(value) { selectedChain = value; }, onBusy() {}, onEditPet() {},
       onOpenAgentSettings(view) { settingsOpened.push(view ?? null); }, onAgentName(name) { agentNames.push(name); },
-      blocked: false, refreshStatus: async () => {},
+      blocked: false, refreshStatus: async () => {}, onOpenSettings: callOptions.onOpenSettings, onOpenSpace: callOptions.onOpenSpace,
     });
     effects.splice(0).forEach(effect => effect());
   }
   function elements(node = tree) {
     if (!node || typeof node !== "object") return [];
-    return [node, ...[node.props?.children, node.props?.actions, node.props?.action].flat(Infinity).flatMap(child => elements(child ?? null))];
+    return [node, ...[node.props?.children, node.props?.actions, node.props?.action, node.props?.problem].flat(Infinity).flatMap(child => elements(child ?? null))];
   }
   render();
   await settle();
@@ -168,8 +178,13 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
     },
     attachmentIds: () => elements().filter(node => typeof node.type === "function" && node.type.name === "Attachment").map(node => node.props.id),
     savedResults: () => elements().filter(node => node.type === "SaveChatResult").map(node => node.props),
-    retry: () => elements().find(node => node.type === "button" && node.props.children === "Try again").props.onClick(),
-    notices: () => elements().filter(node => node.props?.className === "chat-status-line").map(node => node.props.children),
+    retry: () => elements().find(node => node.type === "Composer").props.unsent.onRetry(),
+    unsent: () => elements().find(node => node.type === "Composer").props.unsent,
+    discarded: () => elements().find(node => node.type === "Composer").props.discarded,
+    notices: () => {
+      const line = elements().find(node => node.type === "Composer").props.statusLine?.props.status;
+      return line ? [line.text] : [];
+    },
     alerts: () => elements().filter(node => node.props?.role === "alert").map(node => node.props.children[0]),
     problems: () => elements().filter(node => node.type === "ProblemMessage" && problem.hasProblem(node.props.error))
       .map(node => problem.describeProblem(node.props.error, node.props.about)),
@@ -179,6 +194,9 @@ async function chat(initialRuns, initialConversation = chain, storedPending = nu
       .map(node => elements(node).find(child => child.type === "time")?.props?.children ?? ""),
     petState: () => elements().find(node => node.type === "Pet")?.props?.state ?? null,
     composer: () => elements().find(node => node.type === "Composer").props,
+    elements: () => elements(),
+    statusLine: () => elements().find(node => node.type === "Composer").props.statusLine.props,
+    liveRegions: () => elements().filter(node => node.props?.role === "status"),
     setStatus(next) {
       currentStatus = next;
       render();
@@ -219,7 +237,7 @@ test("failed responses never show a failure notice in chat", async () => {
 test("cancelled notice clears once newer queued, running or completed responses arrive", async () => {
   const previous = run("previous", "cancelled");
   const view = await chat([previous]);
-  assert.deepEqual(view.notices(), ["Response stopped"]);
+  assert.deepEqual(view.notices(), ["Reply stopped."]);
   for (const next of ["queued", "running", "completed"]) {
     await view.poll([previous, run("newer", next)]);
     assert.ok(!view.notices().some(text => /failed|stopped/.test(text)));
@@ -250,7 +268,7 @@ test("only the current stop is repeated beside Messages; failed runs stay hidden
     run("old-failure", "failed", "Old error"), run("old-stop", "cancelled"),
     run("latest-failure", "failed", "Current error"), run("latest-stop", "cancelled"),
   ]);
-  assert.deepEqual(view.notices(), ["Response stopped"]);
+  assert.deepEqual(view.notices(), ["Reply stopped."]);
   await view.poll([
     run("latest-stop", "cancelled"), run("latest-failure", "failed"),
   ]);
@@ -264,7 +282,7 @@ test("Stop updates queued and running responses", async () => {
   view.composer().onStop();
   await settle();
   view.render();
-  assert.deepEqual(view.notices(), ["Response stopped"]);
+  assert.deepEqual(view.notices(), ["Reply stopped."]);
   assert.equal(view.composer().onStop, undefined);
   assert.deepEqual(view.requests.filter(item => item.path.endsWith("/cancel")).map(item => item.path), [
     "/agents/guide/runs/running/cancel", "/agents/guide/runs/queued/cancel",
@@ -273,7 +291,7 @@ test("Stop updates queued and running responses", async () => {
 
 test("active and successful histories show no failure or stopped outcome", async () => {
   const view = await chat([run("done", "completed"), run("queued", "queued")]);
-  assert.deepEqual(view.notices(), ["Response queued…"]);
+  assert.deepEqual(view.notices(), ["Guide is getting ready…"]);
   await view.poll([run("done", "completed")]);
   assert.deepEqual(view.notices(), []);
 });
@@ -344,14 +362,14 @@ test("confirmed messages transition Delivered → Read without cold-start flicke
     hikari: { ...coldStatus.hikari, model_state: "loading", inference_stage: null },
   });
   assert.deepEqual(view.receipts(), ["Delivered"]);
-  assert.deepEqual(view.notices(), ["Getting the chat model ready…"]);
+  assert.deepEqual(view.notices(), ["Guide is getting ready…"]);
   // Model finishes loading and begins prompt prefill: flips cleanly once to Read + Reading….
   view.setStatus({
     ...coldStatus,
     hikari: { ...coldStatus.hikari, model_state: "ready", inference_stage: "reading" },
   });
   assert.deepEqual(view.receipts(), ["Read"]);
-  assert.deepEqual(view.notices(), ["Reading…"]);
+  assert.deepEqual(view.notices(), ["Guide is replying…"]);
   // Normal completion persists Read.
   await view.poll([run("answer", "completed", null, question.id, "2026-10-23T10:00:01Z")], {
     ...chain, version: 2, messages: [question, message("reply", "assistant", "An answer")],
@@ -472,6 +490,30 @@ test("only saved assistant replies with text offer saving in the current agent a
   assert.equal(controls[0].message, reply);
 });
 
+test("replies link to Space, and message footers show no internal ids", async () => {
+  const openSpace = () => {};
+  const reply = { ...message("reply", "assistant", "Useful reply"), resource_ids: ["1a2b3c4d-5e6f"] };
+  const view = await chat([], { ...chain, messages: [reply] }, null, { onOpenSpace: openSpace });
+  assert.equal(view.savedResults()[0].onOpenSpace, openSpace);
+  assert.equal(JSON.stringify(view.elements()).includes("Resource"), false);
+  assert.equal(view.elements().some(node => node.type === "footer"), false);
+});
+
+test("a new chat says hello with starters that fill the message box, and no Edit pet link", async () => {
+  const view = await chat([]);
+  const welcome = view.elements().find(node => node.type === "ChatWelcome");
+  assert.equal(welcome.props.name, "Guide");
+  assert.equal(view.elements().some(node => node.type === "button" && node.props.children === "Edit pet"), false);
+  const focused = [];
+  view.composer().inputRef.current = { focus: () => focused.push(true) };
+  welcome.props.onPick(chatActions.CHAT_STARTERS[0]);
+  view.render();
+  assert.equal(view.composer().value, "What can you help me with?");
+  assert.equal(focused.length, 1);
+  const notReady = await chat([], chain, null, { ready: { chat: false } });
+  assert.equal(notReady.elements().find(node => node.type === "ChatWelcome").props.onPick, undefined);
+});
+
 test("agent card links to Settings and to memories, with no Activity panel or other actions", async () => {
   const view = await chat([], chain, null, { ready: { storage: true, chat: false } });
   const card = view.card();
@@ -554,4 +596,82 @@ test("a second pet click pats the idle pet without closing the Agent Card", asyn
   assert.ok(view.card());
   view.clickPet(2);
   assert.equal(view.reactions.at(-1), "happy");
+});
+
+test("Edit puts an unsent message and its files back in the draft", async () => {
+  const pending = {
+    id: "earlier", content: "Continue", generate: true,
+    attachment_ids: ["saved-a"], attachments: [{ id: "saved-a", name: "notes.txt", size: 4 }],
+  };
+  const view = await chat([], chain, pending);
+  const restored = [];
+  view.attachments.restore = items => restored.push(...items);
+  view.composer().onChange("Draft");
+  view.render();
+  view.unsent().onEdit();
+  view.render();
+  assert.equal(view.composer().value, "Draft\nContinue");
+  assert.deepEqual(restored, [{ id: "saved-a", name: "notes.txt", size: 4 }]);
+  assert.equal(view.unsent(), null);
+  assert.equal(view.storage.has(outbox.chatStorageKeys("guide", chain.id).pending), false);
+});
+
+test("discarding an unsent message can be undone", async () => {
+  const pending = { id: "earlier", content: "Continue", generate: true };
+  const view = await chat([], chain, pending);
+  view.unsent().onDiscard();
+  view.render();
+  assert.equal(view.unsent(), null);
+  assert.equal(view.storage.has(outbox.chatStorageKeys("guide", chain.id).pending), false);
+  view.discarded().onUndo();
+  view.render();
+  assert.equal(view.unsent().content, "Continue");
+  assert.equal(view.discarded(), null);
+  assert.deepEqual(JSON.parse(view.storage.get(outbox.chatStorageKeys("guide", chain.id).pending)), pending);
+});
+
+test("an earlier unsent message from an unsaved chat sends here as a new message on Try again", async () => {
+  const storage = new Map([["kadan.draft.guide.pending", JSON.stringify({ id: "lost", content: "Hello again", generate: true })]]);
+  const view = await chat([], chain, null, { storage });
+  assert.equal(view.unsent().content, "Hello again");
+  const finish = view.holdSend();
+  view.retry();
+  const request = view.requests.find(request => request.body).body;
+  assert.equal(request.content, "Hello again");
+  assert.equal(request.message_id, "sent-message");
+  assert.equal(storage.has("kadan.draft.guide.pending"), false);
+  finish({ run: run("queued", "queued"), conversation: { ...chain, version: 2, messages: [message("sent-message", "user", "Hello again")] } });
+  await settle();
+});
+
+test("chat that can't reply yet shows one plain line with a way to fix it, ahead of reply progress", async () => {
+  let opened = 0;
+  const status = {
+    tsuchi: { state: "ready", message: "Connected" },
+    hikari: { state: "model_required", message: "Download the model", model_id: null, download_state: "not_downloaded" },
+  };
+  const view = await chat([run("queued", "queued")], chain, null, { status, onOpenSettings: () => opened++ });
+  assert.deepEqual(view.notices(), ["Guide needs your help to reply."]);
+  const line = view.statusLine();
+  assert.equal(line.status.fix, "set-up");
+  assert.equal(line.status.detail, "Download the model");
+  line.onFix();
+  assert.equal(opened, 1);
+
+  view.setStatus({ ...status, hikari: { ...status.hikari, download_state: "downloading" } });
+  assert.deepEqual(view.notices(), ["Guide is getting ready…"]);
+  assert.equal(view.statusLine().status.fix, undefined);
+
+  view.setStatus({ ...status, hikari: { ...status.hikari, state: "ready", model_state: "ready" } });
+  await view.poll([run("running", "running")]);
+  assert.deepEqual(view.notices(), ["Guide is replying…"]);
+  assert.deepEqual(view.liveRegions().filter(node => node.props.className !== "receipt"), [],
+    "reply progress is not repeated beside the pet or in the messages");
+});
+
+test("a picture in progress shows in the one status line with Stop picture", async () => {
+  const view = await chat([]);
+  await view.poll([], chain, null, { images: [{ id: "img", conversation_id: chain.id, status: "running", created_at: "2026-10-23T10:00:00Z" }] });
+  assert.deepEqual(view.notices(), ["Making your picture…"]);
+  assert.equal(view.statusLine().action.props.children, "Stop picture");
 });

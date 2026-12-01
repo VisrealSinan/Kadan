@@ -1,32 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, Mic, NotebookPen, Paperclip, Square, X } from "lucide-react";
-import type { ChatAttachments } from "./attachments";
+import { useState, type ReactNode, type RefObject } from "react";
+import { ATTACH_TITLE, type ChatAttachments } from "./attachments";
 import AttachmentPicker from "./AttachmentPicker";
+import ChatComposer, { type DiscardedMessage, type UnsentMessage } from "./ChatComposer";
 import ProblemMessage from "./ProblemMessage";
-import { PlainError } from "./problem";
 import type { Status } from "./types";
-import { microphoneUnavailable, VoiceInput, type VoiceState } from "./voiceInput";
 
 export function readiness(status: Status | null) {
   const storage = status?.tsuchi.state === "ready";
   return { storage, chat: storage && status?.hikari.state === "ready" };
-}
-
-function attention(status: Status | null) {
-  if (!status) return null;
-  if (status.tsuchi.state !== "ready")
-    return { label: "Storage offline · check Kadan Server", detail: status.tsuchi.message };
-  const hikari = status.hikari;
-  if (hikari.state === "ready") return null;
-  return {
-    label:
-      hikari.state === "model_required"
-        ? hikari.download_state === "downloading"
-          ? "Downloading model in Kadan Server · notes only"
-          : "Download a model in Kadan Server · notes only"
-        : "Server inference offline · notes only",
-    detail: hikari.message,
-  };
 }
 
 interface Props {
@@ -40,11 +21,19 @@ interface Props {
   stopping?: boolean;
   blocked: boolean;
   status: Status | null;
+  /** The chat's one status line (readiness, reply progress, pictures). */
+  statusLine?: ReactNode;
   pet: ReactNode;
   autoFocus?: boolean;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
   onDictating: (active: boolean) => void;
+  /** The chat's problem, shown first above the composer. */
+  problem?: ReactNode;
+  unsent?: UnsentMessage | null;
+  discarded?: DiscardedMessage | null;
 }
 
+/** Agent chat's composer: the shared ChatComposer with notes, attachments and voice. */
 export default function Composer({
   agentName,
   attachments,
@@ -56,166 +45,63 @@ export default function Composer({
   stopping,
   blocked,
   status,
+  statusLine,
   pet,
   autoFocus,
+  inputRef,
   onDictating,
+  problem,
+  unsent,
+  discarded,
 }: Props) {
-  const filePicker = useRef<HTMLInputElement>(null);
   const [attachmentError, setAttachmentError] = useState<unknown>("");
-  const field = useRef<HTMLTextAreaElement>(null);
-  const microphone = useRef<VoiceInput | null>(null);
-  const [voice, setVoice] = useState<VoiceState | null>(null);
-  const [voiceError, setVoiceError] = useState<unknown>("");
-  const draft = useRef({ value, onChange });
-  draft.current = { value, onChange };
   const ready = readiness(status);
-  const issue = attention(status);
   const empty = !value.trim();
-  const locked = sending || blocked || voice !== null;
-  const sendLocked = locked || !attachments.ready;
-  useEffect(() => () => microphone.current?.cancel(), []);
-  useEffect(() => onDictating(voice !== null), [voice, onDictating]);
-  useEffect(() => {
-    if (blocked || sending || !ready.chat) {
-      microphone.current?.cancel();
-      microphone.current = null;
-      setVoice(null);
-    }
-  }, [blocked, sending, ready.chat]);
-
-  function record() {
-    if (microphone.current) { microphone.current.finish(); return; }
-    setVoiceError("");
-    const session = new VoiceInput(
-      (text) => {
-        const current = draft.current;
-        const next = current.value ? `${current.value}\n${text}` : text;
-        if (next.length > 16000) throw new PlainError("Shorten your draft to make room for what you said.");
-        current.onChange(next);
-      },
-      setVoice,
-      (error) => { microphone.current = null; setVoice(null); setVoiceError(error ?? ""); },
-    );
-    microphone.current = session;
-    void session.start();
-  }
-  useLayoutEffect(() => {
-    const node = field.current;
-    if (!node) return;
-    node.style.height = "auto";
-    node.style.height = `${Math.min(node.scrollHeight, 240)}px`;
-  }, [value]);
-
+  const sendLocked = sending || blocked || !attachments.ready;
   return (
-    <div className="composer-wrap">
-      <ProblemMessage error={voiceError} onDismiss={() => setVoiceError("")} />
-      {voice && <p role="status">{voice === "requesting" ? "Waiting for microphone permission…" : voice === "recording" ? "Recording · up to 20 seconds. Stop to transcribe." : "Transcribing…"}</p>}
-      {issue && (
-        <p className="attention" role="status" title={issue.detail}>
-          <span className="dot warn" />
-          {issue.label}
-        </p>
-      )}
-      <form
-        className={`composer ${sending ? "is-sending" : ""}`}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!sendLocked && ready.storage) onSend(ready.chat);
-        }}
-      >
-        <span className="perch">{pet}</span>
-        <label className="sr-only" htmlFor="message">
-          Message
-        </label>
-        <textarea
-          id="message"
-          ref={field}
-          autoFocus={autoFocus}
-          placeholder={ready.chat ? `Message ${agentName}` : "Write a note"}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          maxLength={16000}
-          rows={1}
-          // Keep typing while the agent replies, as in a text conversation.
-          disabled={blocked || !ready.storage}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              if (!sendLocked && ready.storage) onSend(ready.chat);
-            }
-          }}
-        />
-        <AttachmentPicker attachments={attachments} disabled={blocked} />
-        <ProblemMessage error={attachmentError} onDismiss={() => setAttachmentError("")} />
-        <input ref={filePicker} type="file" multiple hidden aria-label="Choose attachments" onChange={event => {
-          try { attachments.add(Array.from(event.target.files ?? [])); setAttachmentError(""); }
+    <ChatComposer
+      id="message"
+      label={ready.chat ? `Message ${agentName}` : "Write a note"}
+      placeholder={ready.chat ? `Message ${agentName}` : "Write a note"}
+      value={value}
+      onChange={onChange}
+      onSubmit={() => onSend(ready.chat)}
+      canSend={!sendLocked && !empty && ready.storage}
+      sendLabel={ready.chat ? "Send" : "Save note"}
+      sending={sending}
+      autoFocus={autoFocus}
+      inputRef={inputRef}
+      // Keep typing while the agent replies, as in a text conversation.
+      disabled={blocked || !ready.storage}
+      onStop={onStop}
+      stopping={stopping}
+      stopHint="Stops this chat's replies, including ones waiting to start. Other tasks keep running."
+      attach={{
+        label: "Attach files",
+        title: ATTACH_TITLE,
+        disabled: blocked || !ready.storage,
+        onFiles: (files) => {
+          try { attachments.add(files); setAttachmentError(""); }
           catch (error) { setAttachmentError(error); }
-          event.target.value = "";
-        }} />
-        <div className="composer-bar">
-          <span />
-          <div className="send-actions">
-            <button className="icon" type="button" aria-label="Attach files" title="Attach files · up to 10 files, 100 MiB total"
-              disabled={blocked || !ready.storage} onClick={() => filePicker.current?.click()}>
-              <Paperclip size={16} />
-            </button>
-            {ready.chat && (
-              <button
-                className="icon"
-                type="button"
-                aria-label={voice === "recording" ? "Stop recording and transcribe" : "Record a voice message"}
-                title={microphoneUnavailable() ?? "Record a voice message · review the text before sending"}
-                disabled={sending || blocked || voice === "requesting" || voice === "transcribing" || !!microphoneUnavailable()}
-                onClick={record}
-              >
-                {voice === "recording" ? <Square size={16} /> : <Mic size={16} />}
-              </button>
-            )}
-            {voice && (
-              <button className="icon" type="button" aria-label="Discard recording" onClick={() => {
-                microphone.current?.cancel(); microphone.current = null; setVoice(null);
-              }}><X size={16} /></button>
-            )}
-            {ready.chat && (
-              <button
-                className="icon note"
-                type="button"
-                aria-label="Save as note without a reply"
-                title="Save as note · no reply"
-                onClick={() => onSend(false)}
-                disabled={sendLocked || empty}
-              >
-                <NotebookPen size={16} />
-              </button>
-            )}
-            {onStop && (
-              <button
-                className="send stop"
-                type="button"
-                aria-label="Stop response"
-                aria-describedby="stop-response-help"
-                title="Stop response. Background tasks keep running independently."
-                onClick={onStop}
-                disabled={stopping}
-              >
-                <Square size={13} fill="currentColor" aria-hidden="true" />
-                {stopping ? "Stopping…" : "Stop response"}
-              </button>
-            )}
-            {onStop && <span id="stop-response-help" className="sr-only">
-              Stops current and queued replies in this conversation. Background tasks keep running independently.
-            </span>}
-            <button
-              className="send"
-              disabled={sendLocked || empty || !ready.storage}
-              aria-label={ready.chat ? "Send message" : "Save note"}
-              title={ready.chat ? "Send · Enter" : "Save note · Enter"}
-            >
-              {ready.chat ? <ArrowUp size={18} /> : <NotebookPen size={16} />}
-            </button>
-          </div>
-        </div>
-      </form>
-    </div>
+        },
+      }}
+      voice={ready.chat}
+      onDictating={onDictating}
+      more={ready.chat ? [{
+        label: "Save as note",
+        title: "Save without a reply",
+        disabled: sendLocked || empty,
+        onSelect: () => onSend(false),
+      }] : undefined}
+      perch={pet}
+      problem={<>
+        {problem}
+        <ProblemMessage error={attachmentError} onDismiss={() => setAttachmentError("")} />
+      </>}
+      unsent={unsent}
+      discarded={discarded}
+      status={statusLine}
+      context={<AttachmentPicker attachments={attachments} disabled={blocked} />}
+    />
   );
 }
