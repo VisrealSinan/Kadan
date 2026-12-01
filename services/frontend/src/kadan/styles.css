@@ -1871,7 +1871,7 @@ main > .notice {
   font-size: 13px;
 }
 .page-card > div > button,
-.plugin-actions button,
+.plugin-actions button:not(.primary),
 .plugin-actions .button {
   border: 1px solid var(--line-strong);
   border-radius: 999px;
@@ -2001,10 +2001,70 @@ main > .notice {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.plugin-hero .status-pill {
+  margin-top: 6px;
+}
 .plugin-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+.plugin-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  text-decoration: none;
+}
+.plugin-menu {
+  position: relative;
+}
+.plugin-menu .menu {
+  right: auto;
+  left: 0;
+}
+.plugin-actions .plugin-switch {
+  margin-left: auto;
+  padding: 0;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.plugin-disclosure > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+}
+.plugin-disclosure[open] > summary {
+  margin-bottom: 4px;
+}
+.plugin-details > summary {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.plugin-details dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+.plugin-details dt {
+  color: var(--muted);
+}
+.plugin-details dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-details code {
+  font-size: 12px;
 }
 .plugin-section {
   display: flex;
@@ -2102,6 +2162,16 @@ main > .notice {
 }
 .plugin-form p {
   margin: -6px 0 0;
+}
+.plugin-auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.plugin-auth-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
 }
 
 /* Space: the library of pages, slides and files */
