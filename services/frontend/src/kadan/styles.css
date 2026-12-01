@@ -5353,8 +5353,6 @@ dialog.persona-modal {
   font-size: 16px;
 }
 .gc-connection-box,
-.gc-credential-card,
-.gc-add-form,
 .gc-participant-card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -5362,16 +5360,6 @@ dialog.persona-modal {
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-.gc-credential-card {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-.gc-credential-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
 .gc-copy-row {
@@ -5396,9 +5384,7 @@ dialog.persona-modal {
   flex-direction: column;
   gap: 10px;
 }
-.gc-connection-box h3,
-.gc-participants-list h3,
-.gc-add-form h3 {
+.gc-connection-box h3 {
   font-size: 13px;
   font-weight: 600;
   color: var(--muted);
@@ -5525,22 +5511,22 @@ dialog.persona-modal {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.gc-participant-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-top: 4px;
+.gc-card-menu {
+  position: relative;
+  flex-shrink: 0;
 }
-.gc-participant-actions button {
-  min-height: 30px;
-  padding: 4px 8px;
+.gc-card-menu .menu.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.gc-add-agent {
+  align-self: flex-start;
+}
+.gc-code-dialog .gc-copy-row button {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 3px 10px;
   font-size: 12px;
-  border: 1px solid var(--line-strong);
-}
-.gc-edit-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 @media (max-width: 900px) {
   .group-chat-body.with-drawer {
