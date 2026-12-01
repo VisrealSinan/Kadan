@@ -45,7 +45,7 @@ test("a folder must contain the declared sheet, even with only one other image",
     "fox/preview.png": "",
   }), read);
   assert.equal(result.kind, "error");
-  assert.match(result.message, /missing.*art\/sheet\.png/i);
+  assert.match(result.detail, /Include art\/sheet\.png/);
 });
 
 test("a same-name sheet in another folder cannot replace the declared sheet", async () => {
@@ -56,7 +56,7 @@ test("a same-name sheet in another folder cannot replace the declared sheet", as
       "preview.png": "",
     }), read);
     assert.equal(result.kind, "error");
-    assert.match(result.message, /missing.*art\/sheet\.png/i);
+    assert.match(result.detail, /Include art\/sheet\.png/);
   }
 });
 
@@ -76,7 +76,7 @@ test("loose files still require the declared sheet name", async () => {
     "preview.png": "",
   }), read);
   assert.equal(result.kind, "error");
-  assert.match(result.message, /missing.*sheet\.png/i);
+  assert.match(result.detail, /Include .*sheet\.png/);
 });
 
 test("a lone spritesheet is enough", async () => {
@@ -87,14 +87,14 @@ test("a lone spritesheet is enough", async () => {
 
 test("ambiguous or incomplete selections explain what is missing", async () => {
   for (const [entries, message] of [
-    [{ "a.png": "", "b.png": "" }, /Several images/],
-    [{ "pet.json": "{}" }, /missing.*spritesheet\.webp/i],
-    [{ "pet.json": "{", "s.webp": "" }, /could not be read/],
+    [{ "a.png": "", "b.png": "" }, /choose only the pet image/],
+    [{ "pet.json": "{}" }, /Include spritesheet\.webp/],
+    [{ "pet.json": "{", "s.webp": "" }, /Can.t read pet\.json/],
     [{ "a/pet.json": "{}", "b/pet.json": "{}", "a/spritesheet.webp": "" }, /more than one pet/],
   ]) {
     const result = await resolvePetPackage(files(entries), read);
     assert.equal(result.kind, "error");
-    assert.match(result.message, message);
+    assert.match(result.detail, message);
   }
 });
 
