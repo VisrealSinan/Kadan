@@ -44,28 +44,64 @@ export function messageReceipt(
   return readByRun ? "Read" : "Delivered";
 }
 
-export function responseProgress(runs: AgentRun[], hikari: Status["hikari"] | undefined): string | null {
-  if (!runs.some(activeRun)) return null;
-  if (hikari?.state === "model_required" && hikari.download_state === "downloading")
-    return "Kadan Server is downloading the chat model…";
-  if (!runs.some((run) => run.status === "running")) return "Response queued…";
-  if (hikari?.state === "ready" && hikari.model_state === "loading")
-    return "Getting the chat model ready…";
-  if (hikari?.state === "ready" && hikari.model_state === "ready" && hikari.inference_stage === "reading")
-    return "Reading…";
-  return "Waiting for response…";
+/** The one status line above the chat's message box. */
+export interface ChatStatus {
+  text: string;
+  tone: "busy" | "warn" | "muted";
+  /** Service text, shown only under Details. */
+  detail?: string;
+  /** The way forward, opened in Settings. */
+  fix?: ChatFix;
+}
+export type ChatFix = "set-up" | "finish-setup" | "settings";
+export const CHAT_FIX_LABEL: Record<ChatFix, string> = {
+  "set-up": "Set up chat",
+  "finish-setup": "Finish setup",
+  settings: "Open Settings",
+};
+
+export const gettingReady = (name: string) => `${name} is getting ready…`;
+export const needsHelp = (name: string) => `${name} needs your help to reply.`;
+export const replying = (name: string) => `${name} is replying…`;
+
+/** Whether the agent can reply at all; null once it can, or before status has loaded. */
+export function readinessStatus(name: string, status: Status | null): ChatStatus | null {
+  if (!status) return null;
+  if (status.tsuchi.state !== "ready")
+    return { text: needsHelp(name), tone: "warn", detail: status.tsuchi.message, fix: "settings" };
+  const hikari = status.hikari;
+  if (hikari.state === "ready") return null;
+  if (hikari.state === "model_required") {
+    if (hikari.download_state === "downloading") return { text: gettingReady(name), tone: "busy" };
+    const underway = hikari.download_state === "failed" || hikari.download_state === "cancelled"
+      || hikari.download_state === "cancelling";
+    return { text: needsHelp(name), tone: "warn", detail: hikari.message, fix: underway ? "finish-setup" : "set-up" };
+  }
+  return { text: needsHelp(name), tone: "warn", detail: hikari.message, fix: "settings" };
 }
 
-export function imageStatus(job: ImageJob): string | null {
+/** Progress of the agent's reply, once per chat; null when nothing is on its way. */
+export function replyStatus(name: string, runs: AgentRun[], hikari: Status["hikari"] | undefined): ChatStatus | null {
+  if (!runs.some(activeRun)) return null;
+  if (hikari?.state === "model_required" && hikari.download_state === "downloading")
+    return { text: gettingReady(name), tone: "busy" };
+  if (!runs.some((run) => run.status === "running")) return { text: gettingReady(name), tone: "busy" };
+  if (hikari?.state === "ready" && hikari.model_state === "loading") return { text: gettingReady(name), tone: "busy" };
+  return { text: replying(name), tone: "busy" };
+}
+
+export function imageStatus(job: ImageJob): ChatStatus | null {
   switch (job.status) {
-    case "queued": return "Image queued";
-    case "running": return "Generating image…";
-    case "cancelling": return "Stopping image…";
-    case "cancelled": return "Image cancelled";
-    case "failed": return `Image failed: ${job.error || "Generation failed."}`;
-    case "completed": return job.delivered_message_id ? null : "Image ready · awaiting delivery";
+    case "queued":
+    case "running": return { text: "Making your picture…", tone: "busy" };
+    case "cancelling": return { text: "Stopping your picture…", tone: "busy" };
+    case "cancelled": return { text: "Picture stopped.", tone: "muted" };
+    case "failed": return { text: "Couldn't make your picture.", tone: "warn", detail: job.error || undefined };
+    case "completed": return job.delivered_message_id ? null : { text: "Adding your picture to the chat…", tone: "busy" };
   }
 }
+
+export const REPLY_STOPPED: ChatStatus = { text: "Reply stopped.", tone: "muted" };
 
 function isAfter(a: string | undefined, b: string | undefined): boolean {
   if (!a || !b) return false;

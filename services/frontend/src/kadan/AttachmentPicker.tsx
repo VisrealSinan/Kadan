@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { X } from "lucide-react";
-import type { ChatAttachments } from "./attachments";
+import { attachmentSize, type ChatAttachments } from "./attachments";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 
-const labels = { queued: "Waiting to upload…", uploading: "Uploading…", checking: "Checking saved file…",
-  ready: "Attached", error: "Upload unconfirmed", reselect: "Original file needed" };
+export const ATTACHMENT_LABELS = { queued: "Uploading…", uploading: "Uploading…", checking: "Checking…",
+  ready: "Attached", error: "Couldn't upload.", reselect: "Choose the same file again." };
 
 export default function AttachmentPicker({ attachments, disabled }: { attachments: ChatAttachments; disabled: boolean }) {
   const [error, setError] = useState<unknown>("");
@@ -13,14 +13,14 @@ export default function AttachmentPicker({ attachments, disabled }: { attachment
     {attachments.entries.map(item => <div className="attachment-draft-row" key={item.id}>
       <div className="attachment-draft-detail">
         <strong>{item.name}</strong>
-        <span role="status">{labels[item.status]} · {item.size.toLocaleString()} bytes</span>
+        <span role="status">{ATTACHMENT_LABELS[item.status]} · {attachmentSize(item.size)}</span>
         {item.error && <span>{item.error}</span>}
         <ProblemDetails detail={item.detail} />
       </div>
-      {item.status === "error" && <button type="button" disabled={disabled} onClick={() => attachments.retry(item.id)}>Retry</button>}
+      {item.status === "error" && <button type="button" disabled={disabled} onClick={() => attachments.retry(item.id)}>Try again</button>}
       {item.status === "reselect" && <label className="attachment-reselect">
-        Reselect file
-        <input type="file" aria-label={`Reselect ${item.name}`} disabled={disabled} onChange={event => {
+        Choose file
+        <input type="file" aria-label={`Choose ${item.name} again`} disabled={disabled} onChange={event => {
           const file = event.target.files?.[0];
           if (file) {
             try { attachments.reselect(item.id, file); setError(""); }
@@ -30,7 +30,7 @@ export default function AttachmentPicker({ attachments, disabled }: { attachment
         }} />
       </label>}
       <button className="icon" type="button" disabled={disabled} aria-label={`Remove ${item.name}`}
-        title="Remove from this message. The uploaded file stays saved." onClick={() => attachments.remove(item.id)}><X size={14} /></button>
+        title="Remove from this message" onClick={() => attachments.remove(item.id)}><X size={14} /></button>
     </div>)}
     <ProblemMessage error={error} />
   </div>;

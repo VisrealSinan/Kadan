@@ -1231,12 +1231,6 @@ main:focus {
   font-size: 11px;
   text-decoration: none;
 }
-.chat-status-line {
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
-}
 .message-image {
   display: block;
   max-width: min(82%, 600px);
@@ -1247,22 +1241,6 @@ main:focus {
   height: auto;
   border-radius: 20px;
   border: 1px solid var(--line-strong);
-}
-.image-job {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.image-job button {
-  min-height: 44px;
-  padding: 8px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-}
-.image-job button:hover:not(:disabled) {
-  background: var(--surface);
 }
 .typing {
   align-self: flex-start;
@@ -1382,6 +1360,35 @@ main:focus {
   color: var(--muted);
   font-size: 12px;
 }
+.chat-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chat-status.warn {
+  color: var(--warn);
+}
+.chat-status .dot.busy {
+  background: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.chat-status .dot.muted {
+  background: var(--line-strong);
+}
+.chat-status button {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+}
+.chat-status button:hover:not(:disabled) {
+  background: var(--surface);
+}
+.chat-status .problem-details {
+  flex-basis: 100%;
+}
 .unsent-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1389,26 +1396,6 @@ main:focus {
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-.attention {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: #f3c46b12;
-  border: 1px solid #f3c46b33;
-  color: var(--warn);
-  font-size: 12px;
-  text-decoration: none;
-  animation: rise 300ms var(--out);
-}
-.attention[aria-disabled="true"] {
-  pointer-events: none;
-}
-.attention:hover {
-  background: #f3c46b1f;
 }
 .composer {
   position: relative;

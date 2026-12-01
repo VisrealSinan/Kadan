@@ -319,14 +319,14 @@ test("GroupChat renders messages, handoff chips, turn-cap notice, and Participan
   const fullText = textOf(tree);
 
   // Turn-cap notice is displayed clearly.
-  assert.ok(fullText.includes("Agent replies are paused"));
+  assert.ok(fullText.includes("The agents paused so you can catch up. Send a message to continue."));
 
   // Messages, sender badges, and handoff/suppressed indicators render.
   const articles = all.filter(node => node.type === "article");
   assert.equal(articles.length, 2);
   assert.ok(textOf(articles[0]).includes("Tagged @dot"));
   assert.ok(textOf(articles[1]).includes("External"));
-  assert.ok(textOf(articles[1]).includes("Handoff paused"));
+  assert.ok(textOf(articles[1]).includes("Reply paused"));
 
   // Discord-style rows: each sender block opens with an avatar and name; the user shows their profile name.
   assert.ok(articles.every(node => node.props.className.includes("starts-block")));

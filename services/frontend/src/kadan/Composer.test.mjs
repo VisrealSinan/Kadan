@@ -14,6 +14,7 @@ const modules = {
   "./AttachmentPicker": "export default function AttachmentPicker() {}",
   "./ChatComposer": "export default function ChatComposer() {}",
   "./ProblemMessage": "export default function ProblemMessage() {}",
+  "./attachments": 'export const ATTACH_TITLE = "Attach files · up to 10 files, 100 MB";',
 };
 const composerUrl = new URL("./Composer.tsx", import.meta.url).href;
 const loader = registerHooks({
@@ -54,7 +55,6 @@ function elements(node) {
   if (!node || typeof node !== "object") return [];
   return [node, ...[node.props?.children].flat(Infinity).flatMap(elements)];
 }
-const attention = props => elements(props.status).find(node => node.props?.className === "attention");
 
 test("missing model keeps the draft editable and sends notes", () => {
   const sends = [];
@@ -66,8 +66,6 @@ test("missing model keeps the draft editable and sends notes", () => {
   assert.equal(props.canSend, true);
   assert.equal(props.voice, false);
   assert.equal(props.more, undefined);
-  assert.equal(attention(props).props.onClick, undefined);
-  assert.ok([attention(props).props.children].flat(Infinity).includes("Download a model in Kadan Server · notes only"));
   props.onSubmit();
   assert.deepEqual(sends, [false]);
 });
@@ -75,7 +73,6 @@ test("missing model keeps the draft editable and sends notes", () => {
 test("ready model sends for a reply and offers Save as note under More options", () => {
   const sends = [];
   const props = compose({ status: ready, onSend: value => sends.push(value) });
-  assert.equal(attention(props), undefined);
   assert.equal(props.placeholder, "Message Haru");
   assert.equal(props.sendLabel, "Send");
   assert.equal(props.voice, true);
@@ -85,17 +82,13 @@ test("ready model sends for a reply and offers Save as note under More options",
   assert.deepEqual(sends, [true, false]);
 });
 
-test("unavailable services show one status line and storage loss locks the box", () => {
-  assert.equal(attention(compose({ status: null })), undefined);
-  for (const [state, label] of [
-    ["model_required", "Download a model in Kadan Server · notes only"],
-    ["unavailable", "Server inference offline · notes only"],
-  ]) {
-    const props = compose({ status: { ...status, hikari: { ...status.hikari, state } } });
-    assert.ok(attention(props).props.children.includes(label));
-  }
+test("the chat's one status line goes straight to the composer's status slot", () => {
+  assert.equal(compose().status, undefined);
+  assert.equal(compose({ statusLine: "line" }).status, "line");
+});
+
+test("storage loss locks the box", () => {
   const props = compose({ status: { ...status, tsuchi: { ...status.tsuchi, state: "unavailable" } } });
-  assert.ok(attention(props).props.children.includes("Storage offline · check Kadan Server"));
   assert.equal(props.disabled, true);
   assert.equal(props.canSend, false);
 });
@@ -106,7 +99,7 @@ test("Stop is offered while a reply runs and explains that background tasks keep
   props.onStop();
   assert.equal(stopped, 1);
   assert.equal(props.stopping, true);
-  assert.match(props.stopHint, /Background tasks keep running/);
+  assert.match(props.stopHint, /Other tasks keep running/);
   assert.equal(compose().onStop, undefined);
 });
 
@@ -114,6 +107,7 @@ test("chosen files go to the draft and a refused file shows a problem", () => {
   const added = [];
   const props = compose({ attachments: { ready: true, entries: [], add: files => added.push(files) } });
   assert.equal(props.attach.label, "Attach files");
+  assert.equal(props.attach.title, "Attach files · up to 10 files, 100 MB");
   assert.equal(props.attach.disabled, false);
   const file = new File(["test"], "notes.txt");
   props.attach.onFiles([file]);

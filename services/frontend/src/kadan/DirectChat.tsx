@@ -26,6 +26,7 @@ import {
   messageSnippet,
   participantStatusBadge,
   turnCapNotice,
+  TURN_PAUSED,
   type GroupChatMessage,
   type GroupChatParticipant,
   type GroupChatSnapshot,
@@ -43,6 +44,8 @@ import type { PetRef } from "./profile";
 import type { Message, Resource, Status } from "./types";
 import { randomUuid } from "./uuid";
 import ChatComposer, { useUndoDiscard } from "./ChatComposer";
+import ChatStatusLine from "./ChatStatusLine";
+import { needsHelp, replying, type ChatStatus } from "./agentRuns";
 
 interface Props {
   participantId: string;
@@ -52,6 +55,8 @@ interface Props {
   heartbeat?: AgentHeartbeatView | null;
   onReply?: () => void;
   onSnapshot?: (snapshot: GroupChatSnapshot) => void;
+  /** Opens Settings, where chat gets set up. */
+  onOpenSettings?: () => void;
 }
 
 /** Messages further apart than 30 minutes get a full-width timestamp divider bar. */
@@ -157,6 +162,7 @@ export default function DirectChat({
   heartbeat,
   onReply,
   onSnapshot,
+  onOpenSettings,
 }: Props) {
   const draftKey = DRAFT_KEY_PREFIX + participantId;
   const outboxKey = OUTBOX_KEY_PREFIX + participantId;
@@ -555,9 +561,11 @@ export default function DirectChat({
     setPetFor(directAgent);
   };
 
-  const perchStatus = replierReplying ? `${displayName} is replying…` : displayName;
+  const statusLine: ChatStatus | null = !storageReady
+    ? { text: needsHelp(displayName), tone: "warn", detail: status?.tsuchi.message, fix: "settings" }
+    : replierReplying ? { text: replying(displayName), tone: "busy" } : null;
   const cardPresence = replierReplying
-    ? `${displayName} is replying…`
+    ? replying(displayName)
     : directAgent
       ? `${participantStatusBadge(directAgent).label} · ${formatLastSeen(directAgent.last_seen_at)}`
       : "External agent";
@@ -598,9 +606,9 @@ export default function DirectChat({
           >
             <Pet sheet={agentSheet} state={mood} size={96} look={mood === "idle"} className="hero-pet" />
           </button>
-          <span className="lookout-ledge" role="status" aria-live="polite">
+          <span className="lookout-ledge">
             {working && <i aria-hidden="true" />}
-            {perchStatus}
+            {displayName}
           </span>
           {agentCard}
         </div>
@@ -822,7 +830,7 @@ export default function DirectChat({
                   </div>
                   {msg.handoff_suppressed && (
                     <footer>
-                      <StatusPill tone="warn">Reply paused (turn limit reached)</StatusPill>
+                      <StatusPill tone="warn">{TURN_PAUSED}</StatusPill>
                     </footer>
                   )}
                 </article>
@@ -836,16 +844,11 @@ export default function DirectChat({
           })}
 
           {replierReplying && (
-            <>
-              <div className="typing" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </div>
-              <p className="chat-status-line" role="status">
-                {displayName} is replying…
-              </p>
-            </>
+            <div className="typing" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </div>
           )}
         </div>
       </div>
@@ -891,12 +894,7 @@ export default function DirectChat({
         } : null}
         discarded={discardedMessage.notice}
         notices={capBanner && <Notice tone="warning">{capBanner}</Notice>}
-        status={!storageReady && (
-          <p className="attention" role="status" title={status?.tsuchi.message}>
-            <span className="dot warn" />
-            Storage offline · check Kadan Server
-          </p>
-        )}
+        status={<ChatStatusLine status={statusLine} onFix={onOpenSettings} />}
         context={replyTo && (
           <div className="gc-replying-to direct-replying-to">
             <CornerUpLeft size={14} aria-hidden="true" />
