@@ -57,10 +57,11 @@ class Conversation(Protocol):
 
 @conversation_tool
 async def send_message(args: SendMessageArguments, conversation: Conversation) -> dict:
-    """Deliver visible text to the user immediately.
+    """Deliver a message with an attached completed image or send a mid-run update.
 
-    Tool results are never visible to the user; use this for everything they
-    should see.
+    Ordinary replies should be written directly as plain assistant text (which
+    is delivered automatically); only call `send_message` to deliver a
+    completed `image_job_id` or to send an update before calling another tool.
     """
     return await conversation.send_message(args)
 

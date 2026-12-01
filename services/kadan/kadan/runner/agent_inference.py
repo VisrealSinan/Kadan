@@ -142,6 +142,12 @@ class HikariChatModel(BaseChatModel):
     presence_penalty: float | None = Field(
         default=None, ge=-2.0, le=2.0, allow_inf_nan=False
     )
+    dry_multiplier: float | None = Field(
+        default=None, ge=0.0, le=4.0, allow_inf_nan=False
+    )
+    dry_base: float | None = Field(default=None, gt=1.0, le=4.0, allow_inf_nan=False)
+    dry_allowed_length: int | None = Field(default=None, ge=1, le=32, strict=True)
+    dry_penalty_last_n: int | None = Field(default=None, ge=0, le=65536, strict=True)
     seed: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
     on_text_delta: Callable[[str], Awaitable[None]] | None = Field(
         default=None, exclude=True
@@ -156,6 +162,8 @@ class HikariChatModel(BaseChatModel):
         "min_p",
         "repetition_penalty",
         "presence_penalty",
+        "dry_multiplier",
+        "dry_base",
         mode="before",
     )
     @classmethod
@@ -280,6 +288,14 @@ class HikariChatModel(BaseChatModel):
             payload["repetition_penalty"] = self.repetition_penalty
         if self.presence_penalty is not None:
             payload["presence_penalty"] = self.presence_penalty
+        if self.dry_multiplier is not None:
+            payload["dry_multiplier"] = self.dry_multiplier
+        if self.dry_base is not None:
+            payload["dry_base"] = self.dry_base
+        if self.dry_allowed_length is not None:
+            payload["dry_allowed_length"] = self.dry_allowed_length
+        if self.dry_penalty_last_n is not None:
+            payload["dry_penalty_last_n"] = self.dry_penalty_last_n
         if self.seed is not None:
             payload["seed"] = self.seed
         if self.reuse_prefix and self.conversation_key:
@@ -413,6 +429,10 @@ class AgentInference:
         min_p: float | None = None,
         repetition_penalty: float | None = None,
         presence_penalty: float | None = None,
+        dry_multiplier: float | None = None,
+        dry_base: float | None = None,
+        dry_allowed_length: int | None = None,
+        dry_penalty_last_n: int | None = None,
         seed: int | None = None,
         weight_variant: WeightVariant | None = None,
         task_class: TaskClass | None = None,
@@ -436,6 +456,10 @@ class AgentInference:
             min_p=min_p,
             repetition_penalty=repetition_penalty,
             presence_penalty=presence_penalty,
+            dry_multiplier=dry_multiplier,
+            dry_base=dry_base,
+            dry_allowed_length=dry_allowed_length,
+            dry_penalty_last_n=dry_penalty_last_n,
             seed=seed,
             on_text_delta=on_text_delta,
             on_stream_open=on_stream_open,
@@ -480,6 +504,10 @@ class AgentInference:
         min_p: float | None = None,
         repetition_penalty: float | None = None,
         presence_penalty: float | None = None,
+        dry_multiplier: float | None = None,
+        dry_base: float | None = None,
+        dry_allowed_length: int | None = None,
+        dry_penalty_last_n: int | None = None,
         seed: int | None = None,
         weight_variant: WeightVariant | None = None,
         task_class: TaskClass | None = None,
@@ -499,6 +527,10 @@ class AgentInference:
             min_p=min_p,
             repetition_penalty=repetition_penalty,
             presence_penalty=presence_penalty,
+            dry_multiplier=dry_multiplier,
+            dry_base=dry_base,
+            dry_allowed_length=dry_allowed_length,
+            dry_penalty_last_n=dry_penalty_last_n,
             seed=seed,
             weight_variant=weight_variant,
             task_class=task_class,
@@ -536,6 +568,10 @@ class AgentInference:
         min_p: float | None = None,
         repetition_penalty: float | None = None,
         presence_penalty: float | None = None,
+        dry_multiplier: float | None = None,
+        dry_base: float | None = None,
+        dry_allowed_length: int | None = None,
+        dry_penalty_last_n: int | None = None,
         seed: int | None = None,
         weight_variant: WeightVariant | None = None,
         task_class: TaskClass | None = None,
@@ -560,6 +596,10 @@ class AgentInference:
             min_p=min_p,
             repetition_penalty=repetition_penalty,
             presence_penalty=presence_penalty,
+            dry_multiplier=dry_multiplier,
+            dry_base=dry_base,
+            dry_allowed_length=dry_allowed_length,
+            dry_penalty_last_n=dry_penalty_last_n,
             seed=seed,
         )
         response = await model.ainvoke(messages)

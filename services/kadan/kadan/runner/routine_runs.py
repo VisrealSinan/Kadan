@@ -51,6 +51,9 @@ from ..api.routine_schedules import (
 from ..api.services import character_persona_section, parse_resource
 from .agent_inference import AgentInference, tool_characters
 from .agent_runs import (
+    CHAT_DRY_ALLOWED_LENGTH,
+    CHAT_DRY_BASE,
+    CHAT_DRY_MULTIPLIER,
     CHAT_MIN_P,
     CHAT_PRESENCE_PENALTY,
     CHAT_REASONING_EFFORT,
@@ -964,6 +967,80 @@ class RoutineRuns:
             )
         return limit
 
+    async def _recent_routine_deliveries_observation(
+        self, run: RoutineRun
+    ) -> RoutineObservationEntry | None:
+        if run.routine_id is None:
+            return None
+        routines_client = getattr(self.services, "routines", None)
+        list_runs = getattr(routines_client, "list_routine_runs", None)
+        if not callable(list_runs):
+            return None
+        try:
+            page = await list_runs(
+                run.agent_key,
+                bucket="settled",
+                routine_id=run.routine_id,
+                limit=5,
+            )
+        except ServiceError:
+            return None
+        target_ids: list[UUID] = []
+        seen_ids: set[UUID] = set()
+        for prior in page.items:
+            if prior.id == run.id or not prior.posted_to_primary_chat:
+                continue
+            for message_id in reversed(prior.primary_chat_message_ids):
+                if message_id in seen_ids:
+                    continue
+                seen_ids.add(message_id)
+                target_ids.append(message_id)
+                if len(target_ids) >= 3:
+                    break
+            if len(target_ids) >= 3:
+                break
+        if not target_ids:
+            return None
+        try:
+            conversation = await self.primary_conversation(
+                run.agent_key, create_if_missing=False
+            )
+        except ServiceError:
+            return None
+        if conversation is None:
+            return None
+        by_id = {
+            msg.id: msg for msg in conversation.messages if msg.role == "assistant"
+        }
+        tz_name = local_timezone_name()
+        deliveries: list[dict[str, str]] = []
+        for message_id in reversed(target_ids):
+            msg = by_id.get(message_id)
+            if msg is None or not msg.content.strip():
+                continue
+            text = msg.content.strip()
+            if len(text) > 400:
+                text = text[:399].rstrip() + "…"
+            deliveries.append(
+                {
+                    "sent_at": format_next_run_local(msg.created_at, tz_name),
+                    "content": text,
+                }
+            )
+        if not deliveries:
+            return None
+        return RoutineObservationEntry(
+            role="observation",
+            name="recent_routine_deliveries",
+            data={
+                "note": (
+                    "Recent messages this routine already posted to primary chat. "
+                    "Do not repeat the same opener, catchphrase, emoji combo, or wording."
+                ),
+                "messages": deliveries,
+            },
+        )
+
     @traced("kadan.routine_runs.context")
     async def context(
         self,
@@ -1056,6 +1133,15 @@ class RoutineRuns:
             and entry_characters(recalled_observation) <= budget
         ):
             entries.append(recalled_observation)
+            budget -= entry_characters(recalled_observation)
+        recent_deliveries_observation = (
+            await self._recent_routine_deliveries_observation(run)
+        )
+        if (
+            recent_deliveries_observation is not None
+            and entry_characters(recent_deliveries_observation) <= budget
+        ):
+            entries.append(recent_deliveries_observation)
         return entries
 
     @traced("kadan.routine_runs.advance")
@@ -1165,6 +1251,9 @@ class RoutineRuns:
                 "top_p": CHAT_TOP_P,
                 "min_p": CHAT_MIN_P,
                 "presence_penalty": CHAT_PRESENCE_PENALTY,
+                "dry_multiplier": CHAT_DRY_MULTIPLIER,
+                "dry_base": CHAT_DRY_BASE,
+                "dry_allowed_length": CHAT_DRY_ALLOWED_LENGTH,
             }
             if task_class is not None:
                 call_kwargs["task_class"] = task_class
