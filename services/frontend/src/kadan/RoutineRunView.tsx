@@ -210,7 +210,7 @@ export default function RoutineRunView({
   if (!detail) {
     return (
       <div className="center-stage">
-        <h2>Can't open this run</h2>
+        <h2>Can't open this routine run</h2>
         <ProblemMessage error={error || cantFind("run")} about={{ item: "run" }}
           onRetry={() => {
             setLoading(true);

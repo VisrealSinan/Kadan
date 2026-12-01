@@ -285,7 +285,7 @@ export const TURN_PAUSED = "Reply paused";
 
 export function turnCapNotice(room: Pick<GroupChatRoom, "consecutive_agent_turns" | "max_consecutive_agent_turns">): string | null {
   if (room.consecutive_agent_turns < room.max_consecutive_agent_turns) return null;
-  return `${TURN_PAUSED} so you can catch up. Send a message to continue.`;
+  return `${TURN_PAUSED}. Send a message to continue.`;
 }
 
 /** Messages from the same sender this close together read as one block, like Discord or Slack. */

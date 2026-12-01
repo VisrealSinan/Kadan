@@ -584,7 +584,7 @@ export default function App() {
         <button
           className="scrim"
           tabIndex={-1}
-          aria-label="Close navigation"
+          aria-label="Close menu"
           onClick={() => setMenu(false)}
         />
       )}
@@ -725,7 +725,7 @@ export default function App() {
       <main id="main" tabIndex={-1} inert={mobile && menu}>
         <button
           className="icon mobile-only mobile-menu"
-          aria-label="Open navigation" title="Open navigation"
+          aria-label="Open menu" title="Open menu"
           ref={openNavigation}
           aria-expanded={menu}
           aria-controls="navigation"

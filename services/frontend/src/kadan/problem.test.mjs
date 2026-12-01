@@ -65,7 +65,7 @@ test("service text under Details names Settings instead of the old Kadan Server 
   assert.equal(plainServiceText("Download Chat & thinking in Kadan Server → AI models first."),
     "Download Chat & thinking in Settings › AI models first.");
   assert.equal(plainServiceText("Chat isn’t running on Kadan Server right now. Check AI models in Kadan Server."),
-    "Chat isn’t running on Kadan right now. Check Settings › AI models.");
+    "Chat isn’t running on Kadan right now. Check AI models in Settings.");
   assert.equal(plainServiceText("Worker crashed"), "Worker crashed");
 });
 

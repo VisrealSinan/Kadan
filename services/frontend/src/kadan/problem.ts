@@ -97,7 +97,7 @@ export function describeProblem(value: unknown, about: ProblemAbout = {}): Probl
 export function plainServiceText(text: string): string {
   return text
     .replace(/Kadan Server\s*(?:→|->|under)\s*AI models/g, "Settings › AI models")
-    .replace(/AI models in Kadan Server/g, "Settings › AI models")
+    .replace(/AI models in Kadan Server/g, "AI models in Settings")
     .replace(/Kadan Server/g, "Kadan");
 }
 

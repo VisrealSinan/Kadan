@@ -159,7 +159,7 @@ function TaskRowMenu({ title, label, icon, onSelect }: {
       <button
         type="button"
         className="icon work-row-more"
-        aria-label={`Options for ${title}`} title={`Options for ${title}`}
+        aria-label={`More options for ${title}`} title={`More options for ${title}`}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={(event) => {
@@ -633,7 +633,7 @@ export default function Sidebar(props: Props) {
           <span className="logo" aria-hidden="true"><i /><i /><i /><i /></span>
           Kadan
         </span>
-        <button className="icon mobile-only" aria-label="Close navigation" title="Close navigation" ref={props.closeRef} onClick={props.onClose}>
+        <button className="icon mobile-only" aria-label="Close menu" title="Close menu" ref={props.closeRef} onClick={props.onClose}>
           <X size={18} />
         </button>
       </div>

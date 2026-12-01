@@ -1164,7 +1164,7 @@ test("RoutineRunView that can't be opened offers Try again and Back to routines"
   render();
   await new Promise(resolve => setImmediate(resolve));
   const tree = render();
-  assert.ok(textOf(tree).includes("Can't open this run"));
+  assert.ok(textOf(tree).includes("Can't open this routine run"));
   assert.ok(elements(tree).some(n => n.type === "button" && textOf(n) === "Try again"));
   const button = elements(tree).find(n => n.type === "button" && textOf(n) === "Back to routines");
   button.props.onClick();
