@@ -6,9 +6,8 @@ import { useAgentPet } from "../kadan/PetContext";
 import { describeProblem, hasProblem } from "../kadan/problem";
 import ProblemMessage from "../kadan/ProblemMessage";
 import { overallStatus, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
-import { useServerAddress } from "./address";
 import { formatBytes, storagePath, usePoll, type Agent, type Status } from "./api";
-import { CopyField, Meter, PageHeader } from "./common";
+import { Meter, PageHeader } from "./common";
 import { StatusPill } from "../kadan/ui";
 import { useModels } from "./useModels";
 
@@ -50,7 +49,6 @@ function AgentCard({ agent }: { agent: Agent }) {
 
 export default function HomePage({ agent }: { agent: Agent | null }) {
   const navigate = useNavigate();
-  const address = useServerAddress();
   const status = usePoll<Status>("/kadan/api/status", 5000);
   const metrics = usePoll<MetricsResponse>("/hikari/v1/metrics", 5000);
   const models = useModels();
@@ -68,14 +66,6 @@ export default function HomePage({ agent }: { agent: Agent | null }) {
           <h2>{overall?.title ?? (hasProblem(models.error) ? "Kadan Server isn’t answering" : "Checking Kadan Server…")}</h2>
           <p>{overall?.detail ?? describeProblem(models.error).message}</p>
         </div>
-      </section>
-
-      <section className="srv-card">
-        <header className="srv-card-head">
-          <h2>Connect Kadan</h2>
-          <p>To use this Kadan from another computer, open Kadan there and paste this address under <strong>Settings → Kadan Server → Change</strong>.</p>
-        </header>
-        {address && <CopyField value={address} label="server address" />}
       </section>
 
       <section className="srv-card">

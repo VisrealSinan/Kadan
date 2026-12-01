@@ -828,26 +828,25 @@ svg {
   align-items: center;
   gap: 16px;
 }
-.sidebar-server-row {
+.sidebar-settings {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 4px;
 }
-.server-status-label {
-  display: inline-flex;
+.sidebar-attention {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  justify-content: space-between;
+  gap: 6px 8px;
   padding: 4px 10px;
   color: var(--muted);
   font-size: 12px;
 }
-.services-refresh {
-  margin-left: auto;
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
-  padding: 0;
-  color: var(--faint);
+.sidebar-attention .button {
+  min-height: 26px;
+  padding: 2px 10px;
+  font-size: 12px;
 }
 .dot {
   width: 7px;
@@ -3302,27 +3301,6 @@ main > .notice {
 .server-settings-trigger:hover:not(:disabled) {
   color: var(--text);
 }
-.server-settings-nav {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-  line-height: 1.25;
-}
-.server-settings-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-.server-settings-nav small {
-  font-size: 11px;
-  color: var(--faint);
-  font-family: var(--mono);
-  max-width: 155px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 dialog.server-settings {
   width: min(500px, calc(100vw - 32px));
 }
@@ -4710,8 +4688,91 @@ dialog.persona-modal {
   font-weight: 650;
   letter-spacing: -0.02em;
 }
+.settings-layout {
+  gap: 24px;
+}
+.settings-body {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: start;
+  gap: 32px;
+}
+.settings-nav {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-nav button {
+  justify-content: flex-start;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  text-align: left;
+}
+.settings-nav button:hover:not(:disabled) {
+  color: var(--text);
+}
+.settings-nav button.selected {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 500;
+}
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.settings-section-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+@media (max-width: 760px) {
+  .settings-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .settings-nav button {
+    flex-shrink: 0;
+  }
+}
 .settings-card {
   gap: 10px;
+}
+.settings-elsewhere {
+  flex-wrap: wrap;
+}
+.settings-elsewhere-text {
+  margin: 0;
+  flex: 1 1 220px;
+  color: var(--muted);
+}
+.settings-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.settings-copy code {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .settings-section-head {
   display: flex;

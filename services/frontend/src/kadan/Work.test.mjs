@@ -261,7 +261,7 @@ test("harnessAuthLabel renders concise plain-language states", () => {
   assert.equal(work.harnessAuthLabel({ status: "sign_in_required", login_method: "device_code" }, true), "Sign in");
 });
 
-test("SettingsPage renders compact Coding assistants list without external sign-in controls for Inkling", () => {
+test("the Coding tools section renders the compact Coding assistants list without external sign-in controls for Inkling", () => {
   const jsx = (type, props) => ({ type, props });
   const harnesses = [
     {
@@ -284,12 +284,12 @@ test("SettingsPage renders compact Coding assistants list without external sign-
       },
     },
   ];
-  // State order: harnesses, projects, loading, busy, error, expandedSignIn, signInInputs, folderDialogOpen, defaultPermissionMode
-  const states = [harnesses, [], false, false, "", null, {}, false, "full_auto"];
+  // State order: harnesses, loading, busy, error, expandedSignIn, signInInputs, defaultPermissionMode
+  const states = [harnesses, false, false, "", null, {}, "full_auto"];
   let idx = 0;
   const savedSettings = [];
 
-  const SettingsPage = loadTs("./SettingsPage.tsx", {
+  const CodingToolsSection = loadTs("./settings/CodingToolsSection.tsx", {
     react: {
       useCallback: fn => fn,
       useEffect() {},
@@ -301,20 +301,11 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
-    "./ComputersSettings": { default: () => null, RemoveFolderDialog: "RemoveFolderDialog" },
-    "./FolderPickerDialog": { default: "FolderPickerDialog" },
-    "./ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
-    "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
-    "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
-    "./problem": { retryable: (cause, retry) => ({ cause, retry }) },
-    "./ProviderIcon": { default: "ProviderIcon" },
-    "./RemoteAccessSettings": { default: "RemoteAccessSettings" },
-    "./desktop": {
-      pickDesktopFolder: async () => ({ path: null, cancelled: false, supported: false }),
-      getDesktopWorkComputer: async () => null,
-      updateDesktopWorkComputer: async () => null,
-    },
-    "./work": {
+    "../ProblemMessage": { default: "ProblemMessage", ProblemDetails: "ProblemDetails" },
+    "../ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
+    "../problem": { retryable: (cause, retry) => ({ cause, retry }) },
+    "../ProviderIcon": { default: "ProviderIcon" },
+    "../work": {
       ...work,
       updateWorkSettings: async body => {
         savedSettings.push(body);
@@ -323,10 +314,12 @@ test("SettingsPage renders compact Coding assistants list without external sign-
     },
   }).default;
 
-  const tree = SettingsPage({
+  const tree = CodingToolsSection({
     desktopMode: true,
     desktopHost: "http://192.168.0.19:8000",
     status: null,
+    linked: false,
+    onOpenSection() {},
     onOpenServerSettings() {},
     onChanged() {},
   });
