@@ -217,6 +217,7 @@ export default function ComputersSection({
         onAddFolder={() => handleAddFolder()}
         onDeleteProject={handleDeleteProject}
         onToggleBackground={handleToggleBackground}
+        onSignInAgain={onOpenServerSettings}
       />
 
       {folderDialogOpen && (

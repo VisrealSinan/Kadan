@@ -118,7 +118,7 @@ export default function FolderPickerDialog({
         )}
 
         {roots.length > 0 && (
-          <div className="work-folder-roots" aria-label="Quick locations">
+          <div className="work-folder-roots" aria-label="Go to a location">
             {roots.map((root) => (
               <button
                 key={root.path}
@@ -134,9 +134,9 @@ export default function FolderPickerDialog({
           </div>
         )}
 
-        <nav className="folder-picker-crumbs" aria-label="Folder path">
+        <nav className="folder-picker-crumbs" aria-label="Folder location">
           {crumbs.length === 0 ? (
-            loading && <span className="field-hint">Loading…</span>
+            loading && <span className="field-hint">Loading folders…</span>
           ) : (
             crumbs.map((crumb, index) => {
               const last = index === crumbs.length - 1;

@@ -39,6 +39,8 @@ interface Props {
   onAddFolder: () => Promise<void>;
   onDeleteProject: (project: WorkProject) => Promise<void>;
   onToggleBackground: (enabled: boolean) => Promise<void>;
+  /** Opens "Where should Kadan run?" so a disconnected computer can sign in again. */
+  onSignInAgain?: () => void;
 }
 
 /** Asks before a folder and its saved tasks are removed from Kadan. Shared with Settings. */
@@ -50,7 +52,7 @@ export function RemoveFolderDialog({ project, onConfirm, onClose }: {
   return (
     <ConfirmDialog
       title={`Remove "${project.title}"?`}
-      message="Its tasks are deleted from Kadan. The folder and its files stay. This can't be undone."
+      message="Its tasks are deleted from Kadan, and the folder and its files stay on the computer. This can't be undone."
       confirm="Remove"
       onConfirm={onConfirm}
       onClose={onClose}
@@ -324,7 +326,7 @@ export function ComputerCard({
           <span className="computer-background-text">
             <strong>Keep this computer available when the window is closed</strong>
             <span className="field-hint">
-              Kadan stays in the system tray so you can start tasks here from other devices.
+              You can still start tasks on this computer from another device.
             </span>
           </span>
         </label>
@@ -345,6 +347,7 @@ export default function ComputersSettings({
   onAddFolder,
   onDeleteProject,
   onToggleBackground,
+  onSignInAgain,
 }: Props) {
   const [confirmRemove, setConfirmRemove] = useState<WorkMachine | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<WorkMachine | null>(null);
@@ -384,12 +387,15 @@ export default function ComputersSettings({
       <header className="settings-section-head">
         <div>
           <h2 id="computers-title">Computers</h2>
-          <p className="field-hint">Tasks run in folders on these computers.</p>
+          <p className="field-hint">Start tasks in folders on any online computer.</p>
         </div>
       </header>
 
       {desktopComputer?.auth_revoked && (
-        <ProblemMessage error="This computer was disconnected. Sign in again to connect it." />
+        <ProblemMessage
+          error="This computer was disconnected."
+          actions={onSignInAgain && <Button onClick={onSignInAgain}>Sign in again</Button>}
+        />
       )}
 
       {noComputers && otherProjects.length === 0 ? (
@@ -471,7 +477,7 @@ export default function ComputersSettings({
       {confirmRevoke && (
         <ConfirmDialog
           title={`Disconnect "${confirmRevoke.display_name}"?`}
-          message="It stays offline until you sign in on it again. Its tasks stay saved."
+          message="It stays offline until you sign in on it again, and its tasks stay saved."
           confirm="Disconnect"
           onConfirm={() => onRevokeMachine(confirmRevoke)}
           onClose={() => setConfirmRevoke(null)}
@@ -481,7 +487,7 @@ export default function ComputersSettings({
       {confirmRemove && (
         <ConfirmDialog
           title={`Remove "${confirmRemove.display_name}"?`}
-          message="Its saved folders and tasks are deleted from Kadan. Files on that computer stay. This can't be undone."
+          message="Its saved folders and tasks are deleted from Kadan, and files on that computer stay. This can't be undone."
           confirm="Remove"
           onConfirm={() => onDeleteMachine(confirmRemove)}
           onClose={() => setConfirmRemove(null)}

@@ -1185,8 +1185,8 @@ test("ProjectPicker groups projects under computers with online/offline indicato
   assert.ok(fullText.includes("Kadan · Omarchy Desktop"));
   assert.ok(fullText.includes("Work Laptop"));
   assert.ok(fullText.includes("Offline"));
-  assert.ok(fullText.includes("Add folder on Omarchy Desktop…"));
-  assert.ok(!fullText.includes("Add folder on Work Laptop…"));
+  assert.ok(fullText.includes("Add folder on Omarchy Desktop"));
+  assert.ok(!fullText.includes("Add folder on Work Laptop"));
 
   const addBtn = elements(tree).find(
     n => n.type === "button" && textOf(n).includes("Add folder on Omarchy Desktop"),

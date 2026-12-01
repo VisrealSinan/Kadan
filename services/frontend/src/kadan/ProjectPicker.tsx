@@ -162,7 +162,7 @@ export default function ProjectPicker({
                     }}
                   >
                     <FolderPlus size={13} />
-                    <span className="menu-text">Add folder on {group.name}…</span>
+                    <span className="menu-text">Add folder on {group.name}</span>
                   </button>
                 )}
               </div>
@@ -199,7 +199,7 @@ export default function ProjectPicker({
                 }}
               >
                 <FolderPlus size={14} />
-                <span className="menu-text">Add folder…</span>
+                <span className="menu-text">Add folder</span>
               </button>
             </>
           )}
