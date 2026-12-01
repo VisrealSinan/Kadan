@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlarmClock,
-  AlertCircle,
   Archive,
   ArchiveRestore,
   Bot,
   Brain,
-  Check,
   ChevronRight,
   FileCode2,
   Folder,
@@ -25,10 +23,11 @@ import ModelPicker from "./ModelPicker";
 import { retryable, SOMETHING_WENT_WRONG } from "./problem";
 import ProblemMessage, { ProblemDetails } from "./ProblemMessage";
 import ProjectPicker from "./ProjectPicker";
-import { Loading, Notice, StatusPill } from "./ui";
+import { Button, Loading, Notice, StatusPill } from "./ui";
 import ChatComposer, { useUndoDiscard } from "./ChatComposer";
 import { getDesktopWorkComputer, isDesktopApp, pickDesktopFolder } from "./desktop";
 import {
+  approvalQuestion,
   coalesceWorkActivity,
   createWorkProject,
   createWorkThread,
@@ -37,11 +36,12 @@ import {
   describeHarnessUnavailableOnMachine,
   encodeModelSelection,
   extractContextUsage,
-  formatCompactTokens,
   formatSnoozeLabel,
   getWorkSettings,
   getWorkThreadDetail,
+  groupWorkTurns,
   interruptWorkThread,
+  isContextNearlyFull,
   isThreadActive,
   listWorkActivity,
   listWorkHarnesses,
@@ -51,11 +51,13 @@ import {
   organizeWorkThread,
   pendingRequestsFor,
   permissionModeOf,
+  progressLabel,
   reasoningPreview,
   respondWorkPendingRequest,
   sendWorkMessage,
   updateWorkThread,
   runStatusTone,
+  workProgressStatus,
   workStatusLabel,
   type WorkActivityItem,
   type WorkHarness,
@@ -63,7 +65,10 @@ import {
   type WorkPendingRequest,
   type WorkPermissionMode,
   type WorkProject,
+  type WorkRunStatus,
+  type WorkStep,
   type WorkThreadDetail,
+  type WorkTurn,
 } from "./work";
 
 const LAST_PROJECT_KEY = "kadan:work:lastProjectId";
@@ -84,6 +89,8 @@ interface Props {
   participantNames?: Record<string, string>;
   onThreadCreated?: (threadId: string) => void;
   onOpenSettings?: () => void;
+  /** Opens the new-task screen. */
+  onStartNew?: () => void;
   onChanged: () => void;
   onDeleted: () => void;
 }
@@ -154,51 +161,57 @@ function pickInitialModel(harnesses: WorkHarness[]): string {
 
 function PendingCard({
   request,
+  codingTool,
   busy,
   onRespond,
 }: {
   request: WorkPendingRequest;
+  codingTool: string | null;
   busy: boolean;
   onRespond: (requestId: string, response: Record<string, unknown>) => Promise<void>;
 }) {
   const [answer, setAnswer] = useState("");
   const isApproval = request.kind === "approval";
+  const technical = [
+    request.title && `${request.title}`,
+    request.tool_name && `Tool: ${request.tool_name}`,
+    request.arguments && Object.keys(request.arguments).length > 0
+      ? JSON.stringify(request.arguments, null, 2)
+      : "",
+  ].filter(Boolean).join("\n");
 
   return (
     <section
       className={`work-pending-card ${isApproval ? "is-approval" : "is-question"}`}
       aria-live="polite"
     >
-      <div className="work-pending-head">
-        <strong>{request.title || (isApproval ? "Approval needed" : "Question")}</strong>
-        {request.tool_name && <StatusPill>{request.tool_name}</StatusPill>}
-      </div>
-      <p className="work-pending-prompt">{request.prompt}</p>
+      <strong className="work-pending-head">
+        {isApproval
+          ? approvalQuestion(request, codingTool)
+          : `${codingTool || "Your coding tool"} has a question.`}
+      </strong>
+      {request.prompt && <p className="work-pending-prompt">{request.prompt}</p>}
       {isApproval ? (
         <div className="work-pending-actions">
-          <button
-            className="primary"
+          <Button
+            variant="primary"
             disabled={busy}
             onClick={() => void onRespond(request.id, { decision: "approve" })}
           >
-            <Check size={15} />
-            Approve
-          </button>
-          <button
-            className="button"
+            Allow once
+          </Button>
+          <Button
             disabled={busy}
             onClick={() => void onRespond(request.id, { decision: "approve_session" })}
           >
-            Approve for session
-          </button>
-          <button
-            className="button"
+            Allow for this task
+          </Button>
+          <Button
             disabled={busy}
             onClick={() => void onRespond(request.id, { decision: "deny" })}
           >
-            <X size={15} />
-            Decline
-          </button>
+            Don't allow
+          </Button>
         </div>
       ) : (
         <div className="work-pending-question-body">
@@ -208,14 +221,13 @@ function PendingCard({
                 const label = String(opt.label ?? opt.name ?? opt.value ?? `Option ${idx + 1}`);
                 const value = String(opt.value ?? opt.label ?? label);
                 return (
-                  <button
+                  <Button
                     key={`${request.id}-opt-${idx}`}
-                    className="button"
                     disabled={busy}
                     onClick={() => void onRespond(request.id, { answer: value })}
                   >
                     {label}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -231,39 +243,51 @@ function PendingCard({
             <input
               type="text"
               value={answer}
+              aria-label="Your answer"
               onChange={(event) => setAnswer(event.target.value)}
               placeholder="Type your answer…"
               disabled={busy}
             />
-            <button type="submit" className="primary" disabled={busy || !answer.trim()}>
+            <Button type="submit" variant="primary" disabled={busy || !answer.trim()}>
               Send answer
-            </button>
+            </Button>
           </form>
         </div>
       )}
+      <ProblemDetails detail={technical} />
     </section>
   );
 }
 
-function ReasoningRow({ item, live }: { item: WorkActivityItem; live: boolean }) {
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const isOpen = userOpen ?? live;
-  const preview = reasoningPreview(item.text);
-
+function UserMessage({ item }: { item: WorkActivityItem }) {
+  const steered = item.data?.mode === "steer";
+  const imageCount = Number(item.data?.image_count ?? 0);
   return (
-    <details
-      className={`work-item work-item-step work-item-reasoning ${live ? "is-live" : ""}`}
-      open={isOpen}
-      onToggle={(event) => {
-        const next = (event.currentTarget as HTMLDetailsElement).open;
-        setUserOpen(next === live ? null : next);
-      }}
-    >
+    <article className="work-item work-item-user">
+      <div className="work-user-bubble">{item.text}</div>
+      {(steered || imageCount > 0) && (
+        <div className="work-item-meta">
+          {steered && <span>Sent while the task was running</span>}
+          {imageCount > 0 && (
+            <StatusPill>
+              {imageCount} {imageCount === 1 ? "image" : "images"}
+            </StatusPill>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function ReasoningRow({ item, live }: { item: WorkActivityItem; live: boolean }) {
+  const preview = reasoningPreview(item.text);
+  return (
+    <details className={`work-item-step work-item-reasoning ${live ? "is-live" : ""}`}>
       <summary>
         <Brain size={13} aria-hidden="true" />
         <span className="work-step-label">
           {live ? "Thinking…" : "Thinking"}
-          {!isOpen && preview && <span className="work-step-preview"> — {preview}</span>}
+          {preview && <span className="work-step-preview"> — {preview}</span>}
         </span>
         <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />
       </summary>
@@ -272,83 +296,129 @@ function ReasoningRow({ item, live }: { item: WorkActivityItem; live: boolean })
   );
 }
 
-function ActivityRow({ item, isLive = false }: { item: WorkActivityItem; isLive?: boolean }) {
-  if (item.kind === "user_message") {
-    const steered = item.data?.mode === "steer";
-    const imageCount = Number(item.data?.image_count ?? 0);
-    return (
-      <article className="work-item work-item-user">
-        <div className="work-user-bubble">{item.text}</div>
-        {(steered || imageCount > 0) && (
-          <div className="work-item-meta">
-            {steered && <span>Sent as a live update</span>}
-            {imageCount > 0 && (
-              <StatusPill>
-                {imageCount} {imageCount === 1 ? "image" : "images"}
-              </StatusPill>
-            )}
-          </div>
-        )}
-      </article>
-    );
-  }
-  if (item.kind === "assistant_message") {
-    return (
-      <article className="work-item work-item-assistant">
-        <Markdown>{item.text}</Markdown>
-      </article>
-    );
-  }
-  if (item.kind === "reasoning") {
-    return <ReasoningRow item={item} live={isLive} />;
-  }
-  if (item.kind === "tool_call" || item.kind === "tool_result") {
-    const toolName = String(item.data?.tool_name ?? "Action");
-    const isError = Boolean(item.data?.is_error);
-    return (
-      <details className={`work-item work-item-step work-item-tool ${isError ? "is-error" : ""}`}>
-        <summary>
-          <Terminal size={13} aria-hidden="true" />
-          <span className="work-step-label">
-            {item.kind === "tool_call" ? "Running" : "Finished"} <code>{toolName}</code>
-          </span>
-          {isError && <StatusPill tone="problem">Failed</StatusPill>}
-          {item.text && <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />}
-        </summary>
-        {item.text && <pre className="work-code-block">{item.text}</pre>}
-      </details>
-    );
-  }
-  if (item.kind === "file_change") {
-    const filePath = String(item.data?.file_path ?? "File updated");
-    const changeType = String(item.data?.change_type ?? "modified");
-    return (
-      <div className="work-item work-item-step work-item-file">
-        <FileCode2 size={13} aria-hidden="true" />
-        <span className="work-file-path">{filePath}</span>
-        <StatusPill tone={changeType === "deleted" ? "problem" : changeType === "added" || changeType === "created" ? "ok" : "muted"}>{changeType}</StatusPill>
-      </div>
-    );
-  }
-  if (item.kind === "error") {
-    return (
-      <div className="work-item work-item-error" role="alert">
-        <AlertCircle size={15} />
-        <span>{item.text}</span>
-      </div>
-    );
-  }
-  if (item.kind === "pending_request") {
-    return (
-      <div className="work-item work-item-status">
-        <span>Paused: {item.text}</span>
-      </div>
-    );
-  }
+function commandText(args: Record<string, unknown>): string {
+  const command = args.command;
+  if (Array.isArray(command)) return command.map(String).join(" ");
+  return typeof command === "string" ? command : "";
+}
+
+/** The technical record of one step: tool name, input, changed files and output. */
+function StepDetails({ step }: { step: WorkStep }) {
   return (
-    <div className="work-item work-item-status">
-      <span>{item.text}</span>
+    <div className="work-step-details">
+      {step.items.map((item) => {
+        if (item.kind === "tool_call") {
+          const args =
+            item.data?.arguments && typeof item.data.arguments === "object"
+              ? (item.data.arguments as Record<string, unknown>)
+              : {};
+          const command = commandText(args);
+          const input = command
+            ? `$ ${command}`
+            : Object.keys(args).length > 0
+              ? JSON.stringify(args, null, 2)
+              : item.text;
+          return (
+            <div key={item.id} className="work-step-record">
+              <code className="work-step-tool">{String(item.data?.tool_name ?? "tool")}</code>
+              {input && <pre className="work-code-block">{input}</pre>}
+            </div>
+          );
+        }
+        if (item.kind === "tool_result") {
+          return item.text ? (
+            <pre key={item.id} className="work-code-block">{item.text}</pre>
+          ) : null;
+        }
+        if (item.kind === "file_change") {
+          const changeType = String(item.data?.change_type ?? "modified");
+          return (
+            <div key={item.id} className="work-step-record">
+              <div className="work-step-file">
+                <FileCode2 size={13} aria-hidden="true" />
+                <span className="work-file-path">{String(item.data?.file_path ?? "")}</span>
+                <span className="work-step-change">{changeType}</span>
+              </div>
+              {item.text && <pre className="work-code-block">{item.text}</pre>}
+            </div>
+          );
+        }
+        return null;
+      })}
     </div>
+  );
+}
+
+function StepRow({ step, live }: { step: WorkStep; live: boolean }) {
+  const first = step.items[0];
+  if (step.kind === "thinking") return <ReasoningRow item={first} live={live} />;
+  if (step.kind === "message") {
+    return (
+      <div className="work-step-message">
+        <Markdown>{first.text}</Markdown>
+      </div>
+    );
+  }
+  if (step.kind === "note") {
+    return (
+      <p className="work-step-note">
+        {first.kind === "pending_request" ? `Asked you: ${first.text}` : first.text}
+      </p>
+    );
+  }
+  const Icon = step.kind === "files" ? FileCode2 : Terminal;
+  return (
+    <details className={`work-item-step work-item-tool ${step.failed ? "is-error" : ""}`}>
+      <summary>
+        <Icon size={13} aria-hidden="true" />
+        <span className="work-step-label">{step.summary}</span>
+        {step.failed && <StatusPill tone="problem">Failed</StatusPill>}
+        <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />
+      </summary>
+      <StepDetails step={step} />
+    </details>
+  );
+}
+
+function TurnView({ turn, status }: { turn: WorkTurn; status: WorkRunStatus }) {
+  const running = status === "preparing" || status === "queued" || status === "running";
+  const lastStep = turn.steps[turn.steps.length - 1];
+  return (
+    <section className="work-turn">
+      {turn.prompt && <UserMessage item={turn.prompt} />}
+      {turn.updates.map((item) => (
+        <UserMessage key={item.id} item={item} />
+      ))}
+      {turn.steps.length > 0 && (
+        <details className={`work-progress ${running ? "is-live" : ""}`}>
+          <summary>
+            <span className="work-step-label">{progressLabel(status, turn.stepCount)}</span>
+            <ChevronRight size={13} className="work-step-chevron" aria-hidden="true" />
+          </summary>
+          <div className="work-progress-steps">
+            {turn.steps.map((step) => (
+              <StepRow
+                key={step.id}
+                step={step}
+                live={running && step === lastStep && step.kind === "thinking"}
+              />
+            ))}
+          </div>
+        </details>
+      )}
+      {turn.replies.map((item) => (
+        <article key={item.id} className="work-item work-item-assistant">
+          <Markdown>{item.text}</Markdown>
+        </article>
+      ))}
+      {turn.problems.map((item) => (
+        <ProblemMessage
+          key={item.id}
+          className="work-item"
+          error={{ message: SOMETHING_WENT_WRONG, detail: item.text }}
+        />
+      ))}
+    </section>
   );
 }
 
@@ -359,6 +429,7 @@ export default function WorkThreadView({
   participantNames,
   onThreadCreated,
   onOpenSettings,
+  onStartNew,
   onChanged,
   onDeleted,
 }: Props) {
@@ -803,7 +874,16 @@ export default function WorkThreadView({
     return (
       <div className="center-stage">
         <h2>Can't open this task</h2>
-        <ProblemMessage error={error || SOMETHING_WENT_WRONG} about={{ item: "task" }} onRetry={error ? undefined : () => void load(true)} />
+        <ProblemMessage
+          error={error || SOMETHING_WENT_WRONG}
+          about={{ item: "task" }}
+          onRetry={error ? undefined : () => void load(true)}
+          actions={onStartNew && (
+            <button type="button" onClick={onStartNew}>
+              New task
+            </button>
+          )}
+        />
       </div>
     );
   }
@@ -815,8 +895,15 @@ export default function WorkThreadView({
     rawActivity.length > 0 && typeof rawActivity[0]?.position === "number"
       ? rawActivity[0].position
       : 0;
-  const contextUsage = extractContextUsage(rawActivity);
-  const activity = coalesceWorkActivity(rawActivity);
+  const contextNearlyFull = isContextNearlyFull(extractContextUsage(rawActivity));
+  const turns = groupWorkTurns(coalesceWorkActivity(rawActivity));
+  const runStatuses = new Map((detail?.runs ?? []).map((run) => [run.id, run.status]));
+  const turnStatus = (turn: WorkTurn, index: number): WorkRunStatus => {
+    const known = turn.runId ? runStatuses.get(turn.runId) : undefined;
+    if (known) return known;
+    if (index === turns.length - 1 && thread) return thread.run_status;
+    return turn.problems.length > 0 ? "failed" : "completed";
+  };
 
   async function handleLoadEarlier() {
     if (!threadId || loadingEarlier || earliestPosition <= 0) return;
@@ -837,7 +924,7 @@ export default function WorkThreadView({
     }
   }
   const pending = thread ? pendingRequestsFor(thread) : [];
-  const isRunning = active && thread?.run_status !== "waiting";
+  const progressStatus = thread ? workProgressStatus(thread.run_status) : null;
 
   const decodedSelection = decodeModelSelection(selectedModelKey);
   const activeHarnessId = thread ? thread.harness : decodedSelection.harness;
@@ -992,13 +1079,34 @@ export default function WorkThreadView({
         },
       } : null}
       discarded={discardedMessage.notice}
+      status={progressStatus && (
+        <p className="composer-status" role="status">{progressStatus}</p>
+      )}
       notices={<>
         {pending.length > 0 && (
           <div className="work-pending-stack">
             {pending.map((req) => (
-              <PendingCard key={req.id} request={req} busy={busy} onRespond={handleRespond} />
+              <PendingCard
+                key={req.id}
+                request={req}
+                codingTool={currentHarness?.display_name ?? null}
+                busy={busy}
+                onRespond={handleRespond}
+              />
             ))}
           </div>
+        )}
+        {!isNew && contextNearlyFull && (
+          <Notice
+            tone="warning"
+            actions={onStartNew && (
+              <button type="button" onClick={onStartNew}>
+                New task
+              </button>
+            )}
+          >
+            This task is getting long. A new task may work better.
+          </Notice>
         )}
         {targetMachineOffline && (
           <Notice>
@@ -1061,30 +1169,6 @@ export default function WorkThreadView({
             )
           )}
           <span className="work-meta-spacer" />
-          {!isNew && contextUsage && (
-            <span
-              className={`work-meta-item work-context-meter ${
-                contextUsage.percent >= 90 ? "is-danger" : contextUsage.percent >= 75 ? "is-warn" : ""
-              }`}
-              title={`Context used: ${contextUsage.used.toLocaleString()} / ${contextUsage.limit.toLocaleString()} tokens (${contextUsage.percent}%)`}
-              aria-label={`Context used: ${contextUsage.percent}%`}
-            >
-              <svg className="work-context-ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <circle className="work-context-ring-track" cx="8" cy="8" r="5.5" />
-                <circle
-                  className="work-context-ring-fill"
-                  cx="8"
-                  cy="8"
-                  r="5.5"
-                  strokeDasharray={`${(contextUsage.percent / 100) * 34.56} 34.56`}
-                  transform="rotate(-90 8 8)"
-                />
-              </svg>
-              <span>
-                {formatCompactTokens(contextUsage.used)} / {formatCompactTokens(contextUsage.limit)}
-              </span>
-            </span>
-          )}
           {currentHarness?.auth.login_method === "local" && currentHarness.auth.status !== "ready" ? (
             <span className="work-meta-item is-warn" role="status">
               {describeHarnessUnavailableOnMachine(currentHarness)}
@@ -1145,15 +1229,7 @@ export default function WorkThreadView({
       <div className="work-thread-view is-new">
         <div className="work-new-stage">
           {newThreadHeader}
-          <h1 className="work-new-title">
-            {project ? (
-              <>
-                What should we build in <span className="work-new-project">{project.title}</span>?
-              </>
-            ) : (
-              "What should we build?"
-            )}
-          </h1>
+          <h1 className="work-new-title">What would you like done?</h1>
           {!project && !loading ? (
             <button
               type="button"
@@ -1162,10 +1238,14 @@ export default function WorkThreadView({
               onClick={() => void handleChooseFolder()}
             >
               <FolderPlus size={15} />
-              Choose a project folder to get started
+              Choose a folder
             </button>
+          ) : project ? (
+            <p className="work-new-sub">
+              In <span className="work-new-project">{project.title}</span>
+            </p>
           ) : (
-            <p className="work-new-sub">Describe the task and Kadan will start a coding thread.</p>
+            <p className="work-new-sub" aria-hidden="true">&nbsp;</p>
           )}
           {composer}
         </div>
@@ -1318,26 +1398,12 @@ export default function WorkThreadView({
               {loadingEarlier ? "Loading earlier activity…" : "Show earlier activity"}
             </button>
           )}
-          {activity.length === 0 ? (
-            <p className="work-empty-feed">Send a message below to get started.</p>
+          {turns.length === 0 ? (
+            <p className="work-empty-feed">Send a message to get started.</p>
           ) : (
-            activity.map((item, idx) => {
-              const isLiveReasoning =
-                isRunning &&
-                item.kind === "reasoning" &&
-                (item.data?.streaming === true || idx === activity.length - 1);
-              return <ActivityRow key={item.id} item={item} isLive={isLiveReasoning} />;
-            })
-          )}
-          {active && thread?.run_status !== "waiting" && (
-            <div className="work-working-row" role="status">
-              <span className="work-working-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
-              {workStatusLabel(thread?.run_status ?? "running")}…
-            </div>
+            turns.map((turn, index) => (
+              <TurnView key={turn.id} turn={turn} status={turnStatus(turn, index)} />
+            ))
           )}
           <div ref={feedEndRef} />
         </div>

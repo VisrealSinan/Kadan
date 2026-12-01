@@ -31,10 +31,12 @@ export function recognitionWav(samples: Float32Array, sampleRate: number): strin
   return `data:audio/wav;base64,${btoa(binary)}`;
 }
 
+export const MICROPHONE_UNAVAILABLE = "Microphone isn't available here.";
+
 export function microphoneUnavailable(): string | null {
-  if (!window.isSecureContext) return "Microphone input requires HTTPS or localhost.";
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined" || typeof AudioContext === "undefined")
-    return "This browser does not support microphone recording.";
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia
+    || typeof MediaRecorder === "undefined" || typeof AudioContext === "undefined")
+    return MICROPHONE_UNAVAILABLE;
   return null;
 }
 
@@ -67,7 +69,7 @@ export class VoiceInput {
       this.stream = stream;
       this.recorder = new MediaRecorder(stream);
       this.recorder.ondataavailable = (event) => { if (!this.closed && event.data.size) this.chunks.push(event.data); };
-      this.recorder.onerror = () => this.done("Microphone recording failed. Try again.");
+      this.recorder.onerror = () => this.done("Recording stopped. Try again.");
       this.recorder.onstop = () => { if (!this.closed) void this.transcribe(); };
       stream.getAudioTracks()[0].onended = () => this.done("The microphone disconnected. Try again.");
       this.recorder.start();
@@ -117,12 +119,12 @@ export class VoiceInput {
       });
       const result = await response.json();
       if (this.closed) return;
-      if (!response.ok) throw new ApiError(typeof result.detail === "string" ? result.detail : "Transcription failed", response.status);
-      if (typeof result.text !== "string" || !result.text.trim()) throw new PlainError("Kadan didn't hear anything. Try the microphone again.");
+      if (!response.ok) throw new ApiError(typeof result.detail === "string" ? result.detail : "Couldn't turn speech into text.", response.status);
+      if (typeof result.text !== "string" || !result.text.trim()) throw new PlainError("Didn't catch that. Try again.");
       this.onText(result.text.trim());
       this.done();
     } catch (error) {
-      this.done(error ?? "Transcription failed. Try again.");
+      this.done(error ?? "Couldn't turn speech into text. Try again.");
     }
   }
 }

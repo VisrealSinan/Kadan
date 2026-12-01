@@ -4,6 +4,7 @@ import Markdown from "./Markdown";
 import Composer, { readiness } from "./Composer";
 import Pet, { useMood } from "./Pet.tsx";
 import AgentCard from "./AgentCard";
+import type { AgentSettingsView } from "./agentSettings";
 import ChatExport from "./ChatExport.tsx";
 import { activeLabel } from "./presence";
 import { useAgentPet } from "./PetContext";
@@ -11,7 +12,8 @@ import { agentPath, api } from "./api";
 import { isRetryable, retryable } from "./problem";
 import type { PetState } from "./pet";
 import type { AgentRun, Asset, ImageJob, Message, PetExpressionState, Resource, RunSnapshot, Status } from "./types";
-import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, responseProgress, visibleImageJobs } from "./agentRuns";
+import { activeRun, cancellableImage, currentResponseOutcome, imageStatus, isImageAsset, latestConversation, messageReceipt, readinessStatus, REPLY_STOPPED, replyStatus, visibleImageJobs } from "./agentRuns";
+import ChatStatusLine from "./ChatStatusLine";
 import { randomUuid } from "./uuid";
 import { ChatAttachments } from "./attachments";
 import { chatStorageKeys, confirmSend, copyPendingToDraft, discardUnassignedPending, queueSend, readPending, type PendingMessage } from "./outbox";
@@ -30,15 +32,16 @@ interface Props {
   onChange: (value: Resource) => void;
   onBusy: (value: boolean) => void;
   onEditPet: () => void;
-  onEditPersona: () => void;
-  onRename: () => void;
-  onDeleteAgent: () => void;
+  /** Opens Settings › Your agent, or one part of it such as memories. */
+  onOpenAgentSettings: (view?: AgentSettingsView) => void;
   onAgentName?: (name: string) => void;
   heartbeatPulsing?: boolean;
   onHeartbeatPulsing?: (pulsing: boolean) => void;
   onUnreadFailedRoutineRuns?: (count: number) => void;
   blocked: boolean;
   refreshStatus: () => Promise<void>;
+  /** Opens Settings, where chat gets set up. */
+  onOpenSettings?: () => void;
 }
 /** Messages further apart than 30 minutes get a full-width timestamp divider bar. */
 const BREAK_MS = 30 * 60 * 1000;
@@ -103,15 +106,14 @@ export default function Chat({
   onChange,
   onBusy,
   onEditPet,
-  onEditPersona,
-  onRename,
-  onDeleteAgent,
+  onOpenAgentSettings,
   onAgentName,
   heartbeatPulsing,
   onHeartbeatPulsing,
   onUnreadFailedRoutineRuns,
   blocked,
   refreshStatus,
+  onOpenSettings,
 }: Props) {
   const petSheet = useAgentPet(agentKey);
   const { draft: draftKey, pending: pendingKey } = chatStorageKeys(agentKey, chain.id);
@@ -177,7 +179,7 @@ export default function Chat({
   const [snapshotHeartbeatPulsing, setSnapshotHeartbeatPulsing] = useState<boolean | null>(null);
   // Hikari loads the model on demand; the first reply waits for it without a deadline.
   const modelLoading = generating && status?.hikari.state === "ready" && status.hikari.model_state === "loading";
-  const progress = responseProgress(runs, status?.hikari);
+  const progress = replyStatus(agentName, runs, status?.hikari);
   const typing = runs.some((run) => run.status === "running") && !modelLoading;
   const conversationRuns = runs.filter((run) => run.conversation_id === chain.id);
   const streamingRun = [...conversationRuns]
@@ -532,12 +534,9 @@ export default function Chat({
     finally { setStopping(false); mutation.current++; }
   }
   const outcome = !sending && currentResponseOutcome(chain, conversationRuns);
-  const perchStatus = modelLoading
-    ? "Loading model…"
-    : typing ? "Response pending…"
-      : generating ? "Waiting to respond…"
-        : imagePending ? "Image pending…"
-          : !ready.chat ? "Notes only" : agentName;
+  const imageJob = visibleImageJobs(chain, images).at(-1);
+  const pictureStatus = imageJob && imageStatus(imageJob);
+  const statusLine = readinessStatus(agentName, status) ?? progress ?? pictureStatus ?? (outcome ? REPLY_STOPPED : null);
   const empty = items.length === 0 && !streamingDraft;
   const working = modelLoading || typing || generating || imagePending;
   const agentCard = card && (
@@ -545,25 +544,15 @@ export default function Chat({
       agentName={agentName}
       sheet={petSheet}
       mood={mood}
-      presence={working ? perchStatus : activeLabel(saved)}
+      presence={working && statusLine ? statusLine.text : activeLabel(saved)}
       onClose={closeCard}
-      personaDisabled={!ready.storage || blocked}
-      onEditPersona={() => {
+      onOpenSettings={() => {
         setCard(false);
-        onEditPersona();
+        onOpenAgentSettings();
       }}
-      onEditPet={() => {
+      onSeeMemories={() => {
         setCard(false);
-        onEditPet();
-      }}
-      agentDisabled={!ready.storage || blocked}
-      onRename={() => {
-        setCard(false);
-        onRename();
-      }}
-      onDelete={() => {
-        setCard(false);
-        onDeleteAgent();
+        onOpenAgentSettings("memories");
       }}
     />
   );
@@ -605,9 +594,9 @@ export default function Chat({
             title={agentName} aria-expanded={card} aria-haspopup="dialog" onClick={toggleCard}>
             <Pet sheet={petSheet} state={mood} size={96} look={mood === "idle"} className="hero-pet" />
           </button>
-          <span className="lookout-ledge" role="status" aria-live="polite">
+          <span className="lookout-ledge">
             {(generating || imagePending) && <i aria-hidden="true" />}
-            {perchStatus}
+            {agentName}
           </span>
           {agentCard}
         </div>
@@ -715,7 +704,7 @@ export default function Chat({
                       ))}
                       {message.sources?.length > 0 &&
                         <StatusPill>
-                          Attachments saved on server
+                          Attachments saved
                         </StatusPill>}
                     </footer>
                   )}
@@ -742,20 +731,6 @@ export default function Chat({
               <i />
             </div>
           )}
-          {progress && (
-            <p className="chat-status-line" role="status">
-              {progress}
-            </p>
-          )}
-          {outcome && <p className="chat-status-line" role="status">
-            Response stopped
-          </p>}
-          {visibleImageJobs(chain, images).map((job) => (
-            <div className="image-job chat-status-line" key={job.id} role="status">
-              <span>{imageStatus(job)}</span>
-              {cancellableImage(job) && <button disabled={stopping} onClick={() => void cancelImage(job)}>Stop image</button>}
-            </div>
-          ))}
         </div>
       </div>
       {(away || query) && <button type="button" className="jump-latest" onClick={jumpToLatest}>
@@ -772,6 +747,9 @@ export default function Chat({
         sending={sending}
         blocked={blocked}
         status={status}
+        statusLine={<ChatStatusLine status={statusLine} onFix={onOpenSettings}
+          action={statusLine === pictureStatus && imageJob && cancellableImage(imageJob) &&
+            <button type="button" disabled={stopping} onClick={() => void cancelImage(imageJob)}>Stop picture</button>} />}
         pet={null}
         autoFocus
         onDictating={setDictating}

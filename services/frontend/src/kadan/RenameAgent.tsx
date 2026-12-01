@@ -1,105 +1,70 @@
 import { useEffect, useRef, useState } from "react";
-import { agentPath, api } from "./api";
-import { busyLabel } from "./confirmLabels";
+import { saveAgentName } from "./agentSettings";
 import ProblemMessage from "./ProblemMessage";
+import { retryable } from "./problem";
 import type { Agent } from "./types";
+import { Button } from "./ui";
 
 interface Props {
   agent: Agent;
+  disabled?: boolean;
   onUpdated: (agent: Agent) => void;
-  onClose: () => void;
 }
 
-export default function RenameAgent({ agent, onUpdated, onClose }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+/** The agent's name: one field and **Save**. A name changed elsewhere loads quietly and keeps what was typed. */
+export default function RenameAgent({ agent, disabled = false, onUpdated }: Props) {
   const active = useRef(true);
   const pending = useRef(false);
+  const shown = useRef(agent.name);
   const [name, setName] = useState(agent.name);
-  const [expectedName, setExpectedName] = useState(agent.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>("");
-  const [needsReload, setNeedsReload] = useState(false);
 
   useEffect(() => {
     active.current = true;
-    dialog.current?.showModal();
     return () => { active.current = false; };
   }, []);
+  useEffect(() => {
+    // Follow a new saved name unless the person has typed their own.
+    const previous = shown.current;
+    shown.current = agent.name;
+    setName((current) => (current.trim() === previous ? agent.name : current));
+  }, [agent.name]);
 
-  function close() {
-    if (pending.current) return;
-    active.current = false;
-    onClose();
-  }
+  const trimmed = name.trim();
+  // **Try again** saves what is typed now against the name saved now.
+  const latest = useRef({ agent, name: trimmed });
+  useEffect(() => { latest.current = { agent, name: trimmed }; });
 
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    if (pending.current || needsReload || !name.trim()) return;
+  async function save(event?: React.FormEvent) {
+    event?.preventDefault();
+    const current = event ? { agent, name: trimmed } : latest.current;
+    if (pending.current || !current.name || current.name === current.agent.name) return;
     pending.current = true;
     setBusy(true);
     setError("");
-    try {
-      const saved = await api<Agent>(agentPath(agent.key), {
-        name: name.trim(), expected_name: expectedName,
-      }, "PUT");
-      if (!active.current) return;
-      onUpdated(saved);
-      onClose();
-    } catch (e) {
-      if (!active.current) return;
-      setError(e);
-      setNeedsReload(true);
-    } finally {
-      pending.current = false;
-      if (active.current) setBusy(false);
-    }
-  }
-
-  async function reload() {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    try {
-      const saved = await api<Agent>(agentPath(agent.key));
-      if (!active.current) return;
-      setExpectedName(saved.name);
-      onUpdated(saved);
-      setNeedsReload(false);
-      setError("");
-    } catch (e) {
-      if (active.current) setError(e);
-    } finally {
-      pending.current = false;
-      if (active.current) setBusy(false);
-    }
+    const result = await saveAgentName(current.agent, current.name);
+    pending.current = false;
+    if (!active.current) return;
+    setBusy(false);
+    onUpdated(result.agent);
+    if (result.error) setError(retryable(result.error, () => void save()));
   }
 
   return (
-    <dialog ref={dialog} className="form-dialog" aria-labelledby="rename-agent-title"
-      onCancel={(event) => { event.preventDefault(); close(); }}>
-      <form onSubmit={save}>
-        <h2 id="rename-agent-title">Rename agent</h2>
+    <form className="agent-name-form" onSubmit={save}>
+      <div className="agent-name-row">
         <label>
           Name
-          <input autoFocus required maxLength={500} value={name} disabled={busy}
+          <input required maxLength={500} value={name} disabled={busy || disabled}
             onChange={(event) => setName(event.target.value)} />
         </label>
-        <label>
-          Permanent key
-          <input readOnly value={agent.key} />
-        </label>
-        {expectedName !== name.trim() && <p className="field-hint">Saved name: {expectedName}</p>}
-        <ProblemMessage error={error} />
-        {needsReload && <button type="button" disabled={busy} onClick={() => void reload()}>
-          Reload current name
-        </button>}
-        <div className="form-actions">
-          <button type="button" disabled={busy} onClick={close}>Cancel</button>
-          <button className="primary" disabled={busy || needsReload || !name.trim()}>
-            {busy ? busyLabel("Save") : "Save"}
-          </button>
-        </div>
-      </form>
-    </dialog>
+        <Button variant="primary" type="submit" busy={busy}
+          disabled={disabled || !trimmed || trimmed === agent.name}>
+          Save
+        </Button>
+      </div>
+      <ProblemMessage error={error} about={{ item: "agent" }} retrying={busy} onDismiss={() => setError("")} />
+    </form>
   );
 }

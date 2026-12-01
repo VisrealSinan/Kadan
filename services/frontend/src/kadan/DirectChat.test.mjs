@@ -73,6 +73,8 @@ function renderDirectChat({ stateValues = [], props = {} } = {}) {
     "./PetContext": { usePetRefJob: () => null, usePetRefSheet: () => ({ url: "/default.png", version: 2, pixelated: true }) },
     "./PetEditor": { default: "PetEditor" },
     "./ProblemMessage": { default: "ProblemMessage" },
+    "./ChatStatusLine": { default: "ChatStatusLine" },
+    "./agentRuns": { needsHelp: (name) => `${name} needs your help to reply.`, replying: (name) => `${name} is replying…` },
     "./ui": { Notice: "Notice", StatusPill: "StatusPill", EmptyState: "EmptyState", Loading: "Loading", Button: "Button", Choice: "Choice" },
     "./ChatComposer": { default: "ChatComposer", useUndoDiscard: () => ({ discard() {}, clear() {}, notice: null }) },
     "./confirmLabels": { busyLabel: (label) => `${label}…`, confirmBusyLabel: (label) => `${label}…` },
@@ -182,12 +184,16 @@ test("DirectChat renders lookout pet, Kadan message bubbles, timestamp breaks, r
   assert.equal(textOf(receipt), "Delivered");
 
   assert.ok(all.some((node) => node.props?.className === "typing"));
-  assert.ok(text.includes("Dot is replying…"));
+  const statusLines = all.filter((node) => node.type === "ChatStatusLine");
+  assert.equal(statusLines.length, 1, "the reply status shows once, in the composer");
+  assert.equal(statusLines[0].props.status.text, "Dot is replying…");
+  assert.equal(statusLines[0].props.status.tone, "busy");
+  assert.equal(text.includes("Dot is replying…"), false, "no second status line in the messages");
 
   const card = all.find((node) => node.type === "AgentCard");
   assert.ok(card);
   assert.equal(card.props.agentName, "Dot");
-  assert.equal(card.props.showCall, false);
+  assert.equal(card.props.onOpenSettings, undefined);
   assert.equal(typeof card.props.onEditPet, "function");
   assert.equal(card.props.onDelete, undefined);
 });

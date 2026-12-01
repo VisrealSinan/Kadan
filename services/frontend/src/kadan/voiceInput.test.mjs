@@ -112,7 +112,7 @@ test("permission failures and empty recognition leave text unchanged and report 
   assert.deepEqual(errors, [{ message: "Can't start the microphone.", detail: "Permission denied" }]);
   assert.deepEqual(fetches, []);
   window.isSecureContext = false;
-  assert.match(microphoneUnavailable(), /HTTPS or localhost/);
+  assert.equal(microphoneUnavailable(), "Microphone isn't available here.");
 });
 
 test("empty transcription is reported without adding draft text", async () => {
@@ -122,6 +122,6 @@ test("empty transcription is reported without adding draft text", async () => {
   await session.start(); session.finish(); await flush();
   assert.equal(errors.length, 1);
   assert.equal(errors[0].name, "PlainError");
-  assert.equal(errors[0].message, "Kadan didn't hear anything. Try the microphone again.");
+  assert.equal(errors[0].message, "Didn't catch that. Try again.");
   assert.equal(closedContexts, 1);
 });

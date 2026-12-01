@@ -1,16 +1,9 @@
 import { useNavigate } from "react-router";
 import { ChevronRight } from "lucide-react";
-import type { MetricsResponse } from "../hikari/api/generated/types.gen";
 import PetAvatar from "../kadan/PetAvatar";
 import { useAgentPet } from "../kadan/PetContext";
-import { describeProblem, hasProblem } from "../kadan/problem";
-import ProblemMessage from "../kadan/ProblemMessage";
-import { overallStatus, STATE_LABEL, STATE_TONE, toAbility } from "./abilities";
-import { useServerAddress } from "./address";
-import { formatBytes, storagePath, usePoll, type Agent, type Status } from "./api";
-import { CopyField, Meter, PageHeader } from "./common";
-import { StatusPill } from "../kadan/ui";
-import { useModels } from "./useModels";
+import { formatBytes, storagePath, usePoll, type Agent } from "./api";
+import { PageHeader } from "./common";
 
 interface Stats {
   resources: Record<string, number>;
@@ -18,14 +11,6 @@ interface Stats {
   database_bytes: number;
   trashed_resources: number;
   trashed_assets: number;
-}
-
-/** Plain names for memory meters; graphics cards are numbered from one for people. */
-export function meterLabel(label: string): string {
-  const gpu = /GPU (\d+)/i.exec(label);
-  if (gpu) return `Graphics card ${Number(gpu[1]) + 1} memory`;
-  if (/ram|system/i.test(label)) return "Computer memory";
-  return label.replace(/ used$/i, "");
 }
 
 function AgentCard({ agent }: { agent: Agent }) {
@@ -49,82 +34,11 @@ function AgentCard({ agent }: { agent: Agent }) {
 }
 
 export default function HomePage({ agent }: { agent: Agent | null }) {
-  const navigate = useNavigate();
-  const address = useServerAddress();
-  const status = usePoll<Status>("/kadan/api/status", 5000);
-  const metrics = usePoll<MetricsResponse>("/hikari/v1/metrics", 5000);
-  const models = useModels();
-  const abilities = models.rows?.map(toAbility) ?? [];
-  const storageReady = status.data ? status.data.tsuchi.state === "ready" : !status.error;
-  const overall = models.rows ? overallStatus(abilities, storageReady) : null;
-
   return (
     <div className="srv-page">
       <PageHeader title="Home" />
-
-      <section className={`srv-hero ${overall?.tone ?? "busy"}`} aria-live="polite">
-        <span className="srv-hero-dot" aria-hidden="true" />
-        <div>
-          <h2>{overall?.title ?? (hasProblem(models.error) ? "Kadan Server isn’t answering" : "Checking Kadan Server…")}</h2>
-          <p>{overall?.detail ?? describeProblem(models.error).message}</p>
-        </div>
-      </section>
-
-      <section className="srv-card">
-        <header className="srv-card-head">
-          <h2>Connect Kadan</h2>
-          <p>To use this Kadan from another computer, open Kadan there and paste this address under <strong>Settings → Kadan Server → Change</strong>.</p>
-        </header>
-        {address && <CopyField value={address} label="server address" />}
-      </section>
-
-      <section className="srv-card">
-        <header className="srv-card-head srv-card-head-row">
-          <div>
-            <h2>What your agent can do</h2>
-            <p>Each ability uses an AI model on this computer.</p>
-          </div>
-          <button className="button" onClick={() => navigate("/server/models")}>Manage AI models</button>
-        </header>
-        {!models.rows && <ProblemMessage error={models.error} onRetry={models.reload} retrying={models.submitting} />}
-        <ul className="srv-ability-grid">
-          {abilities.map((ability) => (
-            <li key={ability.id} className="srv-ability">
-              <div className="srv-ability-text">
-                <strong>{ability.name}</strong>
-                <p>{ability.description}</p>
-              </div>
-              {ability.state === "needs_download" || ability.state === "failed" ? (
-                <button className="button srv-ability-action" onClick={() => navigate("/server/models")}>
-                  {ability.state === "failed" ? "Try again" : "Download"}
-                </button>
-              ) : (
-                <StatusPill tone={STATE_TONE[ability.state]}>
-                  {ability.state === "downloading" ? `${STATE_LABEL.downloading} ${ability.progress}%` : STATE_LABEL[ability.state]}
-                </StatusPill>
-              )}
-            </li>
-          ))}
-        </ul>
-      </section>
-
       <div className="srv-two">
         {agent && <AgentCard agent={agent} />}
-        <section className="srv-card">
-          <header className="srv-card-head">
-            <h2>Memory in use</h2>
-            <p>Includes everything running on this computer, not only Kadan.</p>
-          </header>
-          {metrics.data?.resources.length ? (
-            metrics.data.resources.map((meter) => (
-              <Meter key={meter.label} label={meterLabel(meter.label)} used={meter.used} total={meter.total} unit="GB" />
-            ))
-          ) : (
-            metrics.error
-              ? <ProblemMessage error={metrics.error} onRetry={metrics.reload} />
-              : <p className="field-hint">Checking memory…</p>
-          )}
-        </section>
       </div>
     </div>
   );
