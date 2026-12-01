@@ -1,6 +1,6 @@
 # Memories
 
-Tsuchi stores the agent's Markdown memories. Users search, read, correct and forget them from [Your agent → Memories](../kadan-server/your-agent.md) in Kadan Server. Each memory can have a title, tags, source links, attachments and a parent Space. Linked content must belong to the same agent.
+Tsuchi stores the agent's Markdown memories. Users search, read, correct and forget them from [Settings › Your agent → Memories](../settings/your-agent.md). Each memory can have a title, tags, source links, attachments and a parent Space. Linked content must belong to the same agent.
 
 Edits remain drafts until saved; reloading can lose them. A confirmed save persists through service restarts; a failed save must show an error rather than claim success. Conflicting edits must not silently replace a newer version.
 

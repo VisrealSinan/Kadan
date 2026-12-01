@@ -1,18 +1,23 @@
 # Stopping chat work
 
-Sending a chat message saves it and queues the agent's response. Closing the browser or navigating away must not cancel that work; reopening the conversation shows its saved messages and work state.
+Sending a chat message saves it and queues your agent's reply. Closing the browser or switching pages never cancels saved work—reopening the chat shows its saved messages and current progress.
 
-The chat's **Stop response** control cancels the queued and running response work currently shown for that conversation. The interface reports "Response stopped" after cancellation. Messages already delivered remain in the conversation; stopping is not an undo operation.
+## Stopping a reply
 
-Chat Stop does not stop [T3 Code threads](plugins.md) already running in
-T3 Code. Ask the agent to interrupt the thread or stop it directly in T3 Code.
+While your agent is working, click **Stop** beside **Send** to cancel queued and running reply work for that chat:
 
-Once cancellation is recorded, the cancelled run must not deliver another message or execute a saved command. Inference may take until the runner's next ownership check to stop, so the interface must not imply that GPU work ends instantly.
+- The button shows "Stopping…" while canceling, and the status line updates to "Reply stopped." once done.
+- Messages already delivered stay in the chat; stopping cancels remaining work rather than undoing what already happened.
+- **Stop** in chat does not stop tasks your agent already handed to [T3 Code](plugins.md). Ask your agent to stop that task, or stop it directly in T3 Code.
+- Once cancellation is recorded, the canceled run will not post another message or run another saved command. Because stopping GPU inference can wait until the runner's next check, Kadan does not imply that hardware work stops instantaneously.
 
-Image generation has its own Stop image control. Stopping a chat response does not cancel an image job already submitted. That job may finish later and wake the agent to deliver its result in the same conversation. To stop both, the user must stop the response and its pending image job separately.
+## Stopping a picture
 
-Image cancellation remains visible as "Stopping image…" while cleanup is pending, then "Image cancelled" when complete. A failure must remain distinguishable from a successful cancellation.
+Creating a picture has its own **Stop picture** button on the status line:
 
-A service restart must recover durable work without duplicating messages already delivered. It must not restart a cancelled response. The user can send another message in the same conversation after stopping.
+- Stopping a chat reply does not cancel a picture already in progress—that picture may finish later and wake your agent to post it in chat. To cancel both, stop the reply and the picture separately.
+- While canceling, the status line reads "Stopping your picture…", then "Picture stopped." when finished. If picture generation fails, it shows "Couldn't make your picture." so failures stay clearly distinct from stops.
 
-See the [chat behavior and persistence design](../../architecture/kadan/agent-conversations.md) for the supporting service contract.
+After a service restart, Kadan recovers durable work without duplicating delivered messages and never restarts a canceled reply. You can send a new message in the same chat anytime after stopping.
+
+See [chat behavior and persistence design](../../architecture/kadan/agent-conversations.md) for the supporting service contract.

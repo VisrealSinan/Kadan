@@ -1,6 +1,6 @@
 # Tsuchi user expectations
 
-Tsuchi stores each agent's personas, memories, documents, slide decks, files and conversations. It has no pages of its own: Kadan Server's [Your agent](../kadan-server/your-agent.md) shows memories, the persona and its history, chat history, trash and backups, and Kadan's [Space](../kadan/space.md) edits pages, slides, folders and files. The pages below describe how stored content behaves wherever it is shown.
+Tsuchi stores each agent's personas, memories, documents, slide decks, files and conversations. It has no pages of its own: [Settings › Your agent](../settings/your-agent.md) shows memories, the agent's Personality and its earlier versions, chat history, trash and backups, and Kadan's [Space](../kadan/space.md) edits pages, slides, folders and files. The pages below describe how stored content behaves wherever it is shown.
 
 Saving content does not run an agent or guarantee future recall. Confirmed saves persist in the data store; unsaved drafts do not. Edits must report conflicts, and trash retains data rather than reclaiming disk space.
 

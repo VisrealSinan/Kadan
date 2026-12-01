@@ -1,24 +1,34 @@
 # Install and use
 
-Kadan is one desktop app that runs directly on your computer without a separate database. In **Settings → Kadan Server → Change**, it offers two choices:
+Kadan is a single desktop application. To choose where Kadan runs, open **Settings → Computers & folders → Where Kadan runs → Change**. The **Where should Kadan run?** dialog offers two choices:
 
-- **This computer:** Kadan runs everything here, including its AI models. Closing the window keeps it running in the system tray so your agent and other devices can still use it; choose **Quit Kadan** from the tray to stop it. This is the default for a new install.
-- **Another computer:** Kadan uses the services of Kadan running on another computer, such as a home server with a strong graphics card. Paste that computer's address (shown on its Kadan Server **Home** and **Settings**), test the connection, and save it. You can choose saved addresses again later. Sign in to make this computer and its project folders available for [Work](kadan/work.md).
+- **This computer *(default)*:** Kadan and its AI models run directly on this machine. Closing the window keeps Kadan running in the system tray so your agent and other devices can still reach it; choose **Quit Kadan** from the tray to stop it.
+- **Another computer:** Kadan connects to an existing Kadan installation on another computer (such as a home desktop with a strong graphics card). Paste the address from that computer's **Settings → Access from other devices** into **Address from the other computer** and choose **Connect**. Kadan checks that the other computer responds before switching; if it can't be reached, it reports the problem with **Try again** and keeps your current setup. Connected computers are saved by name under **Saved computers** so you can switch back later. Sign in to make this computer and its folders available for [Work](kadan/work.md).
 
-Switching takes effect immediately. Kadan Server's [management pages](kadan-server/overview.md) open from **Settings → Kadan Server → Open Kadan Server** and are also available in a signed-in browser. On the hosting computer, Kadan Server's Settings lets you manage its services, network access, data folder, and startup preferences, and view logs.
+Switching takes effect immediately. All settings live on one [Settings](settings/overview.md) page, which is also accessible from a browser after signing in with your Kadan password. On the computer running Kadan, **Settings → Advanced** lets you start, stop, and restart Kadan, configure startup switches, and (under **More options** and **Troubleshooting**) adjust network access, the data folder, and port, or inspect logs.
 
-When you connect to another computer, closing the window keeps Kadan in the system tray by default. Once signed in, the tray shows **Available for Work**. Choose **Open Kadan** to reopen the window or **Quit Kadan** to stop Work on this computer and take it offline. To quit automatically when you close the window, turn off **Keep this computer available for Work in the background** under **Settings → Computers**. The same settings page lets you view and manage the computers registered with your Kadan Server.
+## Running in the background
 
-Kadan installed before this change keeps doing what it did: a computer that ran Kadan Server keeps hosting with its existing data, and a Kadan app pointed at another computer keeps connecting to it.
+When connected to another computer, closing the window keeps Kadan in the system tray by default. Once signed in, the tray status reads **Ready for tasks**. Choose **Open Kadan** to reopen the window, or **Quit Kadan** to stop tasks on this computer and take it offline. To quit automatically whenever you close the window, turn off **Keep this computer available when the window is closed** under **Settings → Computers & folders**.
 
-Starting Kadan Server and downloading model checkpoints are separate steps. Open **AI models** in Kadan Server after startup to download the models you need; startup never runs inference or acquires models automatically. Downloads and license acknowledgements happen there.
+Existing installations keep working as before: a computer running Kadan keeps running with its existing data, and a Kadan app pointed at another computer stays connected to it.
 
-On Windows, Kadan runs as a native desktop app and manages its own background services. Running AI models locally on Windows requires a compatible NVIDIA graphics card and separately downloaded models. Finishing a download confirms the files are complete and verified, though individual requests still depend on available memory.
+## AI models and hardware
 
-Kadan Server stores its settings, database, files, and downloaded models in a single data folder that you can change from Kadan Server's **Settings** on the hosting computer. Stopping or restarting Kadan Server preserves all saved data.
+Starting Kadan never downloads or runs AI models automatically. Open **Settings → AI models** to review licenses and download the AI models you want; each download waits for you to start it.
 
-Upgrades and service restarts can interrupt active requests. Saved conversations and durable work recover according to their feature's rules, while in-flight inference cancels cleanly when Hikari restarts. Refresh saved state before retrying uncertain work.
+On Windows, Kadan runs as a native desktop app and manages its own background services. Running AI models locally on Windows requires a compatible NVIDIA graphics card and downloaded models. A finished download confirms the files are complete and verified, though each individual request still requires enough available memory.
 
-You can ask your agent at any time to check for Kadan updates or to update Kadan for you. When a newer release is available, the agent reports what is available and offers to install it. If you confirm, Kadan downloads and verifies the update first before restarting; if the download or verification fails, nothing restarts and your current version keeps running. On supported desktop installations (Linux AppImage, Windows installer, and macOS app bundle), Kadan on the hosting computer, and any Kadan apps connected to it, install the update and restart automatically while preserving your settings, conversations, memories, files, and downloaded models. Installations that cannot self-update (such as manual package or developer installations) report that plainly so you can update them manually.
+## Data folder, restarts, and backups
 
-Back up your data folder before replacing an installation or moving machines. [Tsuchi backups](tsuchi/backup.md) preserve agent memory and files; downloaded models can always be downloaded again from **AI models**. No automatic cloud backup is provided.
+Kadan stores its settings, database, files, and downloaded AI models in one data folder. On the computer running Kadan, you can view its full location under **Details** or change it under **Settings → Advanced → More options**. Stopping or restarting Kadan preserves all saved data.
+
+Upgrades and service restarts can interrupt active requests. Saved conversations and durable work recover according to each feature's rules, while in-flight inference cancels cleanly when Hikari restarts. Refresh saved state before retrying uncertain work.
+
+Back up your data folder before replacing an installation or moving to a new computer. [Tsuchi backups](tsuchi/backup.md) preserve agent memory and files; AI models can always be re-downloaded from **Settings → AI models**. Kadan does not provide automatic cloud backup.
+
+## Updates
+
+Ask your agent anytime to check for Kadan updates or install an update for you. When a newer release is available, your agent lets you know and offers to install it.
+
+If you confirm, Kadan downloads and verifies the update before restarting; if downloading or verification fails, nothing restarts and your current version keeps running. On supported desktop installations (Linux AppImage, Windows installer, and macOS app bundle), both Kadan on the computer running it and connected Kadan apps update and restart automatically while keeping all settings, chats, memories, files, and downloaded AI models. Installations that cannot self-update (such as manual package or developer builds) state that plainly so you can update them manually.

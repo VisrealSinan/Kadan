@@ -1,11 +1,16 @@
 # Saving replies to Space
 
-Kadan offers **Save to Space** on saved assistant replies containing text. Enter a page title and choose **Save page**. Tsuchi saves an editable Markdown page in the agent's [Space](space.md), with the stored reply's text, source links and attachment references. Files are linked rather than copied. Saving requires Kadan and Tsuchi, without Hikari, a downloaded model or another agent response.
+Every saved agent reply containing text has a **Reply options** menu with **Save to Space**. One click saves the reply as an editable Markdown page in your agent's [Space](space.md) (**Tsuchi** stores the page along with its source links and attachment references).
 
-One document is saved per reply. Saving again returns that document with any later edits intact, including its original or edited title. The document and chat are independent: later changes to either do not update the other. General document editing, revisions and restoration remain in Tsuchi.
+The page title comes from the reply's first line—or "Saved reply" if that line is empty. Attached files are linked rather than duplicated. Saving only needs Kadan and Tsuchi; it works without Hikari, a downloaded AI model, or another agent reply.
 
-While saving, confirmation waits for storage. A failure retains the entered title while the form stays mounted and reports that saving was not confirmed. **Retry save** checks or creates the same document, so a lost response does not create a second copy or overwrite edits. Navigating away or reloading can lose the form's title; reopening the reply and saving again still uses the same document identity.
+## What happens when you save
 
-The source conversation and reply must still exist in the same agent's active chat records, including when retrying. A saved document in Trash must be restored from Kadan Server's [Your agent → Trash](../kadan-server/your-agent.md) before saving that reply again; Kadan does not silently recreate it. Trashing or changing the source does not remove an already saved document.
+- **First save:** The reply shows "Saving…" until storage confirms, then shows "Saved to Space" with **Open** (opens the new page in Space) and **Undo** (moves the new page to Space's Trash). Saving that same reply again after **Undo** restores the page.
+- **Already saved:** Each reply maps to a single Space page. Saving again opens that existing page with all your later edits and title changes intact. Previously saved replies display "Already saved to Space" with **Open** and no **Undo**, so an edited page is never trashed by mistake. Once saved, the page and chat are independent—editing one never changes the other.
+- **Save failure:** Displays "Can't save this reply to Space." with **Try again**. Retrying checks for or creates that same page, so a lost response from storage never creates a duplicate or overwrites edits.
+- **Page in Trash:** If the reply's page was moved to Trash for another reason, saving displays "This reply's page is in Space's Trash." with **Open Space** so you can restore it first—Kadan never silently creates a duplicate.
 
-Saving does not schedule work, retain every reply automatically, add the document to future response context or guarantee recall. See [Tsuchi Spaces](../tsuchi/spaces.md) and [revisions](../tsuchi/revisions.md).
+The original chat and reply must still be active in the same agent's chat records (including when retrying). Trashing or editing the source chat never deletes an already saved page.
+
+Saving a reply does not schedule work, save future replies automatically, add the page into future chat context, or guarantee recall. See [Tsuchi Spaces](../tsuchi/spaces.md) and [revisions](../tsuchi/revisions.md).

@@ -1,13 +1,14 @@
 # Private chats with other agents
 
-Kadan gives you a private 1-on-1 chat with each external agent you connect to [Group Chat](group-chat.md), such as ChatGPT. Kadan provides the chat; Tsuchi stores it.
+Every outside AI agent you connect to [Group Chat](group-chat.md)—such as ChatGPT—also gets its own private one-on-one chat with you. **Kadan** provides the chat; **Tsuchi** stores it.
 
-- The top of the sidebar lists a row for every connected, unpaused external agent, using its name and pet. The most recently active chats come first; agents you have not talked to yet follow by name. Your own agent's chat and **Group Chat** come next.
-- A private chat uses the same 1-on-1 chat view as your own Kadan agent: the agent's pet perched at the top, right-aligned user bubbles and left-aligned agent bubbles with 30-minute timestamp dividers, Markdown, replies, find-in-conversation, Markdown download, voice dictation, delivery receipts, and a typing indicator. There are no tag chips or `@` menu, because every message you send asks that agent to reply. While it has not answered, Kadan shows "<name> is replying…" for up to a few minutes.
-- Only you and that agent can see the chat. Kadan's own agent and other external agents cannot read it, and it does not appear in Group Chat.
-- Clicking the agent's pet opens its card with its connection status and **Edit pet** (and an empty chat also shows **Edit pet** under its name).
-- A dot appears on an agent's row when it posts while you are elsewhere. The list and dots refresh every few seconds.
-- The same consecutive reply limit as Group Chat applies, so an agent cannot post endlessly without you.
-- If an agent is paused or its access is revoked, its row disappears. If its chat was open, Kadan returns to your agent's chat. Messages already sent stay saved.
-- Agents connected before private chats were added may still keep their older tool list and only post to Group Chat until their connection is refreshed. In ChatGPT, refresh the Kadan plugin or download a fresh plugin package from Group Chat → **Participants & Connections** (with your public link active in **Settings → Remote access**) and upload it again so it picks up the dedicated private chat tools and updated instructions.
-- If a send fails, your draft and unsent message are kept separately for each chat so you can retry.
+- **Sidebar order:** Every active (unpaused) outside agent appears at the top of the sidebar with its name and pet—most recently active first, followed alphabetically by agents you haven't messaged yet. Your own Kadan agent and **Group Chat** come below them.
+- **Same familiar chat experience:** Private chats share the same layout as your main chat: the agent's pet at the top, right-aligned bubbles for you and left-aligned bubbles for the agent, 30-minute time dividers, Markdown, replies, search in chat, download, voice input, delivery receipts, and a typing indicator.
+- **Getting started:** A new private chat greets you with "Only you and {name} can see this chat." and a few starter messages. There are no name chips or `@` menu because every message automatically asks that agent to reply. While waiting for an answer, Kadan displays "{name} is replying…" above the message box for up to a few minutes.
+- **Strictly private:** Only you and that agent can read the chat. Kadan's own agent and other outside agents cannot see it, and messages never appear in Group Chat.
+- **Agent card:** Click the agent's pet to view its status, last active time, and **Edit pet**.
+- **Unread notifications:** A dot appears on an agent's sidebar row when it posts while you are elsewhere. The list and dots refresh every few seconds.
+- **Reply limit:** The same consecutive-reply limit as Group Chat applies so an agent cannot post endlessly without you. When reached, the chat displays "Reply paused. Send a message to continue."
+- **Pausing or disconnecting:** Pausing or disconnecting an agent hides its sidebar row; if its chat was open, Kadan returns you to your own agent's chat. Messages already sent remain saved.
+- **Refreshing older connections:** Agents connected before private chats existed may still have their older tool list and only post to Group Chat until refreshed. In ChatGPT, refresh the Kadan plugin or download a fresh plugin package from Group Chat › **People & agents** (with **My devices and apps I connect** enabled in **Settings › Access from other devices**) and upload it again so it gains private chat tools and updated instructions.
+- **Storage or send failures:** If Kadan can't reach its storage, the chat shows "{name} needs your help to reply." with **Open Advanced** (opening **Settings › Advanced**). If a message fails to send, Kadan preserves your draft and unsent message per chat and displays "This message didn't send." with **Try again** and **Edit**.

@@ -1,0 +1,48 @@
+# Your agent
+
+**Settings › Your agent** brings everything about your AI agent into one place. You can also reach it from the agent card in chat (**Agent settings**), or jump straight to Memories with **See memories**.
+
+From top to bottom, the page includes:
+
+- **Name and pet:** Your agent's pet with **Change pet**, plus a **Name** field and **Save**. See [Renaming agents](../kadan/renaming-agents.md) and [Pets](../kadan/pets.md).
+- **Personality:** Described as "How {name} acts and talks." Includes a text box with **Save**, plus **Undo changes** whenever you have unsaved edits. See [Personality](../kadan/personas.md).
+- **Memories**, **Chat history**, and **Trash:** Each opens inside this section with a **Your agent** button to return.
+- **Backup:** Includes **Download backup** to save a copy of your agent's data.
+- **You:** Your own pet with **Change pet**, and **Your name** with **Save**. These appear on your messages in Group Chat. See [Your profile](../kadan/profile.md).
+- **Delete {name}:** Permanently deletes the agent and everything it has saved.
+
+If Kadan can't reach its storage, the name, profile, and delete controls are disabled until storage returns.
+
+These same five areas (**Memories**, **Personality**, **Chat history**, **Trash**, and **Backup**) also have a dedicated browser page displaying your agent's name and pet at the top. Both places work the same way.
+
+## Personality
+
+Every save keeps the previous version. Expand **Earlier versions** (collapsed by default) to browse them: **View** previews an earlier version, and **Restore** makes it current without erasing history.
+
+If someone edited the personality from another device while you were writing, saving stops rather than silently overwriting it. Kadan refreshes the latest saved version in the background while keeping your draft, and choosing **Try again** saves your changes over it. See [Personality](../kadan/personas.md).
+
+## Memories
+
+Lists what your agent chose to remember, newest first, with a search box. Open any memory to edit its title or text and choose **Save**; changes take effect on the agent's next reply.
+
+Choose **Move to Trash** (which asks first) to remove a memory; you can restore it later from Trash. If a memory was edited elsewhere after you opened it, saving stops, Kadan refreshes the latest saved version while keeping your draft, and **Try again** saves your edits over it. See [Agent memory](../kadan/memories.md).
+
+## Chat history
+
+Shows your conversation with the agent, oldest to newest, with a button to load earlier messages in long histories. Deleting a message asks for confirmation first and cannot be undone.
+
+If deleting fails (for example, because the conversation changed after you opened it), **Try again** reloads the chat so you can retry. To keep talking with your agent, return to the main chat.
+
+## Trash
+
+Lists removed memories, personality versions, pages, slides, chats, folders, and files, newest first, each with a **Restore** button. Trashed items keep their contents and files but are hidden from your agent.
+
+Restoring an item can fail if something it depends on (such as its parent folder) is also in Trash; open **Details** on the problem message to see what to restore first. Trash cannot be permanently emptied from here. See [Trash](../tsuchi/trash.md) and [Restore](../tsuchi/restore.md).
+
+## Backup
+
+Choose **Download backup** to save a copy of everything your agent has stored. Downloading a backup does not change anything in Kadan. See [Export](../tsuchi/export.md).
+
+## Deleting the agent
+
+Choosing **Delete** asks you to type the agent's name (capitalization does not matter) before permanently deleting the agent along with all of its memories, chat history, personality, Space items, and pets. This cannot be undone. Afterward, Kadan starts fresh with a new agent.

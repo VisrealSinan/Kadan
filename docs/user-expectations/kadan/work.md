@@ -1,63 +1,103 @@
-# Work threads and coding assistants
+# Work: tasks and coding tools
 
-Kadan's **Work** workspace brings together threads from all computers registered with the same Kadan Server. You can see, search, read, organize, and delete those threads from any connected Kadan Desktop app or signed-in browser on your local network or private Tailscale network. Each thread works in its project folder on the computer you chose. Tsuchi on Kadan Server saves your projects, threads, transcripts, and pending requests, so they remain available when the computer doing the work goes offline.
+**Work** brings together coding tasks from every computer connected to Kadan. You can find, read, organize, and delete tasks from any connected desktop app or signed-in browser on your local network or private Tailscale network.
 
-## Sidebar buckets
+Each task runs inside a folder on the computer you choose, using a coding tool such as Codex or Claude Code. Tsuchi stores your saved folders, task histories, and pending questions on the computer running Kadan, so you can still read and organize tasks even when the computer doing the work is offline.
 
-Work threads appear in Kadan's sidebar in the same layout as T3 Code: your active threads at the top, with collapsible **Working**, **Snoozed**, and **Settled** shelves below them.
+## Task list
 
-1. **Default (active list):** Threads that have finished work or need your attention, newest first. Each row shows the project, how long ago it changed, the thread title, its status (such as **Needs input**, **Done**, or **Failed**), and the coding assistant's icon. Threads paused on a question or approval are marked **Needs input**.
-2. **Working:** Threads currently running an active turn. The shelf only appears while something is running and starts expanded.
-3. **Snoozed:** Threads set aside for a chosen duration or until a chosen time, soonest to wake first, each showing how long is left. When the snooze expires, Kadan automatically moves the thread back to the active list even if your browser is closed. You can wake a snoozed thread early from its row or from the thread. The shelf only appears when something is snoozed.
-4. **Settled:** Completed or older threads tucked out of the active workspace. The shelf is always shown with its count, starts collapsed, and loads older threads in pages with **Show more**. Move a thread back to the active list with **Un-settle** on its row or **Unsettle** in the thread.
+Switch the toggle at the top of the sidebar to **Tasks** (**Tasks | Routines**). Use **Search tasks** right below it to filter the list by task title, folder, coding tool, or computer name; searching automatically expands any section with matches.
 
-Each shelf shows a count and opens or closes with a click; Kadan remembers which shelves you left open on that browser. Hovering an active thread offers **Settle** without opening it.
+Tasks are grouped into four areas:
 
-When two or more computers are registered, sidebar rows show **Project · Computer** and mark threads whose computer is offline. The **Search** box at the top of the sidebar filters every bucket by thread title, project, coding assistant, or computer name, and opens any shelf that has matches.
+1. **Top of the list:** Tasks that need your input or recently finished, newest first. Each row shows the task title, its folder, and one status (such as **Needs input**, **Done**, or **Failed**). Tasks paused on a question or approval are marked **Needs input**.
+2. **In progress:** Tasks currently running. This section only appears while at least one task is active.
+3. **Later:** Tasks you set aside for later, ordered by whichever comes back soonest (for example, "Back in 2 hours"). When that time arrives, Kadan moves the task back to the top of the list—even if your browser is closed. Choose **Bring back now** to return a task early. This section only appears when it has tasks.
+4. **Done:** Completed or older tasks tucked out of the way. This section always appears with its count, starts collapsed, and loads older items with **Show more tasks**. Choose **Reopen** to move a task back to the top.
 
-## Starting a thread and managing settings
+Each collapsible section shows a count and remembers whether you left it open in that browser. Every task row has a **"…"** menu with **Mark done**, **Reopen**, or **Bring back now** so you can organize tasks without opening them; the button stays visible on the selected row and on touch screens.
 
-Click the **New thread** button (pencil) at the top of the sidebar to open a new coding thread directly—no title or setup form required. The page asks "What should we build in *project*?" with the composer below it. Choose a project folder and model right there and send your first message; Kadan automatically names the thread from your prompt.
+When two or more computers are connected, task rows also display the computer's name and flag tasks whose computer is offline.
 
-- **Projects:** The picker under the composer groups saved projects by computer and shows which computers are online. Choosing a project also chooses its computer. Use **Add folder…** or **Add folder on [computer]…** to register a folder. In Kadan Desktop, adding a folder on the current computer opens its usual folder picker. For another online computer, or when using a browser, Kadan opens a folder browser where you can browse Linux folders or Windows drives. Choose **Manage projects** or open **Settings → Projects** to manage saved folders. Removing a project removes its saved threads from Kadan and leaves the folder and its files in place.
-- **Model picker:** The model button in the composer opens a picker laid out like T3 Code's:
-  - A column of coding assistant icons on the left, with **Favorites** at the top. Assistants that are not ready are dimmed; selecting one explains what is needed and offers **Open settings**.
-  - A searchable model list in the middle showing the models currently reported by each coding assistant on the selected computer. Search covers every assistant. Star a model to add it to **Favorites** (remembered on that browser). The first nine models can be picked with **Ctrl+1**–**Ctrl+9**, and the arrow keys and **Enter** work too.
-  - A **Reasoning** column on the right listing the levels that model supports (for example Minimal, Low, Medium, High, Extra High), with each model's default level labelled (**Inkling** defaults to **High**). Choosing a level selects that model with that level. Models without reasoning levels say so.
-  - A footer showing whether the assistant is ready, with **Manage assistants**.
+## Starting a task
 
-  The chosen model and reasoning level are saved with the thread and remembered for your next new thread. The model cannot be changed while a turn is running. If you switch to a computer where the selected assistant is missing or signed out, Kadan keeps that assistant selected, explains what is needed, and disables **Send** until you choose a ready assistant or make the selected one available.
-- **Coding assistants:** Manage connections under **Settings → Coding assistants** for **Inkling**, **Codex**, **Claude Code**, **Antigravity**, and **Grok**.
-  - **Default access:** At the top of **Settings → Coding assistants**, choose whether new coding threads (including threads started by your chat agent) start in **Full access** (the default) or **Supervised** mode.
-  - **Inkling** is ready on every online Work computer once Inkling 2 Mini is downloaded on Kadan Server. Hikari runs the model on Kadan Server, so the other computers need neither a model download nor an external account.
-  - An external assistant must be installed on the computer doing the work. It can use a sign-in saved through Kadan or fall back to an existing sign-in on that computer. You can sign in or out from **Settings → Coding assistants**. Kadan keeps saved sign-in details private.
+Choose **New task** beside the toggle to start right away—no title or setup form needed. The page asks "What would you like done?" with **Do it now** selected (choose **Schedule it** to turn the request into a [routine](routines.md)).
 
-## Managing computers
+Pick a folder (or choose **Choose a folder** if none is selected yet) and send your first message. The line under the heading displays the chosen folder, and Kadan names the task automatically from your message.
 
-Open **Settings → Computers** to see each computer's online or offline status, operating system, and whether it is the **Host** or **Connected**. You can rename computers, check which coding assistants are ready on each one, and add or remove its project folders. On the current Connected computer, **Keep this computer available for Work in the background** controls whether closing the window leaves Kadan in the system tray.
+### Choosing a folder
 
-**Revoke** disconnects a Connected computer immediately and keeps its saved Work available. Sign in again on that computer to resume using it. **Remove computer** is available when a computer is offline and also removes its saved projects and Work threads from Kadan. Its folders and files stay on disk.
+The folder list below the message box groups saved folders by computer and shows which computers are online. Picking a folder also selects its computer.
 
-## Working in a thread
+- Use **Add folder** (or **Add folder on [computer]**) to save a new folder.
+- In the desktop app, adding a folder on the current computer opens your system's normal folder picker.
+- For another online computer—or in a browser—Kadan opens its own folder picker: click a folder to select it, use its arrow or double-click to open it, click a folder name in the path above to go back up, and choose **Use this folder**. It supports both Linux folders and Windows drives.
+- Choose **Manage computers & folders** to open [Computers & folders](#computers--folders) in Settings.
 
-Opening a thread shows its title, **Project · Computer**, and status at the top, with **Snooze**, **Settle** (or **Unsettle**), and **Delete** buttons. Threads launched by an agent show **Started by** followed by the agent's name when available. The activity stream fills the page, and the composer with the model picker sits at the bottom with the project folder beneath it.
+### Choosing an AI model
 
-- **Live progress:** Assistant output, thinking progress, tool actions, and changed files stream into the thread as work runs and remain saved if you reload or restart Kadan. While an assistant is actively thinking, its live reasoning expands in place so you can follow along, then collapses into a compact summary row once it moves to tools, writes its reply, or finishes—and you can click any thinking row to expand or collapse it at any time. Context usage appears quietly in the footer beneath the composer rather than inside the conversation stream.
-- **Screenshots and mockups:** In **Inkling (Local)** threads, you can attach PNG or JPEG screenshots with the paperclip button in the thread composer—and Inkling can also inspect image files or rendered screenshots inside your project folder directly—without needing an external vision service.
-- **Questions, approvals, and Full access:** By default, new coding threads start in **Full access** mode so assistants can run commands and actions directly without pausing for approval prompts (including when started by your always-on chat agent). You can change the default for new threads to **Supervised** at the top of **Settings → Coding assistants**, or toggle **Full access** / **Supervised** for any individual thread in the composer bar. When a thread is in **Supervised** mode—or whenever a coding assistant asks a direct question—the thread moves to **Default** with an inline card where you can approve, approve for the session, decline, pick an option, or type an answer, while standard read-only, build, and test commands run automatically.
-- **Long threads and memory limits:** **Inkling (Local)** does not impose arbitrary short reply caps that cut off large edits or deep reasoning. When a long thread approaches the active local memory window, Kadan first trims older completed thinking traces and stale tool output, and if more room is needed explicitly summarizes earlier steps into a working-memory checkpoint (keeping the goal, modified files, verified checks, open blockers, and next steps) rather than silently dropping messages. If a single request still does not fit available local memory or the active context limit, Kadan stops cleanly and explains what to do next instead of truncating or switching models.
-- **Follow-ups and stopping:** While a thread is idle, send a new message to continue the same session. While it is running, you can **Steer** (when the assistant supports live updates), **Queue** a follow-up turn, or **Stop** active work with the stop button that replaces send. Stopping cancels active work without undoing edits already made.
-- **Offline computers:** Once Kadan shows a computer as offline, attempts to start a thread, send a message, or browse its folders fail immediately with a notice to open Kadan there. You can still read, organize, and delete existing threads. If a computer loses its connection during work and stays offline, Kadan Server marks the interrupted turn as failed after waiting for it to reconnect. Saved activity stays in the thread. Once the computer is back online, review the last saved activity and send a follow-up if needed.
-- **Deleting a thread:** Deleting a thread removes its saved transcript while leaving your project folder untouched.
+Open **More options › Change AI model…** to see a compact list naming your current selection (for example, "Using Codex · GPT-5.3 Codex · High"), along with your favorites, the current coding tool's models, and other ready coding tools.
+
+Choose **Show all choices** for the full picker (**Show fewer choices** switches back):
+
+- **Left column:** Coding tools, with **Favorites** at the top. Tools that aren't ready are dimmed; clicking one explains what it needs and offers **Open Coding tools**.
+- **Middle list:** Searchable models reported by each coding tool on the chosen computer (search spans all tools). Star any model to add it to **Favorites** (remembered per browser). You can pick the first nine with **Ctrl+1**–**Ctrl+9**, or navigate with arrow keys and **Enter**.
+- **Thinking level column:** Lists the levels supported by that model, marking its default as **Default** (**Inkling** defaults to **High**). Models without thinking levels say so.
+- **Bottom link:** **Manage coding tools** opens Coding tools in Settings.
+
+Your chosen AI model and thinking level save with the task and become the default for your next new task. You can't change them while a step is running. If you switch to a computer where the selected coding tool isn't installed or signed in, Kadan keeps it selected, states what's needed (such as "Codex on Work Laptop: Not installed."), offers **Open Coding tools**, and disables **Send** until you pick a ready tool or make that one available.
+
+## Coding tools
+
+**Settings › Coding tools** manages **Inkling**, **Codex**, **Claude Code**, **Antigravity**, and **Grok**.
+
+- **Ask me before making changes:** This switch at the top sets the default for new tasks, including tasks your chat agent starts. When enabled, coding tools ask before editing files or running commands. It is off by default.
+- **Clear status and next step:** Each coding tool shows one status and at most one action: **Ready**, **Sign in needed** (with **Sign in**), **Couldn't sign in** (with **Try again**), or **Not installed** (with a note to install it on this computer so Kadan can find it). Tools that aren't ready recheck automatically every few seconds and when you return to the window. When something fails, the tool's message appears under **Details**.
+- **Inkling:** Ready on every online computer once its AI model is downloaded on the computer running Kadan. Because Hikari runs the model there, other computers need no separate download or outside account. Until the download completes, Inkling shows **AI model needed** with **Open AI models**, linking to [Settings › AI models](../settings/ai-models.md).
+- **Other coding tools:** Must be installed on the computer doing the work. They can use a sign-in saved in Kadan or an existing sign-in already on that computer. **Sign in** opens the sign-in flow (**Open sign-in**) and shows any code to enter with a **Copy** button; key-based tools offer **Get a key** and a labelled field. **Sign out** asks for confirmation first, since tasks can't use that tool until you sign in again. Kadan keeps saved sign-in details private.
+
+## Computers & folders
+
+**Settings › Computers & folders** starts with where Kadan runs (**This computer** or **Another computer**), followed by every connected computer with its name, **Online** or **Offline** status, and a **This computer** badge where applicable.
+
+- Expand the summary line on a computer (such as "2 coding tools ready") to see whether it runs Kadan or connects to it, its operating system, each coding tool's status, and full folder locations.
+- Saved folders appear by name with a remove button, plus **Add folder** to add new ones. Folders that don't belong to a listed computer appear under **Other folders**, where **Show locations** reveals where they live.
+- If the list fails to load on first open, Kadan shows the problem with **Try again** instead of an empty list. Once loaded, later refresh failures keep the existing list visible.
+
+Each computer's **"…"** menu provides **Rename**, **Disconnect** (for connected computers), and **Remove** (for offline computers), each asking for confirmation first:
+
+- **Disconnect** takes a connected computer offline right away while keeping its saved tasks. It stays offline until you sign in on it again. If the computer you're currently using was disconnected, Kadan says "This computer was disconnected." with **Sign in again**.
+- **Remove** deletes an offline computer's saved folders and tasks from Kadan. Removing a single folder deletes only that folder's tasks from Kadan. Your actual files on disk are never deleted, though removing records from Kadan cannot be undone.
+
+On a connected computer, **Keep this computer available when the window is closed** controls whether closing the window leaves Kadan running in the system tray so you can still start tasks on that computer from other devices.
+
+## Working in a task
+
+At the top of an open task, Kadan displays its title, folder, and status (plus the computer name when multiple computers are connected). Tasks started by an agent show **Started by** followed by the agent's name when available. A task in Later shows when it returns (for example, "Later until 4:30 PM").
+
+Open **Task options** (**…**) to choose **Move to Later…**, **Bring back now** (when in Later), **Mark done** or **Reopen**, and **Delete…**. **Move to Later…** offers **In 30 minutes**, **In 2 hours**, **Tomorrow morning**, and **Pick a time…** (which rejects times in the past).
+
+At the bottom, the message box has **Send** (and the computer name beneath it when multiple computers are connected). Everything else lives under **More options**: **Send now** and **Send after this step** (while running), **Attach pictures…** (for coding tools that support images), **Ask me before making changes**, and **Change AI model…**.
+
+- **Live progress:** Each turn shows your message, a single progress line, the coding tool's reply, and any problem. Above the message box, status reads "Working…" while active (or "Waiting to start…" before beginning). The progress line counts steps live ("Working… · 3 steps") and settles into the final state ("Done · 3 steps", "Failed · 3 steps", "Stopped · 3 steps", or "Waiting for you · 3 steps"). Expand it to see plain step summaries ("Ran a command", "Edited 3 files"); expand any step for full commands, output, and changed files. Thinking stays collapsed with its first line previewed and expands on click. All activity survives reloads and restarts.
+- **Pictures:** In **Inkling** tasks, use **Attach pictures…** to attach PNG or JPEG images. Inkling can also read image files or rendered screenshots inside your folder directly without an external vision service.
+- **Questions and approvals:** Because **Ask me before making changes** defaults to off (unless enabled in **Settings › Coding tools**), coding tools normally carry out commands and edits directly—including in tasks your chat agent starts. You can toggle it per task under **More options** while idle. When it is on, or when a coding tool asks a direct question, the task moves to the top of the list and displays a card:
+  - *Approval cards* ask a plain question (such as "Allow Codex to run a command?") with **Allow once**, **Allow for this task**, and **Don't allow**; technical details stay under **Details**. Routine read-only, build, and test commands run without asking.
+  - *Question cards* read "{coding tool} has a question." and let you pick an option or type a reply.
+- **Long tasks and memory limits:** **Inkling** does not impose short reply caps that cut off large edits or deep thinking. When a task gets nearly full, Kadan shows "This task is getting long. A new task may work better." with **New task**. As a task approaches the local memory window, Kadan trims older finished thinking and stale tool output first, and if more room is needed, summarizes earlier steps into a working-memory summary (keeping the goal, changed files, verified checks, open blockers, and next steps) rather than silently dropping messages. If a single request still won't fit available memory or the active context limit, Kadan stops cleanly and explains what to do next instead of truncating or switching AI models.
+- **Follow-ups and stopping:** Send a new message whenever the task is idle. While a step is running, **More options** offers **Send now** (delivered immediately if the coding tool supports it) and **Send after this step**; pressing **Send** or **Enter** picks **Send now** when supported and **Send after this step** otherwise. Messages with pictures always wait until the current step finishes. **Stop** (beside **Send**) halts active work without undoing changes already made.
+- **Offline computers:** When a computer is offline, starting a task, sending a message, or browsing its folders fails immediately with a notice such as "Work Laptop is offline. Open Kadan on that computer to continue." Existing tasks remain readable and manageable. If a computer disconnects mid-task and stays offline, Kadan marks the interrupted step as failed after waiting for reconnection while keeping all saved activity; once back online, review the saved progress and send a follow-up if needed.
+- **Can't open a task:** Shows the problem with **Try again** and **New task**.
+- **Deleting a task:** **Delete…** asks for confirmation first. It permanently removes the task's history from Kadan while leaving your folder and files untouched.
 
 ## Delegation from chat
 
-You can ask your Kadan agent in **Chat** or **Group Chat** to start and manage Work on any online computer and reply with a link to the thread. If a project is registered on more than one computer and you have no preference for it, the agent asks which computer to use. When you give the Kadan agent a standing preference for a project, it saves that preference to memory for future requests. [Connected external agents](group-chat.md#working-across-computers) can also use Work.
+Ask your Kadan agent in **Chat** or **Group Chat** to start and manage tasks on any online computer; it replies with a link to the task. If a folder exists on more than one computer and you haven't stated a preference, the agent asks which computer to use. Once you give a standing preference for a folder, the agent remembers it for future requests. [Connected outside agents](group-chat.md#working-across-computers) can use Work the same way.
 
-- **Automatic updates:** When an agent-started Work thread finishes, fails, stops, or pauses for a question or approval, Kadan automatically wakes your agent in the same chat conversation to report the result or relay the question. Background agent-started Inkling Work turns yield priority to your live chat so normal conversation stays responsive.
-- **Autonomous runs from Routines:** Work threads started by a background [Routine](routines.md) always run in **Full access** mode so they never stall waiting in **Needs input** for approval prompts, and any clarifying questions are answered by the routine itself using your saved context (stopping cleanly and messaging you in chat only if a genuine blocker requires your input).
-- **Optional T3 Code plugin:** If you prefer using an external T3 Code server, the [T3 Code plugin](plugins.md) remains available under **Plugins** and can be used alongside or instead of native Work.
+- **Automatic updates:** When an agent-started task finishes, fails, stops, or pauses for input, Kadan wakes your agent in that same chat to report the outcome or relay the question. Background agent-started Inkling tasks yield to live chat so chatting stays responsive.
+- **Tasks started by routines:** Tasks kicked off by a [routine](routines.md) never pause for change approval, so they won't stall in **Needs input**. If a coding tool asks a clarifying question, the routine answers using your saved context, stopping cleanly and messaging you in chat only when a genuine blocker needs your input.
+- **Optional T3 Code plugin:** If you prefer T3 Code, the [T3 Code plugin](plugins.md) stays available under **Plugins** and works alongside or instead of Work.
 
 ## Validation status
 
-Automated checks cover saved Work surviving upgrades, keeping work on the chosen computer, folder browsing, assistant readiness, offline recovery, thread organization and search, and Work updates for connected agents. Live runs across computers with Inkling or external coding assistants are part of the project owner's manual validation.
+Automated checks cover saved Work surviving upgrades, keeping tasks on the chosen computer, folder browsing, coding tool readiness, offline recovery, task organization and search, and Work updates for connected agents. Live runs across computers with Inkling or outside coding tools are verified manually by the project owner.

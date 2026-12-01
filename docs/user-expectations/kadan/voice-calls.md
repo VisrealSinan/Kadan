@@ -1,7 +1,5 @@
 # Voice calls
 
-Live voice calls are currently unavailable while Kadan rebuilds spoken conversations on its Apache 2.0 local model stack.
+Live voice calls are currently unavailable while Kadan rebuilds spoken conversations on its Apache 2.0 local model stack. The agent card shows no **Call** button until calls return.
 
-The **Call** button remains visible on each agent's card as a disabled placeholder. Hovering over it shows **Coming soon**.
-
-Hikari's standalone speech-to-text transcription (including Kadan's composer dictation) and text-to-speech remain available. See [Voice input](voice-input.md) for composer dictation.
+Hikari's standalone speech-to-text transcription (including dictation in Kadan's message box) and text-to-speech remain available. See [Voice input](voice-input.md) for dictation.

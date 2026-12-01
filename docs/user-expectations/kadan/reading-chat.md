@@ -4,7 +4,7 @@ Kadan opens each agent's conversation at its latest message. While the reader st
 
 **Jump to latest** returns to the bottom and resumes following. Scrolling back near the bottom also resumes following. The control does not count unread messages or indicate whether a message has been read.
 
-Sending a message or saving a note returns to the latest content unless a [Find](finding-chat-text.md) query is active. Find navigation keeps control of the reading position. **Close find and jump to latest** clears the search and selected match before returning to the bottom; closing Find alone leaves the current reading position in place.
+Sending a message or saving a note returns to the latest content unless a [search](finding-chat-text.md) is active. Search navigation keeps control of the reading position. While searching, the button reads **Close search and jump to latest**: it clears the search and selected match before returning to the bottom. Closing the search alone leaves the current reading position in place.
 
 Changing agents or conversations resets this position and opens at the latest message. The reading position is local to the open view and is not saved in the conversation.
 

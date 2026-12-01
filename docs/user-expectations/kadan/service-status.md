@@ -1,13 +1,24 @@
 # Service status
 
-Kadan shows connection status for its connected **Kadan Server** in the bottom of the sidebar and above the chat composer when something needs attention. Managing the agent's stored data and local models lives in [Kadan Server](../kadan-server/overview.md); the standalone Kadan client does not link directly to Tsuchi or Hikari pages. The indicators refresh periodically and can lag a change. Loading and connection failures must remain distinguishable from readiness.
+Kadan stays quiet when everything is working. A status line appears under **Settings** in the sidebar—and above the chat message box—only when something needs your attention. All controls for your agent's data and AI models live in [Settings](../settings/overview.md). Status checks run regularly, so these lines can take a few seconds to update after a change. Loading and connection failures are always shown clearly rather than looking ready or empty.
 
-Storage availability means Kadan Server can reach Tsuchi. If storage is unavailable, Kadan cannot reliably load agents or confirm new saved messages. An error must not be presented as an empty collection or a successful save.
+## Storage unavailable
 
-Language inference can require a user-approved model download or attention to an unavailable worker in **Kadan Server → AI models**. Language readiness does not mean the model is already loaded or that speech, images and other inference types are ready. A later request can still wait or fail.
+If Kadan can't reach its storage (**Tsuchi**), it cannot reliably load agents or confirm that new messages were saved. Kadan never disguises a storage problem as an empty list or a successful save:
 
-When the language model needs downloading, Kadan shows a plain status notice above the composer directing the user to **Kadan Server** and keeps the composer available for notes. Replies become available after Kadan observes the completed checkpoint in Kadan Server.
+- **In chat:** Shows "{name} needs your help to reply." with **Open Advanced**.
+- **In the sidebar:** Shows "Can't connect to Kadan." with **Try again**.
 
-When language inference is unavailable, users can [save chat notes](saving-chat-notes.md) if storage is working. Restoring inference does not automatically answer those notes. Readiness also does not prove that an agent has an available [runner](runner-availability.md).
+## Chat and AI model readiness
 
-An agent card's last-active label is based on its latest delivered assistant message. It does not prove that the agent is currently computing or that all of its background work has finished. The card's **Call** action starts a [voice call](voice-calls.md).
+Chat may need an approved AI model download—or a restart if a part of Kadan isn't running—in [Settings › AI models](../settings/ai-models.md):
+
+- **Model not downloaded yet:** Shows "{name} needs your help to reply." with **Set up chat** (or **Finish setup** if a previous download stopped or failed); both open **AI models**.
+- **Download running:** Shows "{name} is getting ready…".
+- **Other AI model problems:** Offers **Open AI models**, with the underlying service message tucked under **Details**.
+
+Even when chat isn't ready, the message box remains usable for [saving chat notes](saving-chat-notes.md) as long as storage is reachable. Once chat returns, your agent does not automatically answer notes saved while it was unavailable.
+
+Chat readiness indicates that the chat model is downloaded and available—not that it is already loaded into memory, that speech or image abilities are ready, or that work will [start instantaneously](runner-availability.md). A later request can still wait or fail.
+
+An agent card's last-active label reflects its most recent delivered reply; it does not mean the agent is currently working or that all background work has finished.

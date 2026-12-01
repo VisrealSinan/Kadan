@@ -2,6 +2,8 @@
 
 See [Security and remote access](../../user-expectations/security.md) for the user-facing expectations, and [Guided Tailscale and Funnel setup](tailscale.md) for how Kadan manages Tailscale Serve and Funnel on the host computer.
 
+In the UI the owner password is called the **Kadan password**. It is created, changed, and removed (**Turn off access from other devices**) in **Settings → Access from other devices**, where signed-in sessions are listed by device name and last activity; the client metadata that sessions store is not shown there.
+
 ## Trust boundary (local vs remote)
 
 The Combined API (`services/api/combined/owner_auth.py`) wraps all mounted services (`/kadan`, `/tsuchi`, `/hikari`) in `OwnerAuthMiddleware` for both HTTP and WebSocket connections:

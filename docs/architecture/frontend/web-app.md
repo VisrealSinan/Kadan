@@ -1,10 +1,10 @@
 # Web app
 
-`services/frontend` is the single browser app for Kadan, Tsuchi and Hikari. It
-replaces the three standalone frontends so there is one container, one origin and
-one dependency set. Kadan is the home page; Tsuchi and Hikari are sections that
-keep their own layouts and navigation. User-facing behavior is described in
-[Kadan navigation](../../user-expectations/kadan/navigation.md) and
+`services/frontend` is the single browser app for Kadan. It replaced the three
+standalone frontends so there is one origin and one dependency set, and it is the
+UI embedded in the desktop app. User-facing behavior is described in
+[Kadan navigation](../../user-expectations/kadan/navigation.md),
+[Settings](../../user-expectations/settings/overview.md) and
 [service status](../../user-expectations/kadan/service-status.md).
 
 ## Sections
@@ -12,22 +12,68 @@ keep their own layouts and navigation. User-facing behavior is described in
 | Path | Section | Source |
 | --- | --- | --- |
 | `/` and anything not below | Kadan | `src/kadan/` |
-| `/tsuchi` | Tsuchi | `src/tsuchi/` |
-| `/hikari/*` | Hikari | `src/hikari/` |
+| `/server/*` | Agent pages for a browser | `src/server/` |
+| `/hikari/*` | Redirects to Settings › AI models | |
+| `/tsuchi/*` | Redirects to `/server/agent` | |
 
 `src/main.tsx` owns the router and lazily imports each section's `index.tsx`, so
-a section's code and stylesheet load on first visit. Links between sections use
-client-side navigation (`Link` from `react-router`), so leaving Kadan unmounts it.
-Kadan keeps per-chat drafts, unsent messages and the chosen persona in session
-storage for that reason, and reloads its agent and chats when it remounts.
+a section's code loads on first visit. Kadan keeps per-chat drafts, unsent
+messages and the chosen personality in session storage, and reloads its agent and
+chats when it remounts.
 
-Kadan and Tsuchi still use component state rather than URLs for their internal
-pages. Hikari's routes are nested under `/hikari`, and its in-app links carry that
-prefix. Tsuchi's resource deep links use `/tsuchi?agent=…&resource=…`.
+Kadan uses component state rather than URLs for its internal pages. The one
+exception is Settings, which also opens from `#settings/<id>` so that plain
+addresses and the `/server` pages can link to a section. `src/hikari/` keeps only
+the generated Hikari client and the model settings helpers that Settings › AI
+models uses; it has no pages.
 
-The sections were moved in largely unchanged to keep this first merge small. They
-still have separate component libraries, API helpers and design tokens; sharing
-them is follow-up work.
+## One Settings page
+
+Settings is one page (`kadan/SettingsPage.tsx`) with a list of six sections and
+the section being shown. Titles, order and stable ids live in
+`kadan/settings/sections.ts`, and `kadan/settings/registry.ts` maps each id to its
+component, one file per section under `kadan/settings/`. Each section receives the
+same `SettingsSectionProps`, loads its own data when it opens and shows its own
+problems. This keeps the shell free of section logic, lets each section change
+without touching the others, and gives every other screen one way to send someone
+to the right control: `show({ name: "settings", section })` inside the app, or
+`settingsHash(id)` from outside it. `settingsAttention` derives the single sidebar
+status line under Settings from the same status the sections read.
+
+Advanced and Your agent reuse components from `src/server/` (activity, memory
+meters, logs and hosting controls; memories, chat history, trash and backup) rather
+than duplicating them, so the browser agent page and Settings show the same thing.
+
+## Shared building blocks
+
+Screens share a small set of components so the same situation always looks and
+reads the same:
+
+- **Composer.** `kadan/ChatComposer.tsx` is the only message box. Agent chat,
+  private chats, Group Chat and Work fill its slots (problem, unsent message,
+  notices, status line, context, attach, voice, tools, hint, actions, **More
+  options**, Stop, Send) instead of building their own, so keyboard handling,
+  voice input, the failed-message banner and undoable discard behave the same in
+  every chat.
+- **Problems.** `kadan/ProblemMessage.tsx` and `kadan/problem.ts` turn any caught
+  error into one of the shared plain sentences (can't connect, sign in again,
+  can't find, busy, something went wrong) by HTTP status, with **Try again** when a
+  retry is attached and service text only under **Details**. `plainServiceText`
+  rewrites old place names in that text. Screens keep the error object, never its
+  message, so wording stays in one place.
+- **Confirmations.** `kadan/ConfirmDialog.tsx` is the only confirmation: the title
+  names the item, one sentence says what happens, and the buttons are **Cancel**
+  and the verb. It handles async confirms, busy labels and failures itself, and
+  busy labels come from `kadan/confirmLabels.ts`.
+- **UI kit.** `kadan/ui.tsx` holds `Notice`, `StatusPill`, `Button`, `Choice`,
+  `EmptyState` and `Loading`, replacing the per-screen banner, pill, tab and empty
+  classes that used to drift apart.
+
+`src/glossary.test.mjs` keeps retired words out of visible text. It parses the UI
+source and checks only what reaches the screen (JSX text, visible attributes and
+sentence-like strings), skipping text shown under **Details**, and fails on
+icon-only buttons without an accessible name. Exceptions go in its commented
+`ALLOWED` list, so each one is a reviewed decision.
 
 ## API routing
 
@@ -39,30 +85,25 @@ Vite dev server forwards them unchanged to `API_URL` (default `http://127.0.0.1:
 | `/kadan/api` | Kadan | WebSocket upgrades are relayed. |
 | `/tsuchi/api` | Tsuchi | |
 | `/hikari/v1`, `/hikari/model-lifecycle`, `/hikari/health` | Hikari | The generated client's base URL is `/hikari`. |
-| `/hikari/openapi.json`, `/hikari/docs` | Hikari | Hikari's API Access page links here. |
+| `/hikari/openapi.json`, `/hikari/docs` | Hikari | Settings › Advanced links here for developers. |
 
-Tsuchi has a single page at `/tsuchi`, and no Hikari page path starts with
-`v1`, `health`, `model-lifecycle`, `openapi.json` or `docs` (the API access page
-is `/hikari/api`, which is not proxied). New pages must avoid those names. Kadan's
-API no longer reports browser URLs for Tsuchi or Hikari, since their pages share
-Kadan's origin.
+The `/hikari/*` and `/tsuchi/*` page redirects only catch paths the API does not
+serve, so new pages must not use the API prefixes above. Kadan's API no longer
+reports browser URLs for Tsuchi or Hikari, since everything shares Kadan's origin.
 
 ## Stylesheets
 
-Each section was written as a standalone app with global selectors (`body`,
-`:root`, `.sidebar`, `.brand`, …) that collide with each other.
 `config/scopeSectionCss.ts` is a PostCSS plugin that prefixes every rule in
-`src/<section>/` with `html[data-app="<section>"]`, and the shell sets `data-app`
-on `<html>` for the open section (`index.html` sets it before the app loads to
-avoid an unstyled flash). Rules for the document root (`html`, `:root`,
-Tsuchi's `[data-theme]` and root pseudo-elements such as `::view-transition-*`)
-attach to `html` itself instead of becoming descendants. Keyframes and font faces
-stay global; the duplicate keyframe names across sections are identical.
+`src/kadan/` with `html[data-app="kadan"]`, and the shell sets `data-app` on
+`<html>` (`index.html` sets it before the app loads to avoid an unstyled flash).
+Rules for the document root attach to `html` itself. The `/server` pages share
+Kadan's stylesheet and add their own `srv-*` rules; see
+[Agent pages for a browser](../kadan-server/management-pages.md#styling).
 
 ## Tests and tooling
 
-Unit tests stay beside each section (`src/<section>/**/*.test.mjs`) and run with
-one `npm test`. They transpile sources with TypeScript and mock imports by name,
+Unit tests stay beside the code (`src/**/*.test.mjs`) and run with one
+`npm test`. They transpile sources with TypeScript and mock imports by name,
 so a new import in a tested module needs a matching mock. TypeScript is pinned to
 5.9 because TypeScript 6 changes the module interop of that transpile step.
 Hikari's OpenAPI schema (`openapi.json`) and client generator config live at the

@@ -1,10 +1,10 @@
 # Chat attachments
 
-Kadan lets users attach files to a message or saved note. Choose files beside the composer, wait for each upload to be confirmed, then send the message. A message can include up to ten files totaling 100 MiB. Tsuchi stores the files, and an operator's storage limit may be lower.
+Kadan lets users attach files to a message or saved note. Choose **Attach files** beside the message box, wait for each file to show "Attached", then send the message. A message can include up to ten files totaling 100 MB; going over either limit says "Attach up to 10 files per message." or "Attach up to 100 MB per message." Sizes show in MB. Tsuchi stores the files, and an operator's storage limit may be lower.
 
 Uploading and sending are separate. Uploading saves a file into the agent's [Space](space.md); sending associates it with the message. Removing an attachment from the draft does not delete its stored file. Notes can contain attachments even when inference is unavailable. A nonblank text message is still required.
 
-Each attachment shows whether it is waiting, uploading, checking a previous upload, ready or needs attention. An uncertain upload must be checked before retrying. After a reload, Kadan can recover a confirmed upload by its saved identity. If the file was not saved and the browser no longer has its bytes, users must reselect the original file or remove the attachment.
+Each attachment shows "Uploading…", "Checking…" (checking an earlier upload), "Attached", or "Couldn't upload." with **Try again**. An uncertain upload is checked before it is tried again. Sending waits until every file is attached: "Wait for your files to upload or remove them before sending." After a reload, Kadan can recover a confirmed upload by its saved identity. If the file was not saved and the browser no longer has it, the attachment says "Choose the same file again." Users choose that same file again or remove the attachment; a different file is refused.
 
 Attachment drafts belong to the conversation where they were selected. A failed send retains its original attachment list alongside its message, persona and reply-or-note choice. Retrying sends that same list even if a newer draft has other attachments. Switching agents or conversations must not attach late upload results to the new conversation.
 
