@@ -19,6 +19,7 @@ const PROGRESSIVE: Record<string, string> = {
   sign: "Signing",
   start: "Starting",
   stop: "Stopping",
+  turn: "Turning",
   undo: "Undoing",
   update: "Updating",
 };

@@ -5959,17 +5959,167 @@ dialog.persona-modal {
   flex: 1;
   justify-content: center;
 }
-.remote-access-title-row {
+.remote-access {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.remote-access-intro {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
 }
-.remote-access-body,
+.remote-access-intro p {
+  margin: 0;
+  color: var(--muted);
+}
+.remote-access-back {
+  margin-left: auto;
+}
+.remote-access-status {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+}
 .remote-access-form,
-.remote-access-sessions {
+.remote-access-manage-body,
+.remote-access-manage-group {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.remote-access-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.remote-access-step.is-done {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.remote-access-step.is-done svg {
+  color: var(--ok);
+}
+.remote-access-step.is-current {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--raised));
+}
+.remote-access-step-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.remote-access-step-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.remote-access-step-count {
+  font-size: 12px;
+  color: var(--muted);
+}
+.remote-access-step .field-hint {
+  margin: 0;
+}
+.remote-access-autocheck {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.remote-access-choices {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.remote-access-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+  cursor: pointer;
+}
+.remote-access-choice.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+}
+.remote-access-choice input {
+  width: auto;
+  min-height: 0;
+  margin-top: 3px;
+}
+.remote-access-choice > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.remote-access-address {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--raised) 45%, transparent);
+}
+.remote-access-address p {
+  margin: 0;
+}
+.remote-access-manage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+.remote-access-manage-body {
+  align-self: stretch;
+  gap: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.remote-access-manage-toggle svg {
+  transition: transform 0.15s ease;
+}
+.remote-access-manage-toggle svg.is-open {
+  transform: rotate(180deg);
+}
+.remote-access-manage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.remote-access-manage-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.remote-access-manage-group h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
 }
 .remote-access-subpanel {
   padding: 14px;
@@ -5995,157 +6145,9 @@ dialog.persona-modal {
   gap: 8px;
   flex-wrap: wrap;
 }
-.remote-access-sessions h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
-}
 .remote-access-danger {
-  padding-top: 8px;
+  padding-top: 14px;
   border-top: 1px solid var(--line);
-}
-.tailscale-setup {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-.tailscale-setup h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-.tailscale-address-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--ok) 32%, var(--line));
-  background: color-mix(in srgb, var(--ok) 6%, var(--raised));
-}
-.tailscale-address-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.tailscale-activation-box {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line));
-  background: color-mix(in srgb, var(--warn) 10%, var(--raised));
-}
-.tailscale-activation-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text);
-}
-.tailscale-steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.tailscale-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--raised) 40%, transparent);
-}
-.tailscale-step.is-done {
-  border-color: color-mix(in srgb, var(--ok) 25%, var(--line));
-}
-.tailscale-step.is-current {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  background: color-mix(in srgb, var(--accent) 6%, var(--raised));
-}
-.tailscale-step.is-warning {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
-  background: color-mix(in srgb, var(--warn) 8%, var(--raised));
-}
-.tailscale-step-marker {
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--raised);
-  color: var(--muted);
-  border: 1px solid var(--line);
-  margin-top: 1px;
-}
-.tailscale-step.is-done .tailscale-step-marker {
-  color: var(--ok);
-  border-color: transparent;
-  background: transparent;
-}
-.tailscale-step.is-current .tailscale-step-marker {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
-}
-.tailscale-step.is-warning .tailscale-step-marker {
-  color: var(--warn);
-  border-color: transparent;
-  background: transparent;
-}
-.tailscale-step-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.tailscale-step-title {
-  font-size: 14px;
-  color: var(--text);
-}
-.tailscale-step-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.tailscale-mode-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.tailscale-mode-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 45%, transparent);
-}
-.tailscale-mode-card.is-active {
-  border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
-  background: color-mix(in srgb, var(--ok) 6%, var(--bg));
-}
-.tailscale-mode-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 13.5px;
 }
 
 /* Routines & Heartbeat: sidebar toggle, buckets, creator, detail and audit views */
